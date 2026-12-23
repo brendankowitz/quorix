@@ -20,6 +20,11 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
     /// <summary>The partition of the open cases.</summary>
     public const string OpenPartition = "open";
 
+    /// <summary>The partition of the one row (<c>linked</c>) that says the rebuild job has linked every earlier report. No node ID is spelled like it.</summary>
+    public const string StatePartition = "state";
+
+    private const string LinkedRow = "linked";
+
     private const int MaxAttempts = 8;
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -144,6 +149,13 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
             && ToCase(row) == read
             && (await _tables.ReportCases.TryReplaceAsync(ToRow(replacement), row.Token(), cancellationToken)).Status == ConditionalWriteStatus.Updated;
     }
+
+    public async Task<bool> AllLinkedAsync(CancellationToken cancellationToken) =>
+        await _tables.ReportCases.GetAsync(StatePartition, LinkedRow, cancellationToken) is not null;
+
+    // An insert that finds the row there has nothing to add.
+    public Task MarkAllLinkedAsync(CancellationToken cancellationToken) =>
+        _tables.ReportCases.TryAddAsync(new TableEntity(StatePartition, LinkedRow), cancellationToken);
 
     // "n" is absent on a row written before reports were attached: such a case has no linked reports yet.
     private static TableEntity ToRow(ReportCase open) => new(OpenPartition, open.Target.ToString())

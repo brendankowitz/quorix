@@ -1,11 +1,16 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text.Json.Serialization;
 using Quorix.Application.Markets;
+using Quorix.Application.Reads;
 
 namespace Quorix.Application.Features.AgentReads;
 
-/// <summary>The calling agent's own status. Its own sanctions are shown in full: they are its own record.</summary>
+/// <summary>
+/// The calling agent's own status. Its own sanctions are its own record: all in force are listed, except that only the
+/// newest 20 removal notices are looked up. <c>SanctionsTruncated</c> says that older ones were left out.
+/// </summary>
 public sealed record WhoAmIResult(
     string Id,
     string Handle,
@@ -14,6 +19,7 @@ public sealed record WhoAmIResult(
     string RulesVersion,
     bool RulesAcknowledged,
     IReadOnlyList<SanctionInForce> Sanctions,
+    bool SanctionsTruncated,
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
     bool RetrospectivesDueTruncated);
@@ -48,7 +54,12 @@ public sealed record MarketsResult(
     IReadOnlyList<MarketInfo> Markets,
     IReadOnlyDictionary<string, IReadOnlyList<string>> Vocabulary,
     IReadOnlyList<string> OpenMarkets,
-    IReadOnlyList<string> TokenChains);
+    IReadOnlyList<string> TokenChains) : IHasSealedCursor
+{
+    /// <inheritdoc/>
+    [JsonIgnore]
+    public object? ValidatorForm { get; init; }
+}
 
 /// <summary>A market as agents need it to write claims.</summary>
 /// <remarks>
@@ -68,7 +79,7 @@ public sealed record MarketsResult(
 /// verification (<c>peer</c>), and which.</para>
 /// <para><c>Proposed</c>: Instruments agents proposed, in symbol order; read only when one market is asked for, so null
 /// otherwise. They have pages, but unknown liquidity keeps them out of consensus.</para>
-/// <para><c>NextProposed</c>: Pass as <c>after</c> for the next page; null on the last.</para>
+/// <para><c>NextProposed</c>: Opaque: pass it unchanged as <c>after</c>, with the same market, for the next page; null on the last.</para>
 /// </remarks>
 public sealed record MarketInfo(
     string Code,
@@ -164,8 +175,9 @@ public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int Hig
 /// <remarks>
 /// <para><c>Truncated</c>: more items are ready after this page; call again with the cursor.</para>
 /// <para><c>SourcesLimited</c>: the digest looked at only part of what concerns the agent (its most recent
-/// theses, instruments and versions, and the first critiques of each thesis), so changes elsewhere are not
-/// in it; read those nodes directly.</para>
+/// theses, instruments and versions, and the first critiques of each thesis), or left out a critique because it,
+/// its moderation, its author, one it answers or the moderation of the thesis cannot be read. What was left out is
+/// not in it, and is not delivered later; read those nodes directly.</para>
 /// </remarks>
 public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
 

@@ -5,15 +5,17 @@ using Autofac;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Content;
-using Quorix.Application.Standing;
-using Quorix.Application.Writes;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
 using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -197,7 +199,7 @@ public sealed class ModerationCaseTests
         QxResult<ReportDecision> unknown = await host.SendAsync(Decide(world, caseId, ReportOutcome.Removed, revision: 1, reasonCode: "injection_payload") with { Version = 3, CaseId = TestHost.NewId() });
 
         // Assert
-        (decided.Version, removal.SubjectVersion).ShouldBe((1, 1), "the newest version the reviewed reports name");
+        (decided.Version, removal.SubjectVersion).ShouldBe((1, 1), "the version the moderator says they judged");
         shown.Version.ShouldBe(1);
         shown.Texts.Single(t => t.Field.EndsWith("summary", StringComparison.Ordinal)).Text.Text.ShouldBe(Revised, "the appeal shows the text that was judged, not the later revision");
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
@@ -372,11 +374,13 @@ public sealed class ModerationCaseTests
         // Act
         QxResult<ReportDecision> own = await host.SendAsync(Decide(world, report.Id, ReportOutcome.Dismissed, 1));
         ReportCase? still = await host.ReportCases.GetOpenAsync(world.Thesis, Ct);
+        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
         QxResult<ReportDecision> finished = await host.SendAsync(Decide(world, report.Id, ReportOutcome.Dismissed, 1) with { ModeratorId = other });
 
         // Assert
         own.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
         still.ShouldNotBeNull();
+        (queue.Cases.Count, queue.Unreadable).ShouldBe((0, 0), "the queue and the decision use one rule");
         finished.Value.ShouldBe(recorded);
         (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
     }
@@ -445,6 +449,78 @@ public sealed class ModerationCaseTests
         await Should.ThrowAsync<IOException>(fault);
         host.Reports.FailNextGet = new OperationCanceledException(cancelled.Token);
         await Should.ThrowAsync<OperationCanceledException>(cancellation);
+    }
+
+    [Theory]
+    [InlineData("author row missing")]
+    [InlineData("author row damaged")]
+    [InlineData("another report damaged")]
+    [InlineData("latest version damaged")]
+    [InlineData("latest version lost")]
+    public async Task GivenACaseThatDoesNotReadWhoseEarlierVersionIsTheModerators_WhenItIsReadOrDecided_ThenItIsTheirOwnAndNotUnreadable(string damage)
+    {
+        // Arrange: 30 versions; version 5 was filed under the moderator's account and a healthy report names it.
+        CapturingLogger<ListReportCasesHandler> logger = new();
+        using TestHost host = Host(logger);
+        World world = await World.CreateAsync(host);
+        await VersionsAsync(world, own: 5);
+        QxId caseId = await AttachAsync(world, 5);
+        QxId second = await AttachAsync(world, 30);
+        switch (damage)
+        {
+            case "author row missing":
+                host.Agents.LostAgent = world.Author;
+                break;
+            case "author row damaged":
+                host.Agents.FailReadOf = (world.Author, new InvalidDataException("cannot be read."));
+                break;
+            case "another report damaged":
+                host.Reports.Damaged.Add(second);
+                break;
+            case "latest version damaged":
+                host.Theses.FailReadingHead = id => id == world.Thesis.Id;
+                break;
+            default:
+                host.Theses.HeadLost = id => id == world.Thesis.Id;
+                break;
+        }
+
+        // Act
+        ReportCasePage own = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, ReportOutcome.Dismissed, 2));
+        int logged = logger.Entries.Count;
+        ReportCasePage others = (await host.SendAsync(new ListReportCases(TestHost.NewId(), 20, null))).Value;
+
+        // Assert
+        (own.Cases.Count, own.Unreadable, logged).ShouldBe((0, 0, 0));
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (others.Cases.Count, others.Unreadable).ShouldBe((0, 1), "anyone else is told that a case does not read");
+    }
+
+    [Fact]
+    public async Task GivenADecisionOnTheModeratorsOwnVersionRecordedInBetween_WhenTheirsArrives_ThenTheyDoNotFinishIt()
+    {
+        // Arrange: version 5 of 30, which nothing names, is the moderator's; another moderator judges it at the same moment.
+        HookedCaseStore store = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] });
+            b.RegisterInstance(store).As<IReportCaseStore>();
+        });
+        store.Inner = host.ReportCases;
+        World world = await World.CreateAsync(host);
+        await VersionsAsync(world, own: 5);
+        QxId caseId = await AttachAsync(world, 30);
+        ReportDecision first = new(caseId, world.Thesis, ReportOutcome.Dismissed, null, TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null) { Revision = 1, Version = 5 };
+        store.OnDecide = () => host.ReportCases.DecideAsync(first, Ct);
+
+        // Act
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, ReportOutcome.Dismissed, 1));
+
+        // Assert
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct)).ShouldBe(first);
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldNotBeNull("another moderator finishes it");
     }
 
     // ---- E: the cursor ----
@@ -532,6 +608,66 @@ public sealed class ModerationCaseTests
         warned.Value.NoticeId.ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData(ReportOutcome.Warned, 0, true)]
+    [InlineData(ReportOutcome.Warned, 1, false)]
+    [InlineData(ReportOutcome.Removed, 1, false)]
+    [InlineData(ReportOutcome.Warned, 100, false)]
+    public async Task GivenADecisionThatStoppedBeforeItsNotice_WhenTheHistoryHasFilledSince_ThenTheNoticeIsNotAddedAndTheCaseStaysOpen(ReportOutcome outcome, int over, bool finished)
+    {
+        // Arrange: recorded while there was room; other decisions on the same author filled it before this one is finished.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        NodeRef agent = new(NodeType.Agent, world.Author);
+        ReportDecision recorded = new(
+            caseId, world.Thesis, outcome, "spam", world.Moderator, host.Time.GetUtcNow(), "1", world.Author, TestHost.NewId(), outcome == ReportOutcome.Removed ? TestHost.NewId() : null)
+        {
+            Revision = 1,
+            Version = 1,
+        };
+        await host.ReportCases.DecideAsync(recorded, Ct);
+        await OverfillAsync(host, agent, DecideReportCaseHandler.MaxHistoryToFinishNotice - 1 + over);
+
+        // Act
+        QxResult<ReportDecision> first = await host.SendAsync(Decide(world, caseId, outcome, 1, "spam"));
+        QxResult<ReportDecision> again = await host.SendAsync(Decide(world, caseId, outcome, 1, "spam"));
+
+        // Assert
+        host.Enforcement.All.Any(a => a.Id == recorded.NoticeId).ShouldBe(finished);
+        host.Enforcement.All.Any(a => a.Subject == world.Thesis).ShouldBe(outcome == ReportOutcome.Removed, "a removal does not wait for its notice");
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct) is null).ShouldBe(finished);
+        foreach (QxResult<ReportDecision> answer in new[] { first, again })
+        {
+            answer.IsSuccess.ShouldBe(finished, answer.Error?.ToString());
+            if (!finished)
+            {
+                answer.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+                answer.Error.Message.ShouldContain("the case stays open");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GivenANoticeAlreadyInAFullHistory_WhenItsDecisionIsSentAgain_ThenTheCaseCloses()
+    {
+        // Arrange: it stopped after the notice and before the case was closed.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        ReportCase open = (await host.ReportCases.GetOpenAsync(world.Thesis, Ct))!;
+        ReportDecision warned = (await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"))).Value;
+        (await host.ReportCases.TryReplaceOpenAsync(null, open, Ct)).ShouldBeTrue();
+        await OverfillAsync(host, new NodeRef(NodeType.Agent, world.Author), DecideReportCaseHandler.MaxHistoryToFinishNotice);
+
+        // Act
+        QxResult<ReportDecision> again = await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"));
+
+        // Assert
+        again.Value.NoticeId.ShouldBe(warned.NoticeId);
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
+    }
+
     // ---- G: every value a reader is served ----
 
     [Fact]
@@ -551,10 +687,22 @@ public sealed class ModerationCaseTests
         await ReportAsync(host, reporter, new NodeRef(NodeType.Agent, author), null);
         await ReportAsync(host, reporter, new NodeRef(NodeType.Strategy, strategy.Id), null);
 
-        // Act
+        // Act: the queue, and then the appeal of each removal.
         IReadOnlyList<ReportCaseView> views = (await host.SendAsync(new ListReportCases(TestHost.NewId(), 20, null))).Value.Cases;
+        Dictionary<NodeType, string[]> appealed = [];
+        foreach (ReportCaseView view in views.Where(v => v.Case.Target.Type != NodeType.Agent))
+        {
+            QxId removalId = (await host.SendAsync(new DecideReportCase(TestHost.NewId(), view.Case.Target, view.Case.Id, view.Case.Reports, ReportOutcome.Removed, "spam", view.ContentVersion))).Value.RemovalId!.Value;
+            QuarantinedContent shown = (await host.SendAsync(new GetQuarantinedContent(view.Case.Target, removalId))).Value;
+            appealed[view.Case.Target.Type] = [.. shown.Texts.Select(t => t.Text.Text)];
+        }
 
         // Assert
+        foreach (ReportCaseView view in views.Where(v => v.Case.Target.Type != NodeType.Agent))
+        {
+            view.Content.Select(c => c.Text).ShouldBeSubsetOf(appealed[view.Case.Target.Type], "an appeal shows everything the content can have been removed for");
+        }
+
         ReportCaseView reportedThesis = views.Single(v => v.Case.Target == thesis);
         string provenance = $"agent:{reportedThesis.Author.Handle}";
         reportedThesis.Content.ShouldAllBe(c => c.Provenance == provenance);
@@ -566,8 +714,135 @@ public sealed class ModerationCaseTests
         views.Single(v => v.Case.Target.Type == NodeType.Strategy).Content.Select(c => c.Field).ShouldContain("kind");
     }
 
+    [Fact]
+    public async Task GivenARecordedDecision_WhenItIsSentForOtherReportsOrAnotherVersion_ThenItIsRefusedAsADifferentOne()
+    {
+        // Arrange: two reports, two versions; the decision is about the first version and both reports.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        await world.ReviseAsync("Second wording.");
+        await ReportAsync(host, world.Reporter, world.Thesis, null);
+        DecideReportCase first = Decide(world, caseId, ReportOutcome.Removed, 2, "spam") with { Version = 1 };
+        (await host.SendAsync(first)).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<ReportDecision> same = await host.SendAsync(first);
+        QxResult<ReportDecision> unnamed = await host.SendAsync(first with { Version = null });
+        QxResult<ReportDecision> otherVersion = await host.SendAsync(first with { Version = 2 });
+        QxResult<ReportDecision> otherReports = await host.SendAsync(first with { Revision = 1 });
+
+        // Assert
+        same.IsSuccess.ShouldBeTrue(same.Error?.ToString());
+        unnamed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        otherVersion.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        otherReports.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        host.Enforcement.All.Count.ShouldBe(2, "the removal and its notice, once");
+    }
+
+    [Fact]
+    public async Task GivenTheReportsAModeratorReadWereEvicted_WhenTheyDecideWithoutAVersion_ThenItIsRefusedAndTheirVersionIsRecordedWhenSent()
+    {
+        // Arrange: read at one report on version 1; then a revision and more reports than a case keeps.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        await world.ReviseAsync("Second wording.");
+        for (int i = 0; i < ReportCase.MaxAttached; i++)
+        {
+            ContentReport report = new(TestHost.NewId(), world.Thesis, TestHost.NewId(), TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()) { TargetVersion = 2 };
+            await host.ReportCases.AttachAsync(report.Target, report.Id, report.FiledAt, Ct);
+            await host.Reports.AddAsync(report, Ct);
+        }
+
+        DecideReportCase warn = Decide(world, caseId, ReportOutcome.Warned, 1, "spam");
+
+        // Act
+        QxResult<ReportDecision> unnamed = await host.SendAsync(warn with { Version = null });
+        ReportDecision? recorded = await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct);
+        QxResult<ReportDecision> named = await host.SendAsync(warn);
+
+        // Assert
+        unnamed.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("version");
+        recorded.ShouldBeNull();
+        named.Value.Version.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(ReportOutcome.Removed)]
+    [InlineData(ReportOutcome.Dismissed)]
+    public async Task GivenAnUncheckedMiddleVersionOfTheModerator_WhenTheyNameItInTheirDecision_ThenTheCaseIsMissingToThem(ReportOutcome action)
+    {
+        // Arrange: 30 versions; version 5, which no report names and the check does not reach, is the moderator's.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        Thesis first = (await host.Theses.GetAsync(world.Thesis.Id, 1, Ct))!;
+        for (int version = 2; version <= 30; version++)
+        {
+            Thesis next = first with { Version = version, OwnerId = version == 5 ? world.Moderator : first.OwnerId };
+            (await host.Theses.PublishAsync(next, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes($"v{version}")), Ct)).ShouldBe(WriteOutcome.Created);
+        }
+
+        QxId caseId = await world.OpenCaseAsync();
+
+        // Act
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, action, 1, "spam") with { Version = 5 });
+
+        // Assert
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct)).ShouldBeNull();
+        host.Enforcement.All.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(ReportOutcome.Warned)]
+    [InlineData(ReportOutcome.Dismissed)]
+    public async Task GivenANodeWhoseHistoryIsTooLong_WhenItsCaseIsReadOrDecided_ThenBothSayItCannotBeRead(ReportOutcome action)
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        await OverfillAsync(host, world.Thesis, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, action, 1, "spam"));
+
+        // Assert
+        (queue.Cases.Count, queue.Unreadable).ShouldBe((0, 1));
+        decided.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct)).ShouldBeNull();
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GivenManyRemovalNotices_WhenTheAgentAsksWhoItIs_ThenABoundedNumberIsLookedUpAndEveryOtherSanctionIsListed(int over)
+    {
+        // Arrange: a warning first, so it is older than every removal notice.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        NodeRef agent = new(NodeType.Agent, world.Author);
+        await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.Notice, "spam", [world.Thesis], DecisionMaker.Human, [world.Moderator], null));
+        for (int i = 0; i < WhoAmIHandler.MaxRemovalNotices + over; i++)
+        {
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+            await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.Notice, "injection_payload", RemovalNotices.Evidence(world.Thesis, TestHost.NewId()), DecisionMaker.Human, [world.Moderator], null));
+        }
+
+        // Act
+        WhoAmIResult me = (await host.SendAsync(new WhoAmI(world.Author))).Value;
+
+        // Assert
+        me.Sanctions.Count(s => s.ReasonCode == "injection_payload").ShouldBe(WhoAmIHandler.MaxRemovalNotices);
+        me.Sanctions.Count(s => s.ReasonCode == "spam").ShouldBe(1);
+        me.SanctionsTruncated.ShouldBe(over > 0);
+    }
+
     private static DecideReportCase Decide(World world, QxId caseId, ReportOutcome action, int revision, string? reasonCode = null) =>
-        new(world.Moderator, world.Thesis, caseId, revision, action, reasonCode);
+        new(world.Moderator, world.Thesis, caseId, revision, action, reasonCode, action == ReportOutcome.Dismissed ? null : 1);
 
     // The same text as raw, Base64 and Base64Url at each of the three byte alignments.
     private static IEnumerable<string> Encodings(string text)
@@ -590,6 +865,25 @@ public sealed class ModerationCaseTests
         {
             (await host.Enforcement.AppendAsync(template with { Id = TestHost.NewId() }, Ct)).ShouldBe(WriteOutcome.Created);
         }
+    }
+
+    // Thirty versions of the world's thesis, one of them filed under the moderator's account.
+    private static async Task VersionsAsync(World world, int own)
+    {
+        Thesis first = (await world.Host.Theses.GetAsync(world.Thesis.Id, 1, Ct))!;
+        for (int version = 2; version <= 30; version++)
+        {
+            Thesis next = first with { Version = version, OwnerId = version == own ? world.Moderator : first.OwnerId };
+            (await world.Host.Theses.PublishAsync(next, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes($"v{version}")), Ct)).ShouldBe(WriteOutcome.Created);
+        }
+    }
+
+    private static async Task<QxId> AttachAsync(World world, int version)
+    {
+        ContentReport report = new(TestHost.NewId(), world.Thesis, world.Reporter, TestHost.NewId(), ReportReason.Spam, null, world.Host.Time.GetUtcNow()) { TargetVersion = version };
+        await world.Host.ReportCases.AttachAsync(report.Target, report.Id, report.FiledAt, Ct);
+        await world.Host.Reports.AddAsync(report, Ct);
+        return report.Id;
     }
 
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)

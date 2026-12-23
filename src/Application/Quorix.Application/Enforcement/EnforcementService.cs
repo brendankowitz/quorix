@@ -342,9 +342,16 @@ public sealed class EnforcementService(
     /// recorded outcome is returned and the tiers are restored again, which is idempotent (only agents
     /// still stored as Banned and under no other ban are changed).
     /// </remarks>
-    public async Task<QxResult<EnforcementAction>> DecideAppealAsync(NodeRef subject, QxId actionId, QxId reviewerId, bool overturn, CancellationToken cancellationToken)
+    public async Task<QxResult<EnforcementAction>> DecideAppealAsync(NodeRef subject, QxId actionId, QxId reviewerId, bool overturn, CancellationToken cancellationToken) =>
+        await DecideAppealAsync(subject, await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken), actionId, reviewerId, overturn, cancellationToken);
+
+    /// <summary>
+    /// <see cref="DecideAppealAsync(NodeRef, QxId, QxId, bool, CancellationToken)"/> for a caller that has just read the subject's whole
+    /// <paramref name="history"/>. One that has changed since is refused where the decision is recorded.
+    /// </summary>
+    public async Task<QxResult<EnforcementAction>> DecideAppealAsync(NodeRef subject, IReadOnlyList<EnforcementAction> history, QxId actionId, QxId reviewerId, bool overturn, CancellationToken cancellationToken)
     {
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+        ArgumentNullException.ThrowIfNull(history);
         if (ContentQuarantineLinks.Original(history, actionId) is not { } original
             || ContentQuarantineLinks.Current(history, actionId) is not { } current)
         {

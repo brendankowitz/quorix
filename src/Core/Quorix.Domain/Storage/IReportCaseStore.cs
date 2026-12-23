@@ -53,4 +53,13 @@ public interface IReportCaseStore
     /// when the target has none). One conditional write. False when it changed: nothing was written.
     /// </summary>
     Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// True once the rebuild job has linked every report stored before cases held their reports. Until then a case may
+    /// lack reports nobody knows of, whoever opened it, so no case is decided.
+    /// </summary>
+    Task<bool> AllLinkedAsync(CancellationToken cancellationToken);
+
+    /// <summary>Records that <see cref="AllLinkedAsync"/> is true from now on. Idempotent; never undone.</summary>
+    Task MarkAllLinkedAsync(CancellationToken cancellationToken);
 }

@@ -27,6 +27,27 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task GivenAnAccountOnWhichTheRebuildNeverFinished_WhenAsked_ThenItsCasesAreNotAllLinked()
+    {
+        // A table of its own: the mark is one row for the whole account, and other tests set it.
+        StorageTables tables = new(fixture.Clients.Tables, fixture.Prefix + "l" + Guid.NewGuid().ToString("N")[..8]);
+        await tables.ReportCases.CreateAsync(Ct);
+        try
+        {
+            AzureReportCaseStore store = new(tables);
+
+            bool before = await store.AllLinkedAsync(Ct);
+            await store.MarkAllLinkedAsync(Ct);
+
+            (before, await store.AllLinkedAsync(Ct)).ShouldBe((false, true));
+        }
+        finally
+        {
+            await tables.ReportCases.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GivenAFailingEntityInsideThePublishBatch_WhenPublishing_ThenNothingOfTheVersionIsStored()
     {
         // INV-12: inject a failure inside the transaction by planting one of the claim rows first.
@@ -188,6 +209,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
         await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
+        await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), 1, learning.AgentId, null, Context.Any, "v1"), ["1:dividend"], Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
         await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);

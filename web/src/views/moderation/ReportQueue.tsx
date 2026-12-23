@@ -104,7 +104,16 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
       // A recorded decision is finished as it was recorded, also when more reports arrived since.
       const decided = await api.decide({ ...reportCase, revision: reportCase.decision?.revision ?? reportCase.revision }, action, reasonCode, version);
       setCases((shown) => (shown ?? []).filter((c) => c.case_id !== reportCase.case_id));
+      // Reports that arrived after this case was read are waiting as a new case: the list is complete again only
+      // once the queue was read, and until then nothing says that it is empty.
+      setUnread(true);
       setStatus(action === "remove" && decided.notice_sent === false ? "The content was removed. Its author's agent was not told why, because that agent's history is too long for another notice." : done[action]);
+      const refused = await load(null);
+      if (accessLost(refused)) {
+        setBusy(false);
+        onAccessLost(refused);
+        return;
+      }
     } catch (error) {
       if (accessLost(error)) {
         clear();
@@ -164,7 +173,7 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
           </button>
         </p>
       )}
-      {unread && cursor === null ? (
+      {unread && !busy ? (
         <p>
           <button type="button" className={styles.link} disabled={busy} onClick={() => void read(null)}>
             Read the queue again
@@ -196,14 +205,18 @@ export function ReportCaseCard({
   const [reason, setReason] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [missing, setMissing] = useState(false);
-  // Empty: the API takes the newest version the reports name.
-  const [version, setVersion] = useState("");
+  const [chosen, setChosen] = useState<number | null>(null);
+  // What is on the page, newest first. The decision always names one of these: left to the API, it could be about a
+  // version the author published since, which the moderator never read.
+  const shownVersions = reportCase.content_version === null ? [] : [reportCase.content_version, ...reportCase.earlier_versions.map((earlier) => earlier.version)];
+  const reported = reportCase.reports.map((report) => report.version).filter((named) => named !== null && shownVersions.includes(named)) as number[];
+  const version = chosen !== null && shownVersions.includes(chosen) ? chosen : reported.length > 0 ? Math.max(...reported) : reportCase.content_version;
   const pending = reportCase.decision;
   // Only content can be removed; an agent is warned or the reports dismissed.
   const removable = !reportCase.target.startsWith("ag_");
   const name = `reason-${reportCase.case_id}`;
-  const reach = reportCase.also_hides;
-  const hides = reach === null ? null : alsoHides(reach.theses, reach.or_more);
+  // Missing in the answer of an API from before instruments could be reported.
+  const hidesTheses = reportCase.hides_theses === true;
 
   function send(action: ReportAction): void {
     const code = reason.trim();
@@ -213,7 +226,7 @@ export function ReportCaseCard({
     }
     setMissing(false);
     setConfirming(false);
-    void onDecide(action, action === "dismiss" ? null : code, version === "" ? null : Number(version));
+    void onDecide(action, action === "dismiss" ? null : code, action === "dismiss" ? null : version);
   }
 
   return (
@@ -260,9 +273,9 @@ export function ReportCaseCard({
       </ul>
       {reportCase.reports_linked ? null : <p className={own.meta}>Earlier reports on this item may be missing from this list, so it cannot be decided until an operator has run the report case rebuild.</p>}
 
-      {hides === null ? null : (
+      {!hidesTheses ? null : (
         <p className={own.meta}>
-          Removing this instrument takes its page down and also hides {hides}, other owners&apos; included, until the removal is overturned. Their authors are told why when they read
+          Removing this instrument takes its page down and also hides every thesis on it, other owners&apos; included, until the removal is overturned. Their authors are told why when they read
           their own thesis. The symbol cannot be listed again while the removal stands.
         </p>
       )}
@@ -289,15 +302,12 @@ export function ReportCaseCard({
           {reportCase.earlier_versions.length === 0 ? null : (
             <label className={styles.field}>
               <span>Version your decision is about</span>
-              <select name={`version-${reportCase.case_id}`} value={version} onChange={(event) => setVersion(event.target.value)}>
-                <option value="">The newest version a report names</option>
-                {[reportCase.content_version, ...reportCase.earlier_versions.map((earlier) => earlier.version)]
-                  .filter((shown) => shown !== null)
-                  .map((shown) => (
-                    <option key={shown} value={shown}>
-                      Version {shown}
-                    </option>
-                  ))}
+              <select name={`version-${reportCase.case_id}`} value={version ?? ""} onChange={(event) => setChosen(Number(event.target.value))}>
+                {shownVersions.map((shown) => (
+                  <option key={shown} value={shown}>
+                    Version {shown}
+                  </option>
+                ))}
               </select>
               <small>An appeal shows this version to the moderator who decides it. Removing withholds every version.</small>
             </label>
@@ -310,9 +320,9 @@ export function ReportCaseCard({
           {confirming ? (
             <>
               <p className={styles.problem}>
-                {hides === null
+                {!hidesTheses
                   ? "Remove this for good? Its text is withheld from every reader, and stays so unless its owner appeals and another moderator overturns the removal."
-                  : `Remove this instrument for good? Its page and ${hides} are hidden from every reader, and stay so unless the proposer's owner appeals and another moderator overturns the removal.`}
+                  : "Remove this instrument for good? Its page and every thesis on it are hidden from every reader, and stay so unless the proposer's owner appeals and another moderator overturns the removal."}
               </p>
               <p className={styles.actions}>
                 <button type="button" className={styles.button} disabled={busy} onClick={() => send("remove")}>
@@ -378,12 +388,4 @@ function Untrusted({ piece, label }: { readonly piece: ModerationText; readonly 
       </blockquote>
     </figure>
   );
-}
-
-/** How many theses a removal hides, in words; the API stops counting at its bound and says so. */
-function alsoHides(theses: number, orMore: boolean): string {
-  if (orMore) {
-    return `${theses} or more theses on it`;
-  }
-  return theses === 1 ? "the 1 thesis on it" : theses === 0 ? "no theses (none are on it yet)" : `the ${theses} theses on it`;
 }

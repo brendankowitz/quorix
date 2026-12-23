@@ -42,7 +42,7 @@ public sealed record VersionText(int Version, IReadOnlyList<ModerationText> Cont
 /// <param name="VersionsTruncated">True when the shown reports name more versions than are shown.</param>
 /// <param name="Reports">The newest reports of the case, newest first, at most <see cref="ReportCase.MaxAttached"/>.</param>
 /// <param name="ReportsTruncated">True when the case has more reports than it keeps IDs of.</param>
-/// <param name="ReportsLinked">False for a case an earlier build opened: its earlier reports are not linked to it, and nobody can decide it, until the rebuild job has run.</param>
+/// <param name="ReportsLinked">False while earlier reports may be missing from the case: nobody can decide it until the rebuild job has linked them.</param>
 /// <param name="Decision">A decision already recorded whose effects are not finished; sending it again finishes it.</param>
 public sealed record ReportCaseView(
     ReportCase Case,
@@ -57,14 +57,12 @@ public sealed record ReportCaseView(
     bool ReportsLinked,
     ReportDecision? Decision)
 {
-    /// <summary>For a reported instrument: the theses on it, which removing it hides too. Null for every other target.</summary>
-    public RemovalReach? AlsoHides { get; init; }
+    /// <summary>
+    /// True for a reported instrument whose removal also hides its page and every thesis on it. False for every other
+    /// target, and for an instrument the catalog has added since, which a removal of the proposal does not touch.
+    /// </summary>
+    public bool HidesTheses { get; init; }
 }
-
-/// <summary>What else a removal hides: the theses on a reported instrument, counted up to <see cref="ListReportCasesHandler.MaxThesesCounted"/>.</summary>
-/// <param name="Theses">Theses on the instrument that readers can list now.</param>
-/// <param name="OrMore">True when the count stopped at the bound, so there may be more.</param>
-public sealed record RemovalReach(int Theses, bool OrMore);
 
 /// <summary>One page of the moderation queue.</summary>
 /// <param name="Cases">The cases this moderator may decide.</param>

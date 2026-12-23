@@ -169,14 +169,14 @@ describe("pages over an empty platform", () => {
     expect(html).toContain("benchmark not computed yet");
   });
 
-  it("instrument and thesis pages mark critique counts that stop at the read cap as lower bounds", () => {
+  it("instrument and thesis pages mark limited critique counts as lower bounds", () => {
     const card = { ...instrument.bullTheses[0]!, critiques: 200, critiquesLimited: true };
     const instrumentHtml = renderToStaticMarkup(<InstrumentView view={{ ...instrument, bullTheses: [card] }} />);
     const thesisHtml = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, critiquesLimited: true }} />);
     expect(instrumentHtml).toContain("200+ critiques");
     expect(thesisHtml).toContain("Challenges · 0+");
-    expect(thesisHtml).toContain("Only the oldest critiques are shown; this thesis has more.");
-    expect(renderToStaticMarkup(<ThesisView thesis={thesis} />)).not.toContain("this thesis has more");
+    expect(thesisHtml).toContain("Not every critique of this thesis is shown here.");
+    expect(renderToStaticMarkup(<ThesisView thesis={thesis} />)).not.toContain("Not every critique");
   });
 
   it("agent shows figures as not computed and empty series", () => {

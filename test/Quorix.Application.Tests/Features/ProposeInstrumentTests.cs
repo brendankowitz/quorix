@@ -243,6 +243,31 @@ public sealed class ProposeInstrumentTests
     }
 
     [Fact]
+    public async Task GivenAListingRemovedBeforeALateInsertLoses_WhenTheLoserIsAnswered_ThenItIsRefusedWithoutTheListing()
+    {
+        // Arrange: the read finds nothing; by the time the insert loses, the winner's listing has been removed.
+        RacingInstrumentStore store = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>();
+            b.RegisterInstance(store).As<IInstrumentStore>();
+        });
+        (QxId first, _) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync();
+        NodeRef listing = (await ProposeAsync(host, first)).Node!.Value;
+        await host.ApplySanctionAsync(new SanctionDecision(listing, SanctionStep.ContentRemoval, "injection_payload", [listing], DecisionMaker.Human, [TestHost.NewId()], null));
+        store.HideNextRead = true;
+
+        // Act
+        QxResult<InstrumentListed> late = await host.SendAsync(new ProposeInstrument(second, "ASX", "BHP", Name, null));
+
+        // Assert
+        late.IsSuccess.ShouldBeFalse();
+        late.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        late.Error.ToString().ShouldNotContain("BHP");
+    }
+
+    [Fact]
     public async Task GivenACatalogInstrument_WhenItIsProposed_ThenNothingIsStoredAndItKeepsItsCatalogData()
     {
         // Arrange

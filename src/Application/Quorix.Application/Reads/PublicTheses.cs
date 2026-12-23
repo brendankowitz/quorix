@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -13,7 +14,13 @@ namespace Quorix.Application.Reads;
 /// or unclaimed agents are dropped; quarantined ones, and those of a quarantined author, are kept and
 /// flagged. Not thread-safe.
 /// </summary>
-public sealed class PublicTheses(IThesisStore theses, IContentStore content, ReadVisibility visibility, MarketPrices prices)
+public sealed partial class PublicTheses(
+    IThesisStore theses,
+    IContentStore content,
+    ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
+    MarketPrices prices,
+    ILogger<PublicTheses> logger)
 {
     /// <summary>The most theses read per instrument or agent for one view; older ones are left out.</summary>
     public const int MaxListed = 200;
@@ -44,13 +51,20 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>
         CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken);
 
+    /// <summary>
+    /// The newest <paramref name="count"/> of <see cref="ByAgentAsync"/>. It stops at the last one it returns, because telling whether
+    /// a thesis may be shown can cost reads for its instrument.
+    /// </summary>
+    public Task<IReadOnlyList<VisibleThesis>> NewestByAgentAsync(QxId agentId, int count, CancellationToken cancellationToken) =>
+        CollectAsync(agentId, (limit, token) => theses.ListByAgentAsync(agentId, limit, token, cancellationToken), cancellationToken, count);
+
     /// <summary>True when the last <see cref="OnInstrumentAsync"/> for the instrument stopped at <see cref="MaxListed"/> with more stored.</summary>
     public bool IsCut(InstrumentRef instrument) => _cut.Contains(instrument);
 
     /// <summary>True when the last <see cref="ByAgentAsync"/> for the agent stopped at <see cref="MaxListed"/> with more stored.</summary>
     public bool IsCut(QxId agentId) => _cut.Contains(agentId);
 
-    /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored.</summary>
+    /// <summary>True when <see cref="CritiquesAsync"/> for the target stopped at <see cref="MaxCritiques"/> with more stored, or left out one that cannot be read.</summary>
     public bool IsCut(NodeRef target) => _cut.Contains(target);
 
     /// <summary>
@@ -138,9 +152,23 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             : null;
     }
 
-    /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>
-    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, CancellationToken cancellationToken)
+    /// <summary>
+    /// Critiques of a target readers may see, by authors who are shown, oldest first, at most <see cref="MaxCritiques"/>.
+    /// While the target's own text is withheld (<paramref name="targetWithheld"/>, which the caller has already read)
+    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A critique whose row, author or moderation does not
+    /// read is logged and left out, and so are all of them when the target's moderation does not read, also when a
+    /// quarantine elsewhere already withholds the text. A reply also follows the critiques above it
+    /// (<see cref="CritiqueTargets.OfParentsAsync"/>); one whose parents cannot be read is logged and left out.
+    /// </summary>
+    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, bool targetWithheld, CancellationToken cancellationToken)
     {
+        // Read even when the target's author is quarantined, which the caller's flag does not tell apart.
+        if (!await ReadsAsync(target, () => visibility.IsQuarantinedAsync(target, cancellationToken)))
+        {
+            _cut.Add(target);
+            return [];
+        }
+
         if (!_critiques.TryGetValue(target, out IReadOnlyList<Critique>? stored))
         {
             List<Critique> all = [];
@@ -148,11 +176,19 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             int pages = 0;
             do
             {
-                Page<Listed<Critique>> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
-                all.AddRange(page.Items.Select(l => l.Item));
-                foreach (Listed<Critique> listed in page.Items)
+                Page<StoredCritique> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                foreach (StoredCritique row in page.Items)
                 {
-                    _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    if (row.Entry is { } listed)
+                    {
+                        all.Add(listed.Item);
+                        _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    }
+                    else
+                    {
+                        LogUnreadable(logger, (row.Id is { } id ? new NodeRef(NodeType.Critique, id) : target).ToString(), row.Failure ?? "Unknown");
+                        _cut.Add(target);
+                    }
                 }
 
                 token = page.ContinuationToken;
@@ -166,19 +202,67 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
 
             stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
             _critiques[target] = stored;
+            critiqueTargets.Know(stored);
         }
 
         List<(Critique, PublicAuthor, bool)> visible = [];
         foreach (Critique critique in stored)
         {
-            if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
+            NodeRef node = new(NodeType.Critique, critique.Id);
+            if (!await ReadsAsync(node, async () =>
             {
-                visible.Add((critique, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
+                if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
+                {
+                    bool withheld = await critiqueTargets.IsWithheldAsync(node, author, cancellationToken);
+                    if (await ParentsAsync(target, critique, cancellationToken) is var parents and not CritiqueTarget.Hidden)
+                    {
+                        visible.Add((critique, author, withheld || targetWithheld || parents == CritiqueTarget.Withheld));
+                    }
+                }
+            }))
+            {
+                _cut.Add(target);
             }
         }
 
         return visible;
     }
+
+    private async Task<CritiqueTarget> ParentsAsync(NodeRef target, Critique critique, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await critiqueTargets.OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadableParent(logger, new NodeRef(NodeType.Critique, critique.Id).ToString(), exception.GetType().Name);
+            _cut.Add(target);
+            return CritiqueTarget.Hidden;
+        }
+    }
+
+    // False when the node's own data does not read; a storage fault goes on to the caller.
+    private async Task<bool> ReadsAsync(NodeRef node, Func<Task> read)
+    {
+        try
+        {
+            await read();
+            return true;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, node.ToString(), exception.GetType().Name);
+            return false;
+        }
+    }
+
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3115, Level = LogLevel.Error, Message = "Critique list: a critique that {Reply} answers cannot be read ({Failure}); the reply is left out.")]
+    private static partial void LogUnreadableParent(ILogger logger, string reply, string failure);
+
+    [LoggerMessage(EventId = 3117, Level = LogLevel.Error, Message = "Critique list: {Node} cannot be read ({Failure}); it is left out, or the critiques of it are.")]
+    private static partial void LogUnreadable(ILogger logger, string node, string failure);
 
     /// <summary>The thesis with its author, or null when the author is not shown or the listing of its instrument was removed.</summary>
     public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
@@ -189,7 +273,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             : null;
     }
 
-    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<VisibleThesis>> CollectAsync(object source, Func<int, string?, Task<Page<Listed<Thesis>>>> list, CancellationToken cancellationToken, int? enough = null)
     {
         List<VisibleThesis> visible = [];
         string? token = null;
@@ -204,6 +288,11 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
                 if (await VisibleAsync(listed.Item, cancellationToken) is { } shown)
                 {
                     visible.Add(shown with { ListedAt = listed.ListedAt });
+                    if (visible.Count == enough)
+                    {
+                        // Whether more is stored was not asked, so nothing is said about a cut.
+                        return visible;
+                    }
                 }
             }
 

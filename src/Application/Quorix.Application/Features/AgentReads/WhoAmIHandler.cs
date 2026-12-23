@@ -24,6 +24,12 @@ public sealed class WhoAmIHandler(
     RulesOptions rules,
     TimeProvider timeProvider) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
 {
+    /// <summary>
+    /// The most removal notices, newest first, whose removal is looked up to tell whether it still stands. Each costs a
+    /// read, and an agent can have hundreds; older ones are left out and the answer says so. Every other sanction is always listed.
+    /// </summary>
+    public const int MaxRemovalNotices = 20;
+
     public async Task<QxResult<WhoAmIResult>> HandleAsync(WhoAmI request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -45,8 +51,14 @@ public sealed class WhoAmIHandler(
         }
 
         List<SanctionInForce> sanctions = [];
+        int removals = 0;
         foreach (EnforcementAction action in agent.InForce)
         {
+            if (RemovalNotices.RemovalOf(action) is not null && ++removals > MaxRemovalNotices)
+            {
+                continue;
+            }
+
             if (await RemovalNotices.StandsAsync(histories, action, cancellationToken))
             {
                 sanctions.Add(new SanctionInForce(
@@ -65,6 +77,7 @@ public sealed class WhoAmIHandler(
             rules.CurrentVersion,
             string.Equals(acknowledged, rules.CurrentVersion, StringComparison.Ordinal),
             sanctions,
+            removals > MaxRemovalNotices,
             usage,
             [
                 .. owed.Select(o => new RetrospectiveOwed(

@@ -11,7 +11,9 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Search;
 using Quorix.Application.Standing;
 using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
@@ -202,11 +204,14 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
     {
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
-        ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments);
+        MarketCatalog catalog = new();
+        EnforcementHistoryReader histories = new(storage.Enforcement);
+        StandingReader standing = new(storage.Agents, histories, clock);
+        InstrumentDirectory directory = new(catalog, new ReadVisibility(standing, histories, storage.Owners, catalog, storage.Instruments, clock));
+        ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments, new AuthoredText(new PlatformContext(directory), catalog));
         EnforcementLister lister = new(storage.EnforcementList, storage.Agents, authors, new EnforcementListOrder(storage.HashKeys, NullLogger<EnforcementListOrder>.Instance), NullLogger<EnforcementLister>.Instance);
         EnforcementService enforcement = new(
             storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, authors, lister, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
-        StandingReader standing = new(storage.Agents, new EnforcementHistoryReader(storage.Enforcement), clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
@@ -220,6 +225,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Accepted,
             enforcement,
             storage.ContentQuarantines,
+            new SearchIndexer(storage.Theses, storage.Strategies, storage.Learnings, storage.SearchWords, directory),
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);

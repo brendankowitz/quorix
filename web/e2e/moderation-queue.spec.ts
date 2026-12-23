@@ -28,7 +28,7 @@ function reportCase(id: string, target: string, extra: Record<string, unknown> =
     reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z", version: null, missing: false }],
     reports_truncated: false,
     decision: null,
-    also_hides: null,
+    hides_theses: false,
     ...extra,
   };
 }
@@ -135,22 +135,22 @@ test("a decision another moderator made first is said, and an unfinished one can
   expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "remove", reason_code: "spam", version: 2 });
 });
 
-test("a reported instrument says how many theses Remove hides, before and while confirming", async ({ page }) => {
+test("a reported instrument says that Remove hides its theses, before and while confirming", async ({ page }) => {
   const listing = reportCase("c9", "in_038N0SP93GCAH", {
     content: [
       { field: "symbol", text: "ASX:BHP", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
       { field: "name", text: "BHP Group", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
     ],
-    also_hides: { theses: 50, or_more: true },
+    hides_theses: true,
   });
   const sent = await playBack(page, [listing], (body) => ({ status: 200, body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2" } }));
   await page.goto(`${site}/moderation`);
 
   const card = page.locator('[data-report-case="c9"]');
-  await expect(card.getByText("also hides 50 or more theses on it")).toBeVisible();
+  await expect(card.getByText("also hides every thesis on it")).toBeVisible();
   await card.locator("input").fill("injection_payload");
   await card.getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(card.getByText("Remove this instrument for good? Its page and 50 or more theses on it are hidden from every reader")).toBeVisible();
+  await expect(card.getByText("Remove this instrument for good? Its page and every thesis on it are hidden from every reader")).toBeVisible();
   expect(sent).toHaveLength(0);
 
   if (process.env.E2E_SCREENSHOT_DIR) {
@@ -295,4 +295,55 @@ test("a decision names the version the moderator judged, and a removal without a
 
   await expect(queue.getByRole("status")).toContainText("was not told why");
   expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 7, action: "remove", reason_code: "spam", version: 1 });
+});
+
+test("after a decision the queue is read again: later reports show as a new case, and a failed read is not called empty", async ({ page }) => {
+  let read = 0;
+  const successor = reportCase("c9", "th_038N0SP93GCAE", { content: [{ field: "summary", text: "Reported again since", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }] });
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(`${api}/v1/moderation/reports/decision`, (route) => json(route, 200, { ...(route.request().postDataJSON() as object), decided_at: "2026-03-02T17:00:00Z", notice_id: null, removal_id: null }));
+  await page.route(`${api}/v1/moderation/reports`, (route) => {
+    read += 1;
+    if (read === 3) {
+      return json(route, 500, { code: "failed", detail: "Try again." });
+    }
+    return json(route, 200, { cases: read === 1 ? [reportCase("c1", "th_038N0SP93GCAE")] : read === 2 ? [successor] : [], next_cursor: null });
+  });
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await queue.locator('[data-report-case="c1"]').getByRole("button", { name: "Dismiss the reports" }).click();
+  await expect(queue.locator('[data-report-case="c9"]')).toContainText("Reported again since");
+  await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
+
+  await queue.locator('[data-report-case="c9"]').getByRole("button", { name: "Dismiss the reports" }).click();
+  await expect(queue.getByRole("alert")).toBeVisible();
+  await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  await queue.getByRole("button", { name: "Read the queue again" }).click();
+  await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
+});
+
+test("a decision always names the version on the page, although nobody chose one", async ({ page }) => {
+  const text = (words: string) => [{ field: "summary", text: words, provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }];
+  const report = (version: number | null) => ({ reason: "spam", note: null, filed_at: "2026-03-02T15:00:00Z", version, missing: false });
+  const cases = [
+    // The reports name version 1; the older report names none, so the latest version it shows is meant.
+    reportCase("c1", "th_038N0SP93GCAE", { content_version: 3, earlier_versions: [{ version: 1, content: text("First wording") }], reports: [report(1)] }),
+    reportCase("c2", "th_038N0SP93GCAF", { content_version: 2, reports: [report(null)] }),
+  ];
+  const sent = await playBack(page, cases, (body) => ({ status: 200, body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: null, notice_sent: true } }));
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  const first = queue.locator('[data-report-case="c1"]');
+  await expect(first.getByLabel(/Version your decision is about/)).toHaveValue("1");
+  await first.getByLabel(/Reason code/).fill("spam");
+  await first.getByRole("button", { name: "Warn the author" }).click();
+  await expect(first).toHaveCount(0);
+  const second = queue.locator('[data-report-case="c2"]');
+  await second.getByLabel(/Reason code/).fill("spam");
+  await second.getByRole("button", { name: "Warn the author" }).click();
+  await expect(second).toHaveCount(0);
+  expect(sent.map((body) => body.version)).toEqual([1, 2]);
 });

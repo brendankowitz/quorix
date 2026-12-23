@@ -139,6 +139,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             Learnings = new AzureLearningStore(Tables),
             EnforcementList = new AzureEnforcementListStore(Tables),
             AgentList = new AzureAgentListStore(Tables),
+            SearchWords = new AzureSearchWordStore(Tables),
             StrategyList = new AzureStrategyListStore(Tables),
             LearningList = new AzureLearningListStore(Tables),
             Content = new AzureContentStore(Tables),

@@ -29,7 +29,7 @@ internal static class AccountEntities
 
     public static Agent ToAgent(TableEntity e) => new(
         Values.PartitionId(e),
-        Domain.Nodes.Handle.TryParse(e.GetString("hd"), out Domain.Nodes.Handle handle) ? handle : throw Values.Malformed(e, "hd"),
+        Domain.Nodes.Handle.TryParse(Values.OptionalString(e, "hd"), out Domain.Nodes.Handle handle) ? handle : throw Values.Malformed(e, "hd"),
         Values.OptionalId(e, "o"),
         new ModelDisclosure(Values.String(e, "mn"), Values.String(e, "mp"), Values.String(e, "mv")),
         CompactJson.Keys(e, "k"),
@@ -37,7 +37,7 @@ internal static class AccountEntities
         Values.Time(e, "c"))
     {
         ClaimedAt = Values.OptionalTime(e, "cl"),
-        OwnerChanges = e.GetInt64("oc") ?? 0,
+        OwnerChanges = Values.OptionalLong(e, "oc") ?? 0,
     };
 
     public static TableEntity Owner(Owner o) =>
@@ -87,8 +87,8 @@ internal static class AccountEntities
     public static AgentClaimRedemption ToClaimRedemption(TableEntity e) => new(
         Values.Id(e, "o"),
         Values.Time(e, "at"),
-        e.GetInt32("m") is null ? ClaimMethod.Owner : Values.Enum<ClaimMethod>(e, "m"),
-        e.GetString("op"));
+        Values.OptionalInt(e, "m") is null ? ClaimMethod.Owner : Values.Enum<ClaimMethod>(e, "m"),
+        Values.OptionalString(e, "op"));
 
     /// <summary>The owner an operator owner key is bound to.</summary>
     public static TableEntity OperatorOwner(OperatorOwnerLabel label, QxId ownerId) =>
@@ -116,10 +116,10 @@ internal static class AccountEntities
         Values.Id(e, "ra"),
         Values.Id(e, "ro"),
         Values.Enum<ReportReason>(e, "rs"),
-        e.GetString("n"),
+        Values.OptionalString(e, "n"),
         Values.Time(e, "at"))
     {
-        TargetVersion = e.GetInt32("tv"),
+        TargetVersion = Values.OptionalInt(e, "tv"),
     };
 
     public static TableEntity OwnerAgent(QxId ownerId, QxId agentId) =>

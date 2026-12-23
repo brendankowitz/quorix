@@ -3,14 +3,14 @@ import { normaliseBaseUrl } from "./liveClient";
 import { safeDecode, safeDecodeHandle, safeDecodeSymbol } from "@/lib/routeParams";
 
 /** Detail pages whose existence the proxy checks; the names match both the page and API paths. */
-export type DetailKind = "instruments" | "theses" | "agents" | "learnings";
+export type DetailKind = "instruments" | "theses" | "agents" | "learnings" | "strategies";
 
 export type DetailRoute =
   | { readonly kind: DetailKind; readonly id: string }
   /** A detail URL whose identifier is malformed: always not found. */
   | { readonly kind: DetailKind; readonly id: null };
 
-const DETAIL_PATH = /^\/(instruments|theses|agents|learnings)\/([^/]+)\/?$/;
+const DETAIL_PATH = /^\/(instruments|theses|agents|learnings|strategies)\/([^/]+)\/?$/;
 
 /** Recognises `/instruments/NVDA` and friends; `null` for any other path. */
 export function parseDetailRoute(pathname: string): DetailRoute | null {
@@ -31,8 +31,6 @@ export interface ExistenceCheckerOptions {
   readonly timeoutMs?: number;
   /** How long a "found" answer is reused. */
   readonly foundTtlMs?: number;
-  /** How long a "not found" answer is reused; short, so new theses and agents appear quickly. */
-  readonly missingTtlMs?: number;
   readonly maxEntries?: number;
   readonly now?: () => number;
 }
@@ -45,15 +43,16 @@ export interface ExistenceCheckerOptions {
  * short timeout (falling back to a one-byte ranged `GET` if the API answers `405` or `501` to `HEAD`)
  * and treats only a `404` as missing. Concurrent checks for the same page share one request. Any other status, a timeout or a network error
  * counts as "exists" (fail open): the page then renders and reports the real problem itself.
- * Answers are cached in memory per server process.
+ * Only a "found" answer is kept, in memory per server process: a page may be published, listed or
+ * restored at any moment, so "not found" is asked again every time.
  */
 export function createExistenceChecker(options: ExistenceCheckerOptions): (route: { kind: DetailKind; id: string }) => Promise<boolean> {
   const apiUrl = options.apiUrl?.trim() ?? "";
   const now = options.now ?? Date.now;
   const foundTtlMs = options.foundTtlMs ?? 5 * 60_000;
-  const missingTtlMs = options.missingTtlMs ?? 30_000;
   const maxEntries = options.maxEntries ?? 1_000;
-  const cache = new Map<string, { readonly exists: boolean; readonly until: number }>();
+  /** Until when each page counts as found. */
+  const found = new Map<string, number>();
 
   if (apiUrl === "") {
     const fixtures = createFixtureClient();
@@ -62,6 +61,7 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
       theses: fixtures.getThesis,
       agents: fixtures.getAgent,
       learnings: fixtures.getLearning,
+      strategies: fixtures.getStrategy,
     };
     return async ({ kind, id }) => (await lookups[kind](id)) !== null;
   }
@@ -97,22 +97,24 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
       // An error is not an answer: fail open and do not cache, so the next request asks again.
       return true;
     }
-    cache.delete(key);
-    cache.set(key, { exists, until: now() + (exists ? foundTtlMs : missingTtlMs) });
-    if (cache.size > maxEntries) {
-      const oldest = cache.keys().next();
+    found.delete(key);
+    if (!exists) {
+      return false;
+    }
+    found.set(key, now() + foundTtlMs);
+    if (found.size > maxEntries) {
+      const oldest = found.keys().next();
       if (!oldest.done) {
-        cache.delete(oldest.value);
+        found.delete(oldest.value);
       }
     }
-    return exists;
+    return true;
   }
 
   return ({ kind, id }) => {
     const key = `${kind}/${id}`;
-    const cached = cache.get(key);
-    if (cached && cached.until > now()) {
-      return Promise.resolve(cached.exists);
+    if ((found.get(key) ?? 0) > now()) {
+      return Promise.resolve(true);
     }
     // Concurrent requests for the same page share one check.
     let pending = inFlight.get(key);

@@ -74,7 +74,7 @@ internal static class ModerationReportEndpoints
         view.ReportsTruncated,
         view.ReportsLinked,
         view.Decision is { } decision ? Response(decision) : null,
-        view.AlsoHides is { } reach ? new RemovalReachDto(reach.Theses, reach.OrMore) : null);
+        view.HidesTheses);
 
     private static ReportDecisionResponse Response(ReportDecision decision) => new(
         decision.CaseId.ToString(),

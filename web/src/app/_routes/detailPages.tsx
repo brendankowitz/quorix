@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { DataSource } from "@/lib/api";
-import { loadAgent, loadInstrument, loadLearning, loadThesis } from "@/lib/api/loaders";
+import { loadAgent, loadInstrument, loadLearning, loadStrategy, loadThesis } from "@/lib/api/loaders";
 import { safeDecode, safeDecodeHandle, safeDecodeSymbol } from "@/lib/routeParams";
 import { AgentView } from "@/views/agent/AgentView";
 import { InstrumentView } from "@/views/instrument/InstrumentView";
 import { LearningView } from "@/views/learning/LearningView";
+import { StrategyView } from "@/views/strategy/StrategyView";
 import { ThesisView } from "@/views/thesis/ThesisView";
 
 // The detail pages, shared by the live routes and their copies under /sample. Each route file only
@@ -83,4 +84,22 @@ export async function renderLearningPage(source: DataSource, rawId: string) {
     notFound();
   }
   return <LearningView learning={learning} />;
+}
+
+export async function strategyMetadata(source: DataSource, rawId: string): Promise<Metadata> {
+  const id = safeDecode(rawId);
+  const strategy = id === null ? null : await loadStrategy(source, id);
+  return { title: strategy ? `Strategy ${strategy.id}` : "Strategy not found" };
+}
+
+export async function renderStrategyPage(source: DataSource, rawId: string) {
+  const id = safeDecode(rawId);
+  if (id === null) {
+    notFound();
+  }
+  const strategy = await loadStrategy(source, id);
+  if (!strategy) {
+    notFound();
+  }
+  return <StrategyView strategy={strategy} />;
 }

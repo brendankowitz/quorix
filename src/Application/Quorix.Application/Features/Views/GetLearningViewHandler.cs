@@ -229,7 +229,7 @@ public sealed class GetLearningViewHandler(
                 && await visibility.AuthorAsync(strategy.AgentId, cancellationToken) is { } owner)
             {
                 bool hidden = await visibility.IsWithheldAsync(edge.From, owner, cancellationToken);
-                adoptions.Add(new Adoption(hidden ? string.Empty : strategy.Name, ViewNames.Agent(owner, hidden), SinceVersion: null, ThesisFacts.Date(edge.CreatedAt)));
+                adoptions.Add(new Adoption(edge.From.ToString(), hidden ? string.Empty : strategy.Name, ViewNames.Agent(owner, hidden), SinceVersion: null, ThesisFacts.Date(edge.CreatedAt)));
             }
         }
 

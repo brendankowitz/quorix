@@ -43,6 +43,13 @@ public sealed class DecideReportCaseHandler(
     /// </summary>
     public const int MaxHistoryForNotice = 900;
 
+    /// <summary>
+    /// From this many actions, a decision that was recorded earlier no longer adds its notice either. Many decisions on
+    /// one author can be recorded below <see cref="MaxHistoryForNotice"/> and stop before their notices, so the room is
+    /// checked again when a notice is written. The gap keeps a decision made under the first limit from meeting this one.
+    /// </summary>
+    public const int MaxHistoryToFinishNotice = 950;
+
     public async Task<QxResult<ReportDecision>> HandleAsync(DecideReportCase request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -58,8 +65,8 @@ public sealed class DecideReportCaseHandler(
         // A moderator's own case reads as missing, so the answer never says that their content was reported; that is
         // answered first. Then whose case it is and what it says must be readable, by the queue's own definition:
         // when it is not, nobody decides it, a dismissal included, and nothing is recorded.
-        // A recorded decision is finished under the same ownership rule: the case's versions and the one it judged.
-        CaseReading reading = await reader.ReadAsync(request.ModeratorId, request.Target, open?.Id == request.CaseId ? open : null, recorded?.Version, cancellationToken);
+        // The version the decision names, or the recorded one named, is checked for ownership with the case's own.
+        CaseReading reading = await reader.ReadAsync(request.ModeratorId, request.Target, open?.Id == request.CaseId ? open : null, recorded?.Version ?? request.Version, cancellationToken);
         if (reading.Access == CaseAccess.Own)
         {
             return Missing();
@@ -77,10 +84,10 @@ public sealed class DecideReportCaseHandler(
                 return Missing();
             }
 
-            if (!open!.Linked)
+            if (!open!.Linked || !await cases.AllLinkedAsync(cancellationToken))
             {
                 // Its reports are neither counted nor all shown, and a decision would cover the ones nobody saw.
-                return QxResult.Failure<ReportDecision>(QxError.Conflict("The earlier reports of this case are not linked to it yet, so it cannot be decided. An operator must run the report case rebuild first."));
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("Earlier reports may be missing from this case, so it cannot be decided yet. An operator must run the report case rebuild first."));
             }
 
             QxResult<ReportDecision> proposed = await ProposeAsync(request, open, reading.File!, cancellationToken);
@@ -90,6 +97,14 @@ public sealed class DecideReportCaseHandler(
             }
 
             recorded = await cases.DecideAsync(proposed.Value, cancellationToken);
+
+            // Another moderator's decision was recorded first and judged another version: whose that one is, is checked too.
+            if (recorded.Version is { } judged
+                && judged != request.Version
+                && (await reader.ReadAsync(request.ModeratorId, request.Target, null, judged, cancellationToken)).Access == CaseAccess.Own)
+            {
+                return Missing();
+            }
         }
 
         // A decision that is already recorded is finished by anyone but the content's owner, whatever can be read now: its effects
@@ -97,6 +112,12 @@ public sealed class DecideReportCaseHandler(
         foreach (SanctionDecision sanction in Sanctions(recorded))
         {
             QxId actionId = sanction.Step == SanctionStep.ContentRemoval ? recorded.RemovalId!.Value : recorded.NoticeId!.Value;
+            if (sanction.Step == SanctionStep.Notice && await IsFullForAsync(sanction.Subject, actionId, cancellationToken))
+            {
+                // Never closed as if the agent had been warned. A removal of the same decision is already in force.
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("This decision is recorded, but the agent's enforcement history is full, so its notice cannot be added and the case stays open. A removal it includes is in force. Ban the agent if needed; an operator must review its history."));
+            }
+
             FixedSanction fixedAs = new(actionId, recorded.DecidedAt, recorded.RulesVersion)
             {
                 // The version the moderator judged, so an appeal shows that text.
@@ -118,10 +139,36 @@ public sealed class DecideReportCaseHandler(
         }
 
         await cases.CloseAsync(recorded, cancellationToken);
-        return recorded.Outcome == request.Action && (recorded.Outcome == ReportOutcome.Dismissed || string.Equals(recorded.ReasonCode, request.ReasonCode, StringComparison.Ordinal))
+        return IsSame(request, recorded)
             ? QxResult.Success(recorded)
             : QxResult.Failure<ReportDecision>(QxError.Conflict("This case was already decided differently, and that decision stands. Read the queue again."));
     }
+
+    // Whether the notice is still missing from a history that has no room for it.
+    private async Task<bool> IsFullForAsync(NodeRef agent, QxId noticeId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(agent, cancellationToken);
+            return history.Count >= MaxHistoryToFinishNotice && history.All(a => a.Id != noticeId);
+        }
+        catch (EnforcementHistoryTooLongException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
+        {
+            // It cannot be counted and is refused by every read already, so the recorded decision is finished.
+            return false;
+        }
+    }
+
+    // The same decision: about the same reports and wording too. A dismissal is about no version and has no reason.
+    private static bool IsSame(DecideReportCase request, ReportDecision recorded) =>
+        recorded.Outcome == request.Action
+        && recorded.Revision == request.Revision
+        && (recorded.Outcome == ReportOutcome.Dismissed
+            || (string.Equals(recorded.ReasonCode, request.ReasonCode, StringComparison.Ordinal) && request.Version == recorded.Version));
 
     // Checked before anything is recorded, so a decision that cannot be applied is never stored.
     private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, ReportCase open, CaseFile file, CancellationToken cancellationToken)
@@ -146,17 +193,19 @@ public sealed class DecideReportCaseHandler(
             return QxResult.Failure<ReportDecision>(QxError.Conflict("This node is already removed. Dismiss the case."));
         }
 
-        int? version = null;
-        if (request.Version is { } named && (file.LatestVersion is not { } last || named < 1 || named > last))
+        // Never chosen here: a revision or newer reports may have come since the moderator read the case, so only they
+        // know which wording they judged.
+        if (acts && file.LatestVersion is not null && request.Version is null)
         {
-            return QxResult.Failure<ReportDecision>(QxError.Invalid("version", "Send a version of the node that the case showed, or none."));
+            return QxResult.Failure<ReportDecision>(QxError.Invalid("version", "Send the version of the thesis or strategy that you judged."));
         }
 
-        if (acts && file.LatestVersion is { } latest)
+        if (request.Version is { } named && (file.LatestVersion is not { } latest || named < 1 || named > latest))
         {
-            int[] reported = [.. reviewed.Select(r => r.Report?.TargetVersion).OfType<int>().Where(v => v >= 1 && v <= latest)];
-            version = request.Version ?? (reported.Length > 0 ? reported.Max() : latest);
+            return QxResult.Failure<ReportDecision>(QxError.Invalid("version", "Send a version of the node that the case showed; omit it for a node without versions."));
         }
+
+        int? version = acts ? request.Version : null;
 
         // Each warning or removal adds a notice to the agent's history, which is read whole and refused beyond its
         // limit. The room that is left is for bans, appeals and automation, so a nearly full history takes no more notices.
