@@ -26,6 +26,15 @@ public interface IEnforcementStore
     /// <summary>Actions against a subject, newest first.</summary>
     Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);
 
+    /// <summary><see cref="ListAsync"/> with the time each action was first recorded.</summary>
+    Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One action of a subject's history as <see cref="ListRecordedAsync"/> returns it, without reading the rest; null when
+    /// the history does not hold it.
+    /// </summary>
+    Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken);
+
     /// <summary>
     /// One page of every stored action, in no set order, for the quarantine-pointer rebuild. A page may be
     /// empty while a token is still returned. A row that cannot be read comes back without its action. Not used

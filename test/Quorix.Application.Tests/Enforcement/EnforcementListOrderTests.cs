@@ -8,6 +8,7 @@ using Quorix.Application.Tests.Fakes;
 using Quorix.DataLayer.InMemory;
 using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Enforcement;
 

@@ -67,7 +67,7 @@ public static class AttestationRules
     /// of two different moments may both be right, so then the stance alone decides. An amount or a price in another currency
     /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
     /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
-    /// Fails when the report has lost the value or the unit that decides it.
+    /// Fails when the report has lost the value or the unit that decides it, or the verdict its value or time.
     /// </summary>
     /// <param name="report">The report.</param>
     /// <param name="claim">The claim.</param>
@@ -104,8 +104,13 @@ public static class AttestationRules
 
         // Before the cases that do not compare it: a report that has lost it is damaged in each of them.
         MetricValue value = report.Value ?? throw Lost("value");
-        if (official.Observed is not { } observed
-            || (claim.Test == ClaimTest.Touch && report.ObservedAt != official.Verification.ObservedAt))
+        if (official is not { Observed: { } observed, Verification.ObservedAt: { } observedAt })
+        {
+            // A numeric verdict always rests on an observation, so this one has lost it.
+            throw new InvalidDataException("The stored official result has lost its value or when it was observed.");
+        }
+
+        if (claim.Test == ClaimTest.Touch && report.ObservedAt != observedAt)
         {
             return true;
         }

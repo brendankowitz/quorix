@@ -1460,6 +1460,44 @@ public sealed class AttestTests
         }
 
         (await s.AttestAsync(agent)).Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
+        (await s.CountsAsync()).ShouldBe(AttestationCounts.None);
+    }
+
+    [Fact]
+    public async Task GivenTheDaysQuotaIsUsed_WhenWhatIsStoredIsSentAgain_ThenItSucceedsAndOnlyANewEntryIsCharged()
+    {
+        // Arrange: two units used, and the rest of the day's quota taken by other claims.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, QxId owner) = await s.AttesterAsync(s.Confirming("71.3"));
+        QuotaLimit limit = QuotaPolicy.For(TrustTier.Active, QuotaKind.Attestations)!;
+        (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(s.Host.Time.GetUtcNow());
+        (await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.4"))).IsSuccess.ShouldBeTrue();
+        (await UsedAsync()).ShouldBe(2);
+        for (int i = 2; i < limit.Agent; i++)
+        {
+            await s.Host.Quotas.TryConsumeAsync(agent, owner, QuotaKind.Attestations, start, end, limit.Agent, limit.Owner, null, Ct);
+        }
+
+        // Act
+        QxResult<AttestationRecorded> attested = await s.SendAsync(agent, AttestAction.Attest, s.Confirming("71.3"));
+        QxResult<AttestationRecorded> corrected = await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.4"));
+        QxResult<AttestationRecorded> another = await s.SendAsync(agent, AttestAction.Correct, s.Confirming("71.5"));
+        QxResult<AttestationRecorded> refused = await s.SendAsync(agent, AttestAction.Withdraw);
+        s.Host.Time.SetUtcNow(end);
+        QxResult<AttestationRecorded> withdrawn = await s.SendAsync(agent, AttestAction.Withdraw);
+        QxResult<AttestationRecorded> again = await s.SendAsync(agent, AttestAction.Withdraw);
+
+        // Assert
+        attested.Value.Created.ShouldBeFalse();
+        corrected.Value.Created.ShouldBeFalse();
+        another.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
+        refused.Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
+        withdrawn.Value.Created.ShouldBeTrue();
+        again.Value.Created.ShouldBeFalse();
+        (start, end) = limit.WindowAt(s.Host.Time.GetUtcNow());
+        (await UsedAsync()).ShouldBe(1);
+
+        Task<int> UsedAsync() => s.Host.Quotas.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Attestations, start, Ct);
     }
 
     [Theory]

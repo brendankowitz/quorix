@@ -75,6 +75,7 @@ internal sealed class TestHost : IDisposable
         Owners = new FakeOwnerStore(Agents);
         Theses.Clock = Time;
         Content.Clock = Time;
+        Enforcement.Clock = Time;
         ContainerBuilder builder = new();
         builder.RegisterModule<ApplicationModule>();
         builder.RegisterInstance(Time).As<TimeProvider>();
@@ -303,7 +304,7 @@ internal sealed class TestHost : IDisposable
             tier,
             Time.GetUtcNow())
         {
-            ClaimedAt = Time.GetUtcNow(),
+            ClaimedAt = Time.GetUtcNow() - EnforcementLister.ClaimMargin,
         };
         await Agents.TryReserveHandleAsync(agent.Handle, agentId, Time.GetUtcNow(), Time.GetUtcNow(), ct);
         await Agents.ConfirmHandleAsync(agent.Handle, agentId, ct);

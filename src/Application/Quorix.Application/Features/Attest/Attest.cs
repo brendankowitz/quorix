@@ -8,21 +8,19 @@ using Quorix.Application.Results;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Resolution;
-using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.Attest;
 
 /// <summary>
 /// <c>qx_attest</c>: report what the agent observed for a claim after its deadline, add a correction to that report, or
-/// withdraw it (Amendment A1, section 4). <paramref name="Report"/> is null exactly for a withdrawal.
+/// withdraw it (Amendment A1, section 4). <paramref name="Report"/> is null exactly for a withdrawal. Not
+/// <see cref="IQuotaCharged"/>: only a request that stores something is charged, by its handler.
 /// </summary>
 public sealed partial record Attest(QxId AgentId, QxId ClaimId, AttestAction Action, AttestationInput? Report)
-    : IRequest<QxResult<AttestationRecorded>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<AttestationRecorded>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
 {
     /// <summary>Longest number, in characters; far above any the metrics hold.</summary>
     private const int MaxNumberLength = 40;
-
-    public QuotaKind Quota => QuotaKind.Attestations;
 
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {

@@ -12,11 +12,39 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     private readonly Lock _gate = new();
     private readonly List<EnforcementAction> _actions = [];
     private readonly Dictionary<QxId, EnforcementAction> _successors = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _recordedAt = [];
+
+    /// <summary>Dates each action when it is first recorded.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>Says that a recorded action was first recorded at another time.</summary>
+    public void DateRecord(QxId actionId, DateTimeOffset at)
+    {
+        lock (_gate)
+        {
+            _recordedAt[actionId] = at;
+        }
+    }
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
     /// <summary>How many listing reads named each subject.</summary>
     public Dictionary<NodeRef, int> Lists { get; } = [];
+
+    /// <summary>The actions read one at a time, in order.</summary>
+    public List<QxId> Gets { get; } = [];
+
+    /// <summary>When set, the next read of one action throws this.</summary>
+    public Exception? FailNextGet { get; set; }
+
+    /// <summary>An action whose history row does not read: neither alone nor with the rest of its history.</summary>
+    public QxId? DamagedRecord { get; set; }
+
+    /// <summary>An action whose history row, kept under its own subject, names <see cref="ForeignSubject"/> instead.</summary>
+    public QxId? ForeignRecord { get; set; }
+
+    /// <summary>The subject that <see cref="ForeignRecord"/> names.</summary>
+    public NodeRef ForeignSubject { get; set; }
 
     public void Clear()
     {
@@ -29,6 +57,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
     public Func<Task>? BeforeNextAppend { get; set; }
+
+    /// <summary>Leaves appeals and decisions out of a subject's history, as if they had never been recorded.</summary>
+    public bool HideSuccessors { get; set; }
 
     /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
     public Exception? FailNextList { get; set; }
@@ -61,6 +92,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             }
 
             _actions.Add(action);
+            _recordedAt[action.Id] = Clock.GetUtcNow();
             return WriteOutcome.Created;
         }
     }
@@ -93,6 +125,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             else
             {
                 _actions.Add(winner);
+                _recordedAt[winner.Id] = Clock.GetUtcNow();
             }
 
             return Task.FromResult(new SuccessorAppend(winner, outcome));
@@ -161,10 +194,52 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             Lists[subject] = Lists.GetValueOrDefault(subject) + 1;
         }
 
-        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
+        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject && (!HideSuccessors || a.Supersedes is null)).Reverse()];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
         int next = offset + items.Length;
         return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
+
+    public Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
+    {
+        if (FailNextGet is { } failure)
+        {
+            FailNextGet = null;
+            throw failure;
+        }
+
+        ThrowIfDamaged(actionId);
+        lock (_gate)
+        {
+            Gets.Add(actionId);
+            return Task.FromResult(_actions.FirstOrDefault(a => a.Id == actionId && a.Subject == subject) is { } action
+                ? new RecordedEnforcementAction(Read(action), _recordedAt[actionId])
+                : null);
+        }
+    }
+
+    private EnforcementAction Read(EnforcementAction action) => action.Id == ForeignRecord ? action with { Subject = ForeignSubject } : action;
+
+    private void ThrowIfDamaged(QxId actionId)
+    {
+        if (DamagedRecord == actionId)
+        {
+            throw new InvalidDataException("The action is malformed.");
+        }
+    }
+
+    public async Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<EnforcementAction> page = await ListAsync(subject, limit, continuationToken, cancellationToken);
+        foreach (EnforcementAction action in page.Items)
+        {
+            ThrowIfDamaged(action.Id);
+        }
+
+        lock (_gate)
+        {
+            return new Page<RecordedEnforcementAction>([.. page.Items.Select(a => new RecordedEnforcementAction(Read(a), _recordedAt[a.Id]))], page.ContinuationToken);
+        }
     }
 }

@@ -75,6 +75,3 @@ public sealed partial class EnforcementListOrder(IHashKeyStore keys, ILogger<Enf
     [LoggerMessage(EventId = 3123, Level = LogLevel.Warning, Message = "Enforcement ledger: no order key was stored, so a new one was. Expected once, on first use. At any other time the old key was deleted: follow the lost-key steps in the safety and enforcement feature document.")]
     private static partial void LogKeyCreated(ILogger logger);
 }
-
-/// <summary>Where an action goes in the listing: <see cref="EnforcementListEntry.ListingId"/> and <see cref="EnforcementListEntry.Tiebreak"/>.</summary>
-public readonly record struct EnforcementListPlace(QxId ListingId, ulong Tiebreak);

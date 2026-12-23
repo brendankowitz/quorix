@@ -146,8 +146,8 @@ public sealed class AttestationWriteStopTests : IDisposable
             DateTimeOffset.Parse((string)(action == "withdraw" ? answer["withdrawn_at"] : answer["attested_at"])!, CultureInfo.InvariantCulture).ShouldBeLessThan(stoppedAt.AddSeconds(1));
         }
 
-        // A retry that finds nothing stored is a new request, and is charged as one; a resumed one is not.
-        (await ChargesAsync(agent)).ShouldBe((action == "attest" ? 0 : 1) + (stored ? 1 : 2));
+        // All attempts under the key cost one unit, also when the retry found nothing stored and wrote anew.
+        (await ChargesAsync(agent)).ShouldBe((action == "attest" ? 0 : 1) + 1);
 
         // The first attempt's message, whenever it comes, changes nothing.
         await ReplayAsync();

@@ -160,7 +160,7 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(string Market, DateOnly Day, string Key), DueClaim> Due { get; } = [];
 
-    internal Dictionary<QxId, EnforcementAction> Enforcement { get; } = [];
+    internal Dictionary<QxId, RecordedEnforcementAction> Enforcement { get; } = [];
 
     // Thesis version to the one retrospective reserved for it.
     internal Dictionary<VersionRef, Retrospective> RetrospectiveReservations { get; } = [];
