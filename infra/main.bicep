@@ -141,6 +141,13 @@ var scheduledJobs = [
     cron: '41 */6 * * *'
     timeoutSeconds: 1800
   }
+  {
+    // Runs each rebuild a deployment needs once (a list or index that did not exist when older items were stored), so no
+    // operator has to start it. It starts no new step after 15 minutes; when nothing is due it reads seven rows and ends.
+    name: 'catch-up'
+    cron: '27 * * * *'
+    timeoutSeconds: 1800
+  }
 ]
 
 // The resolve-claims job's replica timeout. The workers are given the same value

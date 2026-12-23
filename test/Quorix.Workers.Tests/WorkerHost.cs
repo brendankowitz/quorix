@@ -42,6 +42,7 @@ internal sealed class WorkerHost : IDisposable
             .AddStorage(StorageRegistration.UsesAzure(configuration, new() { Storage = "InMemory" }), new AzureStorageOptions());
         builder.RegisterGeneric(typeof(CapturingLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         builder.RegisterInstance(Logs);
+        builder.RegisterType<CatchUpJob>().AsSelf().SingleInstance();
         builder.RegisterType<JobRunner>().AsSelf().SingleInstance();
         _container = builder.Build();
         Settings = new QueueWorkerSettings(8, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(4), TimeSpan.FromSeconds(30), MaxDequeueCount);

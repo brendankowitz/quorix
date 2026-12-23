@@ -88,13 +88,16 @@ public static class WorkerJobs
     /// <summary>Computes the peer-score leaderboard and replaces the stored one (scheduled; see <see cref="ComputeLeaderboards"/>).</summary>
     public const string Leaderboards = "leaderboards";
 
+    /// <summary>Runs every rebuild a deployment needs once, until each is finished (scheduled; see <see cref="CatchUpJob"/>).</summary>
+    public const string CatchUp = "catch-up";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards, CatchUp];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
-    /// one of these. <see cref="Moderator"/> is not parsed here.
+    /// one of these. <see cref="Moderator"/> and <see cref="CatchUp"/> are not parsed here.
     /// </summary>
     public static IRequest<QxResult<JobRun>>? Parse(string name, IReadOnlyList<string> arguments, out string? usage)
     {
