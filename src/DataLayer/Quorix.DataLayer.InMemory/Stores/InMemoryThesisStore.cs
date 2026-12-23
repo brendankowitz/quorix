@@ -42,6 +42,11 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
             }
 
             versions[thesis.Version] = (thesis, hash);
+            foreach (Claim claim in thesis.Claims)
+            {
+                _db.ClaimVersions.TryAdd((thesis.Id, claim.Id), thesis.Version);
+            }
+
             _db.ListedAt.TryAdd(thesis.Id, _db.Clock.GetUtcNow());
             RecordTrigger(thesis.Ref, RetroTrigger.Expiry, thesis.ExpiresAt);
             return Task.FromResult(WriteOutcome.Created);
@@ -229,6 +234,14 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         lock (_db.Gate)
         {
             return Task.FromResult(_db.Entries.TryAdd(thesis, entry));
+        }
+    }
+
+    public Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<VersionRef?>(_db.ClaimVersions.TryGetValue((thesisId, claimId), out int version) ? new VersionRef(thesisId, version) : null);
         }
     }
 
