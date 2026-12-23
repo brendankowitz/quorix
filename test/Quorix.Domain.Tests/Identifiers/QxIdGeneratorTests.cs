@@ -49,6 +49,17 @@ public sealed class QxIdGeneratorTests
         Should.Throw<ArgumentOutOfRangeException>(() => new QxIdGeneratorOptions { InstanceId = -1 });
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(QxId.DerivedInstance)]
+    [InlineData(16)]
+    public void GivenASourceThatGivesAnInstanceNoGeneratorMayHave_WhenAnIdIsCreated_ThenItIsRefused(int instance)
+    {
+        QxIdGenerator generator = new(new FakeTimeProvider(Start), new Source(instance));
+
+        Should.Throw<InvalidOperationException>(() => generator.NewId());
+    }
+
     [Fact]
     public void GivenAClockThatMovesBackwards_WhenIdsAreCreated_ThenTheyStillIncrease()
     {
@@ -155,6 +166,15 @@ public sealed class QxIdGeneratorTests
     }
 
     /// <summary>A lease valid for IDs stamped before <c>expiry</c>; the clock jumps by <c>stall</c> each time it is asked.</summary>
+    private sealed class Source(int instance) : IInstanceIdSource
+    {
+        public bool TryGetInstance(DateTimeOffset at, out int value)
+        {
+            value = instance;
+            return true;
+        }
+    }
+
     private sealed class StallingLease(ManualClock clock, DateTimeOffset expiry, TimeSpan stall) : IInstanceIdSource
     {
         public bool Asked { get; private set; }

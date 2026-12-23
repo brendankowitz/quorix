@@ -49,6 +49,7 @@ public sealed class QxIdGenerator : IQxIdGenerator
     }
 
     /// <exception cref="InstanceUnavailableException">The process holds no instance for the ID's millisecond.</exception>
+    /// <exception cref="InvalidOperationException">The source gave an instance no generator may have.</exception>
     /// <remarks>
     /// The timestamp is read and the ID's millisecond chosen under the lock before the instance is asked
     /// for, and the instance must cover that millisecond. A process that stalls anywhere in here therefore
@@ -67,6 +68,11 @@ public sealed class QxIdGenerator : IQxIdGenerator
             if (!_instances.TryGetInstance(DateTimeOffset.FromUnixTimeMilliseconds(milliseconds), out int instance))
             {
                 throw new InstanceUnavailableException();
+            }
+
+            if (instance is < 0 or > QxId.MaxGeneratorInstance)
+            {
+                throw new InvalidOperationException($"The source gave instance {instance}; a generator's is 0 to {QxId.MaxGeneratorInstance}.");
             }
 
             (_lastMilliseconds, _lastSequence) = (milliseconds, sequence);
