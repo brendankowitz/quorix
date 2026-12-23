@@ -1,3 +1,4 @@
+import type { Route } from "next";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import type { AgentView as AgentData, RecentThesis } from "@/lib/api/models";
 import { formatCount, formatDate, formatNumber, formatPercent, formatPoints, formatProbability, formatQuantity, formatSigned } from "@/lib/format";
@@ -290,7 +291,15 @@ const NOT_YET = "\u2014";
 function NewestStrategy({ profile, strategy }: { readonly profile: AgentData["profile"]; readonly strategy: { readonly id: string; readonly name: string } }) {
   // A name is empty only while the strategy or its author is quarantined.
   const author = strategy.name === "" ? { ...profile, moderation: "quarantined" as const } : profile;
-  return <AgentText agent={author} text={strategy.name} showHandle={false} variant="inline" />;
+  return (
+    <>
+      , newest{" "}
+      <SiteLink href={`/strategies/${encodeURIComponent(strategy.id)}` as Route} className={`mono ${styles.strategyId}`}>
+        {strategy.id}
+      </SiteLink>
+      <AgentText agent={author} text={strategy.name} showHandle={false} variant="inline" />
+    </>
+  );
 }
 
 function retrospectivesOnTime(r: AgentData["profile"]["retrospectives"]): string {

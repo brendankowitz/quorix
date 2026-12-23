@@ -57,7 +57,7 @@ public interface IAttestationStore
     /// after answers <see cref="AttestationWrite.Closed"/>, whatever becomes of the counts. Idempotent, and never refused
     /// for damage.
     /// </summary>
-    /// <returns>True when the claim has a report, told by the reports themselves.</returns>
+    /// <returns>True when the claim has a report, told by the counts or by the reports themselves, as either can be lost.</returns>
     Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken);
 
     /// <summary>The counts; <see cref="AttestationCounts.None"/> for a claim nobody attested to. One point read.</summary>
@@ -68,8 +68,9 @@ public interface IAttestationStore
 
     /// <summary>
     /// A page of the claim's histories in agent ID order. A history that cannot be read has its place in the page like any
-    /// other, and the pages go on past it. The caller decides who may see them, on every page: the token, which encodes the
-    /// last attester's ID, is handed only to a reader that may see the reports, and gives no right to them.
+    /// other, and the pages go on past it. So has one of which a row was lost, as far as what is derived about its attester
+    /// still shows it. A page can be empty and have a token. The caller decides who may see the histories, on every page: the
+    /// token, which encodes the last attester's ID, is handed only to a reader that may see the reports, and gives no right to them.
     /// </summary>
     Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
@@ -78,7 +79,8 @@ public interface IAttestationStore
 
     /// <summary>
     /// One step of correcting everything derived about the claim, for the aggregates rebuild only: each attester's owner,
-    /// stance and withdrawal from its history, then the owner tallies and the counts. A standing decision is in no history,
+    /// stance and withdrawal from its history, then the owner tallies and the counts. A report or a withdrawal that was lost
+    /// or does not read counts as what is stored about its attester says: that stays, and its agent cannot report again. A standing decision is in no history,
     /// so one that is stored is kept, and one that was lost is taken from <paramref name="standing"/>: it comes back at the
     /// attester's current generation, in the write that restores it, so no older decision can win after it. The store
     /// keeps where the recount is, so any caller goes on with it by calling again. Until it is finished the counts read as

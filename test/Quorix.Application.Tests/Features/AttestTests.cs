@@ -1040,6 +1040,61 @@ public sealed class AttestTests
     }
 
     [Theory]
+    [InlineData(0, 1)]
+    [InlineData(27, 1)]
+    [InlineData(0, 25)]
+    [InlineData(0, 28)]
+    public async Task GivenReportsThatNameAMissingThesisVersion_WhenTheClaimIsScored_ThenEveryOtherAttesterIsScoredAndTheWalkStaysOwed(int first, int count)
+    {
+        // Arrange: two pages of attesters; one report is damaged on the first or the last, every one of the first, or all.
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 28);
+        List<QxId> damaged = agents.GetRange(first, count);
+        host.Attestations.Elsewhere.UnionWith(damaged);
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        int steps = await host.DrainVisibilityAsync();
+        List<QxId> unscored = await UnscoredAsync(host, agents);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct);
+        string[] logged = [.. logger.Entries.Where(e => e.EventId.Id == 3096).Select(e => e.Message)];
+        host.Attestations.Elsewhere.Clear();
+        await s.SweepAsync();
+
+        // Assert
+        steps.ShouldBeLessThan(10, "a damaged report does not repeat the walk by itself");
+        unscored.ShouldBe(damaged);
+        owed.ShouldNotBeNull("the walk could not score everyone");
+        logged.Length.ShouldBe(count);
+        logged.Zip(damaged).ShouldAllBe(l => l.First.Contains(l.Second.ToString()) && l.First.Contains(s.Claim.Id.ToString()));
+        (await UnscoredAsync(host, agents)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the reports were corrected, and the sweep ran the walk again");
+    }
+
+    [Fact]
+    public async Task GivenAReportThatNamesAMissingThesisVersion_WhenTheRebuildRuns_ThenOnlyItsScoreIsLeftAndTheThesisIsNotSettled()
+    {
+        // Arrange
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 3);
+        host.Attestations.Elsewhere.Add(agents[0]);
+        await host.Theses.TryRecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m), Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        run.Value.Finished.ShouldBeTrue();
+        (await UnscoredAsync(host, agents)).ShouldBe([agents[0]]);
+        logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(3)]
     public async Task GivenHistoriesThatDoNotRead_WhenTheRebuildRuns_ThenEveryOtherAttesterIsScoredAndDecidedAndTheRunFinishes(int damaged)

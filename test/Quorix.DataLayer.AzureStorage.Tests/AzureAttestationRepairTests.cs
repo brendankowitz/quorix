@@ -129,7 +129,6 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "tally lost")]
     [InlineData("withdraw", "counts lost")]
     [InlineData("withdraw", "stance wrong")]
-    [InlineData("withdraw", "withdrawal wrong")]
     [InlineData("withdraw", "owner wrong")]
     [InlineData("withdraw", "tally over the reports")]
     [InlineData("withdraw", "tally past any count")]
@@ -938,6 +937,244 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         read.ShouldBe(claims);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 50)]
+    [InlineData(true, 1)]
+    [InlineData(true, 50)]
+    public async Task GivenAFirstReportLostWithoutATrace_WhenTheClaimIsRecounted_ThenItStillCountsAndItsAgentCannotReportAgain(bool withdrawn, int limit)
+    {
+        // Arrange: only the state still shows the report; the counts are wrong too.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await AlsoReportedAsync(store, report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
+        if (withdrawn)
+        {
+            await ChangeAsync(store, report, "withdraw");
+            await LoseAsync(report.ClaimId, $"{report.AgentId}:w");
+        }
+
+        AttestationCounts right = await store.GetCountsAsync(report.ClaimId, Ct);
+        await LoseAsync(report.ClaimId, report.AgentId.ToString());
+        TableEntity state = (await RowsAsync(report.ClaimId, $"~s:{report.AgentId}")).Single();
+        await DamageAsync(report, "counts unreadable");
+        Attestation another = report with { Report = report.Report with { Stance = AttestationStance.Dispute } };
+
+        // Act
+        bool recounted = await store.RecountAsync(report.ClaimId, NeverAsked, Ct, limit);
+        AttestationCounts counts = await store.GetCountsAsync(report.ClaimId, Ct);
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(another, true, 0, Ct));
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(report, true, 5, Ct));
+        List<StoredAttestation> listed = await ListedAsync(store, report.ClaimId, limit);
+        await ChangeAsync(store, report, "report");
+
+        // Assert
+        recounted.ShouldBeTrue();
+        counts.ShouldBe(right);
+        listed.Count.ShouldBe(2);
+        listed.Single(a => a.Record is null).ShouldBe(new StoredAttestation(report.AgentId.ToString(), null, nameof(InvalidDataException)));
+        TableEntity kept = (await RowsAsync(report.ClaimId, $"~s:{report.AgentId}")).Single();
+        kept.ETag.ShouldBe(state.ETag);
+        (await RowsAsync(report.ClaimId, $"~d:{report.AgentId}")).ShouldBeEmpty();
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(right with { Confirm = right.Confirm + 1, Reports = 3 }, "another agent reports as before");
+    }
+
+    [Fact]
+    public async Task GivenTheOnlyReportLost_WhenTheClaimIsClosed_ThenItStillSaysThereIsAReport()
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await LoseAsync(report.ClaimId, report.AgentId.ToString());
+
+        // Act and assert
+        (await store.CloseAsync(report.ClaimId, Ct)).ShouldBeTrue("its score is still owed");
+    }
+
+    [Theory]
+    [InlineData("ow")]
+    [InlineData("st")]
+    public async Task GivenAReportLostAndAStateThatShowsItOnlyInPart_WhenTheClaimIsRecounted_ThenNothingIsClearedForAnotherReport(string column)
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await LoseAsync(report.ClaimId, report.AgentId.ToString());
+        await SpoilAsync(fixture.Tables.Attestations, report.ClaimId.ToString(), $"~s:{report.AgentId}", column, null);
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidDataException>(() => store.RecountAsync(report.ClaimId, Counting, Ct));
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(report, true, 5, Ct));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task GivenAWithdrawalLost_WhenTheClaimIsRecounted_ThenTheReportDoesNotCountAgain(int limit)
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await AlsoReportedAsync(store, report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
+        await ChangeAsync(store, report, "withdraw");
+        await LoseAsync(report.ClaimId, $"{report.AgentId}:w");
+
+        // Act
+        bool recounted = await store.RecountAsync(report.ClaimId, NeverAsked, Ct, limit);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
+        await Should.ThrowAsync<DamagedAttestationsException>(() => ChangeAsync(store, report, "correct"));
+        (await ListedAsync(store, report.ClaimId, limit)).Where(a => a.Record is null).Select(a => a.Agent).ShouldBe([report.AgentId.ToString()], "it must not be shown as in force");
+    }
+
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(3, 2)]
+    [InlineData(3, 3)]
+    [InlineData(3, 50)]
+    [InlineData(6, 2)]
+    [InlineData(20, 1)]
+    [InlineData(20, 2)]
+    [InlineData(20, 3)]
+    public async Task GivenAHistoryWithTooManyRows_WhenTheClaimIsListed_ThenItDoesNotReadAndEveryOtherIsWhole(int extra, int limit)
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        (QxId claim, QxId[] agents) = await WithExtraRowsAsync(store, extra);
+
+        // Act
+        List<StoredAttestation> listed = await ListedAsync(store, claim, limit);
+
+        // Assert
+        listed.Select(a => a.Agent).ShouldBe(agents.Select(a => a.ToString()));
+        listed.Select(a => a.Record is null).ShouldBe([true, false, false, false]);
+        listed.Skip(1).Select(a => a.Record!.Withdrawal is not null).ShouldBe([true, false, false]);
+        listed.Skip(1).ShouldAllBe(a => a.Record!.Corrections.Length == AttestationRecord.MaxCorrections);
+    }
+
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(3, 2)]
+    [InlineData(3, 3)]
+    [InlineData(3, 50)]
+    [InlineData(6, 2)]
+    [InlineData(20, 1)]
+    [InlineData(20, 2)]
+    [InlineData(20, 3)]
+    public async Task GivenAHistoryWithTooManyRows_WhenTheClaimIsRecounted_ThenEveryAttesterCountsOnceAndNoneThatWithdrew(int extra, int limit)
+    {
+        // Arrange: the states of the two that withdrew were lost, so only the last row of each history says that they did.
+        AzureAttestationStore store = new(fixture.Tables);
+        (QxId claim, QxId[] agents) = await WithExtraRowsAsync(store, extra);
+        List<TableEntity> right = await RowsAsync(claim, "~s:");
+        await LoseAsync(claim, $"~s:{agents[0]}");
+        await LoseAsync(claim, $"~s:{agents[1]}");
+
+        // Act
+        bool recounted = await store.RecountAsync(claim, Counting, Ct, limit);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(claim, Ct)).ShouldBe(new AttestationCounts(2, 0, 4, false));
+        List<TableEntity> repaired = await RowsAsync(claim, "~s:");
+        repaired.Select(r => r.RowKey).ShouldBe(right.Select(r => r.RowKey));
+        repaired.Zip(right).ShouldAllBe(r => TableOperations.SameContent(r.First, r.Second));
+    }
+
+    // Four attesters in ID order with every correction, of which the first two withdrew. The first has extra rows before its
+    // withdrawal, so a read can end inside its history, or before the last row of the second.
+    private async Task<(QxId Claim, QxId[] Agents)> WithExtraRowsAsync(AzureAttestationStore store, int extra)
+    {
+        QxId[] agents = [.. Enumerable.Range(0, 4).Select(_ => Samples.NewId()).Order()];
+        Attestation report = (await ReportedAsync(store)) with { ClaimId = Samples.NewId() };
+        foreach (QxId agent in agents)
+        {
+            Attestation own = report with { AgentId = agent, OwnerId = Samples.NewId() };
+            await AlsoReportedAsync(store, own);
+            for (int c = 1; c <= AttestationRecord.MaxCorrections; c++)
+            {
+                (await store.TryCorrectAsync(own.ClaimId, agent, c, new AttestationCorrection(own.Report, own.AttestedAt, "s"), Ct)).ShouldBe(AttestationWrite.Written);
+            }
+        }
+
+        await ChangeAsync(store, report with { AgentId = agents[0] }, "withdraw");
+        await ChangeAsync(store, report with { AgentId = agents[1] }, "withdraw");
+        for (int i = 0; i < extra; i++)
+        {
+            await fixture.Tables.Attestations.AddEntityAsync(new TableEntity(report.ClaimId.ToString(), $"{agents[0]}:d:{i:D2}"), Ct);
+        }
+
+        return (report.ClaimId, agents);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task GivenHistoryRowsThatNameNoAgent_WhenTheClaimIsRecounted_ThenTheyStayAndTheAttestersCount(int limit)
+    {
+        // Arrange: a claim with one attester, and one with none; each has more rows of nobody than a page reads.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        QxId empty = Samples.NewId();
+        foreach (QxId claim in new[] { report.ClaimId, empty })
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                await fixture.Tables.Attestations.AddEntityAsync(new TableEntity(claim.ToString(), $"0{i}"), Ct);
+            }
+        }
+
+        // Act
+        bool[] recounted = [await store.RecountAsync(report.ClaimId, NeverAsked, Ct, limit), await store.RecountAsync(empty, NeverAsked, Ct, limit)];
+        await AlsoReportedAsync(store, report with { ClaimId = empty });
+
+        // Assert
+        recounted.ShouldAllBe(r => r);
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false));
+        (await store.GetCountsAsync(empty, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false), "rows of nobody do not keep the first agent from reporting");
+        (await RowsAsync(empty, "0")).Count.ShouldBe(10);
+    }
+
+    [Fact]
+    public async Task GivenACorrectionLostBeforeAnother_WhenTheHistoryIsRead_ThenItIsNotTakenForAWholeOne()
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        foreach (int number in new[] { 1, 2 })
+        {
+            (await store.TryCorrectAsync(report.ClaimId, report.AgentId, number, new AttestationCorrection(report.Report, report.AttestedAt, $"s{number}"), Ct)).ShouldBe(AttestationWrite.Written);
+        }
+
+        await LoseAsync(report.ClaimId, $"{report.AgentId}:c:1");
+
+        // Act and assert
+        (await ListedAsync(store, report.ClaimId, 1)).ShouldHaveSingleItem().Record.ShouldBeNull();
+        await Should.ThrowAsync<InvalidDataException>(() => store.GetAsync(report.ClaimId, report.AgentId, Ct));
+    }
+
+    private async Task LoseAsync(QxId claim, string row) =>
+        (await fixture.Tables.Attestations.DeleteEntityAsync(claim.ToString(), row, ETag.All, Ct)).Status.ShouldBe(204);
+
+    // Every page of the claim's histories, and a bound on them.
+    private static async Task<List<StoredAttestation>> ListedAsync(AzureAttestationStore store, QxId claim, int limit)
+    {
+        List<StoredAttestation> read = [];
+        string? token = null;
+        int pages = 0;
+        do
+        {
+            (IReadOnlyList<StoredAttestation> page, token) = await store.ListAsync(claim, limit, token, Ct);
+            read.AddRange(page);
+        }
+        while (token is not null && ++pages < 20);
+
+        token.ShouldBeNull();
+        return read;
+    }
+
     // Damages what a recount needs of the agent's history, as only something outside the store can.
     private async Task SpoilHistoryAsync(QxId claim, QxId agent, string damage)
     {
@@ -1113,7 +1350,6 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (string spoiled, string column, object? value) = damage switch
         {
             "stance wrong" => (state, "st", (int)AttestationStance.Dispute),
-            "withdrawal wrong" => (state, "w", true),
             "owner wrong" => (state, "ow", Samples.NewId().ToString()),
             "owner unreadable" => (state, "ow", "no owner"),
             "decision unreadable" => (state, "g", null),

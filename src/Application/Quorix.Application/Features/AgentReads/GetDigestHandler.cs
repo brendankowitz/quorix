@@ -28,7 +28,13 @@ namespace Quorix.Application.Features.AgentReads;
 /// age, sorts after every cursor already returned, and a second repair does not deliver it again. An event
 /// reachable through several paths is ordered by the earliest of them; if that path later disappears
 /// (an obligation is reviewed) while a later one remains, the event can be delivered a second time.
-/// Delivery guarantee: never lost; at least once; deduplicate by id. Every event becomes deliverable after
+/// Delivery guarantee: at least once for every event whose node the caller may see when the digest reads it;
+/// deduplicate by id. Passed over and not delivered later: an event whose node is hidden at that moment; a critique
+/// that cannot be read, or whose author or a critique it answers cannot (stopping at it would hold back every later
+/// event), and while the caller is quarantined every critique of a thesis of its own whose moderation cannot be read;
+/// and what lies beyond the source bounds below. Any other record that cannot be read, such as a thesis on one of the
+/// caller's instruments, fails the call: no cursor is returned, so nothing is passed over.
+/// Every event becomes deliverable after
 /// the last cursor; a repeat (only after a storage repair) carries the same <see cref="DigestItem.Id"/>, which
 /// is derived only from what the event is about, never from ordering times. Exactly once would need
 /// per-agent delivery state, which the digest does not keep. A record on a path with no stored time of its own is covered because it cannot become readable
@@ -43,7 +49,8 @@ namespace Quorix.Application.Features.AgentReads;
 /// digest starts <see cref="GetDigest.MaxLookback"/> back, and one older than that is refused as expired
 /// (<see cref="QxErrorCodes.CursorExpired"/>) rather than silently moved forward past events it never saw. Its sources are bounded (<see cref="MaxOwnTheses"/>,
 /// <see cref="MaxInstruments"/>, <see cref="MaxVersions"/> and the critique cap); when any bound cut
-/// something off, <see cref="DigestResult.SourcesLimited"/> says so rather than omitting it silently.
+/// something off, or a critique could not be read, <see cref="DigestResult.SourcesLimited"/> says so rather than
+/// omitting it silently. It does not tell of a node that moderation hides.
 /// </para>
 /// <para>
 /// Retrospectives owed come from the agent's append-only retrospective log (<see cref="IThesisStore.ListRetrospectiveLogAsync"/>):
@@ -108,7 +115,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             // Anything found through this thesis's listing became readable no earlier than that listing.
             DateTimeOffset ownListed = shown.ListedAt ?? shown.Thesis.PublishedAt;
             ownListedAt[shown.Thesis.Id] = ownListed;
-            foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, cancellationToken))
+            foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, shown.Quarantined, cancellationToken))
             {
                 if (critique.AgentId != request.AgentId)
                 {

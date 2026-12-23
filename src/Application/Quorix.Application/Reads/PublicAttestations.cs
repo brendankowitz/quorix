@@ -143,6 +143,6 @@ public sealed partial class PublicAttestations(
             ? author
             : null;
 
-    [LoggerMessage(EventId = 3096, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is left out of the claim's reports.")]
+    [LoggerMessage(EventId = 3097, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is left out of the claim's reports.")]
     private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);
 }

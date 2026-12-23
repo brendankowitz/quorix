@@ -26,6 +26,14 @@ public sealed class InMemoryReportStore(InMemoryDatabase database) : IReportStor
         }
     }
 
+    public Task<ContentReport?> GetAsync(QxId reportId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Reports.GetValueOrDefault(reportId));
+        }
+    }
+
     public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

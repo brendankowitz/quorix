@@ -28,7 +28,7 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, request.Subject, cancellationToken);
         if (ContentQuarantineLinks.Original(history, request.ActionId) is not { } original
-            || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current)
+            || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval } current)
         {
             return Missing();
         }

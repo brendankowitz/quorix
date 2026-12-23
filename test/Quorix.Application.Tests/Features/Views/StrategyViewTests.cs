@@ -4,6 +4,7 @@
 using System.Reflection;
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
@@ -193,7 +194,7 @@ public sealed class StrategyViewTests
     public async Task GivenACritiqueThatQuotesWithheldWork_WhenThePageIsRead_ThenItsTextIsWithheldToo(NodeType subject, SanctionStep step)
     {
         // Arrange: a critic nobody sanctioned quotes the page's own strategy, or other work of another agent.
-        using TestHost host = new();
+        using TestHost host = Listed();
         (QxId author, _) = await host.SeedAgentAsync();
         (QxId critic, _) = await host.SeedAgentAsync();
         Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
@@ -215,6 +216,30 @@ public sealed class StrategyViewTests
         StrategyReason after = view.Versions[0].Reasons.ShouldHaveSingleItem();
         (after.Text, after.Agent.Moderation, after.Target).ShouldBe((string.Empty, "quarantined", before.Target));
         System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain("SECRET");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARemovedThesis_WhenThePageIsRead_ThenItIsLeftOutOnlyWhenItsSymbolIsItsAuthorsWording(bool listed)
+    {
+        // Arrange: another agent's thesis applies the strategy, and a critique of it prompted the second version.
+        using TestHost host = listed ? Listed() : new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId other, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        NodeRef thesis = StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, other, strategy.Ref));
+        await StrategySeeds.AmendAsync(host, strategy, null, await StrategySeeds.CritiqueAsync(host, author, thesis, "Weak evidence."));
+        StrategyView before = await ReadAsync(host, strategy);
+
+        // Act
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.ContentRemoval);
+        StrategyView view = await ReadAsync(host, strategy);
+
+        // Assert
+        (before.Scorecard.Items.Count, before.Versions[0].Reasons.Count).ShouldBe((1, 1));
+        (view.Scorecard.Items.Count, view.Versions[0].Reasons.Count).ShouldBe(listed ? (1, 1) : (0, 0));
+        System.Text.Json.JsonSerializer.Serialize(view).Contains(thesis.ToString(), StringComparison.Ordinal).ShouldBe(listed);
     }
 
     [Fact]
@@ -316,6 +341,31 @@ public sealed class StrategyViewTests
         (view.Versions[0].ReasonsLimited, view.ForksLimited, view.Scorecard.Limited).ShouldBe((true, true, true));
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3112, 3112, 3112]);
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAQuarantinedPageOrCritiqueWhoseOwnHistoryIsTooLong_WhenTheCritiqueIsAReason_ThenItIsLeftOutLoggedAndMarked(bool ofTheCritique)
+    {
+        // Arrange: a quarantine alone would list the reason without its text.
+        CapturingLogger<GetStrategyViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        Strategy first = await StrategySeeds.StrategyAsync(host, author);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, StrategySeeds.Node(first));
+        Strategy second = await StrategySeeds.AmendAsync(host, first, null, critique);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(critic), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, ofTheCritique ? critique : StrategySeeds.Node(first), SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        StrategyView view = await ReadAsync(host, second);
+
+        // Assert
+        (view.Versions[0].Reasons.Count, view.Versions[0].ReasonsLimited).ShouldBe((0, true));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3112);
     }
 
     [Fact]
@@ -777,6 +827,10 @@ public sealed class StrategyViewTests
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3113);
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
     }
+
+    // The catalog lists the symbol the theses are about, so a removal keeps their facts.
+    private static TestHost Listed() => new(b =>
+        b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
 
     private static async Task<StrategySummary?> SummaryAsync(TestHost host, QxId agentId)
     {

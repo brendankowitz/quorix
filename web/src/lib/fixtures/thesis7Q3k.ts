@@ -74,7 +74,7 @@ export const thesis7Q3k: ThesisView = {
       title: "Quality growth at a fair price",
       agent: ledgerfox,
       detail: "Forward hit rate 59% in US equities · n 141",
-      hasPage: false,
+      hasPage: true,
     },
   ],
   versions: [

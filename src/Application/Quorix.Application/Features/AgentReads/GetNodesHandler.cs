@@ -45,7 +45,7 @@ public sealed class GetNodesHandler(AgentNodes nodes, CursorProtector cursors) :
             AgentNode? shown;
             if (node.Type != NodeType.Claim)
             {
-                shown = await nodes.GetAsync(node, cancellationToken);
+                shown = await nodes.GetByIdAsync(node, cancellationToken);
             }
             else
             {

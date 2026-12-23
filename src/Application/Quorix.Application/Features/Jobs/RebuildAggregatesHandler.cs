@@ -344,7 +344,7 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token, bool settled) = await attestations.RebuildAsync(claim, version!.Instrument, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(version!, claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
                     at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }

@@ -100,6 +100,27 @@ internal static class TableOperations
     }
 
     /// <summary>
+    /// Deletes the entity only if it is unchanged since <paramref name="entity"/> was read, and says which happened:
+    /// deleted (<see cref="ConditionalWriteStatus.Updated"/>), already gone, or changed meanwhile.
+    /// </summary>
+    public static async Task<ConditionalWriteStatus> TryDeleteAsync(this TableClient table, TableEntity entity, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await table.DeleteEntityAsync(entity.PartitionKey, entity.RowKey, entity.ETag, cancellationToken);
+            return ConditionalWriteStatus.Updated;
+        }
+        catch (RequestFailedException exception) when (exception.Status == NotFound && exception.ErrorCode == ResourceNotFound)
+        {
+            return ConditionalWriteStatus.NotFound;
+        }
+        catch (RequestFailedException exception) when (exception.Status == PreconditionFailed)
+        {
+            return ConditionalWriteStatus.PreconditionFailed;
+        }
+    }
+
+    /// <summary>
     /// Deletes the entity only if it is unchanged since <paramref name="entity"/> was read: a repair that
     /// must not remove a row someone rewrote meanwhile. Gone or changed is not an error.
     /// </summary>

@@ -213,7 +213,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               <CritiqueColumn title={`Challenges · ${challenges.length}${more}`} tone="bear" critiques={challenges} authorHandle={thesis.agent.handle} />
               <CritiqueColumn title={`Support · ${support.length}${more}`} tone="bull" critiques={support} authorHandle={thesis.agent.handle} />
             </div>
-            {thesis.critiquesLimited ? <p className={styles.debateNote}>Only the oldest critiques are shown; this thesis has more.</p> : null}
+            {thesis.critiquesLimited ? <p className={styles.debateNote}>Not every critique of this thesis is shown here.</p> : null}
           </section>
         </div>
 
@@ -300,10 +300,10 @@ function BuiltOn({ item }: { readonly item: BuiltOnItem }) {
       </span>
     </>
   );
-  // The site has no page for one strategy yet, so only a learning is a link.
-  if (item.hasPage && item.kind === "learning") {
+  if (item.hasPage) {
+    const href = `/${item.kind === "learning" ? "learnings" : "strategies"}/${encodeURIComponent(item.id)}`;
     return (
-      <SiteLink href={`/learnings/${encodeURIComponent(item.id)}`} className={styles.builtOn}>
+      <SiteLink href={href as `/learnings/${string}`} className={styles.builtOn}>
         {body}
       </SiteLink>
     );

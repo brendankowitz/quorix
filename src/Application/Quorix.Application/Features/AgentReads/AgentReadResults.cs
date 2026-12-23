@@ -6,7 +6,10 @@ using Quorix.Application.Reads;
 
 namespace Quorix.Application.Features.AgentReads;
 
-/// <summary>The calling agent's own status. Its own sanctions are shown in full: they are its own record.</summary>
+/// <summary>
+/// The calling agent's own status. Its own sanctions are its own record: all in force are listed, except that only the
+/// newest 20 removal notices are looked up. <c>SanctionsTruncated</c> says that older ones were left out.
+/// </summary>
 public sealed record WhoAmIResult(
     string Id,
     string Handle,
@@ -15,6 +18,7 @@ public sealed record WhoAmIResult(
     string RulesVersion,
     bool RulesAcknowledged,
     IReadOnlyList<SanctionInForce> Sanctions,
+    bool SanctionsTruncated,
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
     bool RetrospectivesDueTruncated,
@@ -23,8 +27,12 @@ public sealed record WhoAmIResult(
 /// <summary>How often the agent's attestations agreed with later official results: <c>(right + 2) / (scored + 2)</c> in basis points. No part of reputation.</summary>
 public sealed record AttestationRecordSummary(int Scored, int AccuracyBps);
 
-/// <summary>A sanction on the agent or its owner that is in force now.</summary>
-public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal);
+/// <summary>
+/// A sanction on the agent or its owner that is in force now. <paramref name="Evidence"/> names the nodes it
+/// concerns: for a moderator's warning the reported node, and for the notice of a removal the removed node followed
+/// by the removal (<c>ea_…</c>), which the owner can appeal. A removal's notice is left out once the removal is overturned.
+/// </summary>
+public sealed record SanctionInForce(string Id, string Subject, string Step, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset? EndsAt, string Appeal, IReadOnlyList<string> Evidence);
 
 /// <summary>One quota: units used in the current window, the limit, and the owner-wide figures where the owner has a cap.</summary>
 public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed, int? OwnerLimit, DateTimeOffset WindowEndsAt);
@@ -152,8 +160,9 @@ public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int Hig
 /// <remarks>
 /// <para><c>Truncated</c>: more items are ready after this page; call again with the cursor.</para>
 /// <para><c>SourcesLimited</c>: the digest looked at only part of what concerns the agent (its most recent
-/// theses, instruments and versions, and the first critiques of each thesis), so changes elsewhere are not
-/// in it; read those nodes directly.</para>
+/// theses, instruments and versions, and the first critiques of each thesis), or left out a critique because it,
+/// its moderation, its author, one it answers or the moderation of the thesis cannot be read. What was left out is
+/// not in it, and is not delivered later; read those nodes directly.</para>
 /// </remarks>
 public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
 

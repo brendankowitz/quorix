@@ -194,3 +194,7 @@ a.recentRow:hover {
     height: 56px;
   }
 }
+
+.strategyId {
+  overflow-wrap: anywhere;
+}
