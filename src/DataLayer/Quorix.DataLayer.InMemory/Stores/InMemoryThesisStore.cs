@@ -61,7 +61,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken) => GetAsync(thesisId, null, cancellationToken);
+    public Task<Thesis?> GetBoundedAsync(QxId thesisId, int? version, CancellationToken cancellationToken) => GetAsync(thesisId, version, cancellationToken);
 
     public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {

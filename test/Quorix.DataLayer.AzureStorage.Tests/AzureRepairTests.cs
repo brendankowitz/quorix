@@ -893,6 +893,62 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenDamagedOutgoingRows_WhenTheyAreListedByRow_ThenEachIsNullAndTheRestIsListed()
+    {
+        // Arrange: each row's own key is right, and one of its properties is missing, malformed, or names another target.
+        AzureEdgeStore store = new(fixture.Tables);
+        NodeRef from = new(NodeType.Strategy, Samples.NewId());
+        Edge sound = new(EdgeType.Forks, from, new NodeRef(NodeType.Strategy, Samples.NewId()), Samples.Now, null);
+        await store.AddAsync(sound, Ct);
+        foreach (Action<TableEntity> damage in new Action<TableEntity>[]
+        {
+            e => e.Remove("to"),
+            e => e["to"] = "nope",
+            e => e["to"] = new NodeRef(NodeType.Strategy, Samples.NewId()).ToString(),
+            e => e["f"] = new NodeRef(NodeType.Strategy, Samples.NewId()).ToString(),
+            e => e["ty"] = "text",
+        })
+        {
+            TableEntity row = GraphEntities.EdgeOut(sound with { To = new NodeRef(NodeType.Strategy, Samples.NewId()) });
+            damage(row);
+            await fixture.Tables.EdgesOut.AddEntityAsync(row, Ct);
+        }
+
+        // Act
+        List<Edge?> listed = await Equivalence.ReadAllAsync(t => store.ListOutgoingRowsAsync(from, EdgeType.Forks, 2, t, Ct));
+
+        // Assert
+        listed.Count.ShouldBe(6);
+        listed.OfType<Edge>().ShouldBe([sound]);
+    }
+
+    [Fact]
+    public async Task GivenDamagedEntriesInAThesissRetrospectives_WhenTheirIdsAreListed_ThenEachKeepsItsPlace()
+    {
+        // Arrange: a sound one, one whose retrospective is gone, and entries whose ID is missing, malformed or not the key's.
+        AzureContentStore store = new(fixture.Tables);
+        QxId thesis = Samples.NewId();
+        Retrospective[] stored = [.. Enumerable.Range(1, 2).Select(v => Samples.Retrospective(new VersionRef(thesis, v)))];
+        foreach (Retrospective retrospective in stored)
+        {
+            await store.PublishRetrospectiveAsync(retrospective, Samples.Hash(retrospective.Id.ToString()), Ct);
+        }
+
+        await fixture.Tables.Content.DeleteEntityAsync(StorageKeys.NodePartition(new NodeRef(NodeType.Retrospective, stored[1].Id)), StorageKeys.Head, ETag.All, Ct);
+        foreach (object? id in new object?[] { null, "nope", 7, Samples.NewId().ToString() })
+        {
+            await fixture.Tables.Content.AddEntityAsync(
+                new TableEntity(StorageKeys.NodePartition(new NodeRef(NodeType.Thesis, thesis)), StorageKeys.RetrospectiveListRow(Samples.NewId())) { ["i"] = id }, Ct);
+        }
+
+        // Act
+        List<QxId?> listed = await Equivalence.ReadAllAsync(t => store.ListRetrospectiveIdsAsync(thesis, 2, t, Ct));
+
+        // Assert
+        listed.ShouldBe([stored[0].Id, stored[1].Id, null, null, null, null]);
+    }
+
+    [Fact]
     public async Task GivenDamagedCritiques_WhenTheirTargetsAreListed_ThenEachKeepsItsPlaceWithoutContentAndAStorageFaultFails()
     {
         // Arrange: a damaged critique, a damaged listing row, a listed critique that is absent, and a sound one.

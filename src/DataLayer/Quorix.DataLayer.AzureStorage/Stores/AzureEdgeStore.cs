@@ -48,24 +48,29 @@ public sealed class AzureEdgeStore(StorageTables tables) : IEdgeStore
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListAsync(_tables.EdgesOut, from, type, limit, continuationToken, GraphEntities.ToEdge, cancellationToken);
 
+    public Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        ListAsync(_tables.EdgesOut, from, type, limit, continuationToken, row => ReadOrNull(row, GraphEntities.EdgeOut), cancellationToken);
+
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, GraphEntities.ToEdge, cancellationToken);
 
     public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, IncomingOrNull, cancellationToken);
+        ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, row => ReadOrNull(row, GraphEntities.EdgeIn), cancellationToken);
 
     // Null when a property is missing, malformed or out of range, the edge is one no write allows (such as a source of the
     // wrong type), or it is another edge than the row's key names.
-    private static Edge? IncomingOrNull(TableEntity row)
+    private static Edge? ReadOrNull(TableEntity row, Func<Edge, TableEntity> write)
     {
         try
         {
             Edge edge = GraphEntities.ToEdge(row);
-            return edge.Validate().Count == 0
-                && row.PartitionKey == StorageKeys.NodePartition(edge.To)
-                && row.RowKey == StorageKeys.EdgeInRow(edge.Type, edge.From)
-                ? edge
-                : null;
+            if (edge.Validate().Count > 0)
+            {
+                return null;
+            }
+
+            TableEntity expected = write(edge);
+            return row.PartitionKey == expected.PartitionKey && row.RowKey == expected.RowKey ? edge : null;
         }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException)
         {

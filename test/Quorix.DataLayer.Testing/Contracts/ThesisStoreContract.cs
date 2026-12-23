@@ -46,8 +46,10 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         outcome.ShouldBe(WriteOutcome.Created);
         (await Store.GetAsync(thesis.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
         (await Store.GetAsync(thesis.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
-        (await Store.GetLatestBoundedAsync(thesis.Id, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
-        (await Store.GetLatestBoundedAsync(Samples.NewId(), Ct)).ShouldBeNull();
+        (await Store.GetBoundedAsync(thesis.Id, null, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+        (await Store.GetBoundedAsync(thesis.Id, 1, Ct)).ShouldBeEquivalentJson<Thesis?>(thesis);
+        (await Store.GetBoundedAsync(thesis.Id, 2, Ct)).ShouldBeNull();
+        (await Store.GetBoundedAsync(Samples.NewId(), null, Ct)).ShouldBeNull();
         (await Store.GetAsync(thesis.Id, 2, Ct)).ShouldBeNull();
         (await Store.GetAsync(Samples.NewId(), null, Ct)).ShouldBeNull();
     }
