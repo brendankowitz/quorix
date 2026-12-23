@@ -444,22 +444,36 @@ public sealed class CritiqueOfWithheldWorkTests
     }
 
     [Fact]
-    public async Task GivenACritiqueWhoseStoredRowCannotBeRead_WhenTheDigestIsRead_ThenTheCallFailsAndNothingIsPassedOver()
+    public async Task GivenACritiqueWhoseStoredRowCannotBeRead_WhenItIsListed_ThenOnlyItIsLeftOutMarkedAndLogged()
     {
         // Arrange
-        using TestHost host = Host();
+        CapturingLogger<PublicTheses> logger = new();
+        using TestHost host = Host(logger);
         (QxId author, _) = await host.SeedAgentAsync();
         (QxId critic, _) = await host.SeedAgentAsync();
-        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, await WorkAsync(host, author, NodeType.Thesis), Quote);
-        host.Content.DamagedCritique = critique.Id;
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef damaged = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        NodeRef healthy = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        host.Content.DamagedCritique = damaged.Id;
         host.Time.Advance(GetDigestHandler.SettleTime);
 
-        // Act and assert: no answer, so no cursor that has moved on.
-        await Should.ThrowAsync<InvalidDataException>(() => host.SendAsync(new GetDigest(author, null, 20)));
-
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+        ThesisCard card = (await host.SendAsync(new GetInstrumentView("KO"))).Value.BullTheses.ShouldHaveSingleItem();
+        DigestResult digest = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
         host.Content.DamagedCritique = null;
-        DigestResult repaired = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
-        repaired.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(critique.ToString());
+        DigestResult repaired = (await host.SendAsync(new GetDigest(author, digest.Cursor, 20))).Value;
+
+        // Assert
+        page.Critiques.ShouldHaveSingleItem().Id.ShouldBe(healthy.ToString());
+        page.CritiquesLimited.ShouldBeTrue();
+        (card.Critiques, card.CritiquesLimited).ShouldBe((1, true));
+        digest.Items.ShouldHaveSingleItem().Node.Id.ShouldBe(healthy.ToString());
+        digest.SourcesLimited.ShouldBeTrue();
+        repaired.Items.ShouldBeEmpty("it is not delivered later, as the documentation says");
+        logger.Entries.Count.ShouldBe(3, "one for each request");
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3117 && e.Message.Contains(damaged.ToString()));
+        logger.Exceptions.ShouldBeEmpty();
     }
 
     [Theory]
