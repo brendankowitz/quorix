@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.DataLayer.InMemory.Queues;
+using Quorix.Application.Features.Jobs;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 using Quorix.Workers.Jobs;
@@ -100,6 +101,14 @@ public sealed class JobRunnerTests
         (paused, rebuilt, resumed).ShouldBe((JobRunner.Succeeded, JobRunner.Succeeded, JobRunner.Succeeded));
         whilePaused.ShouldBeTrue();
         (await host.Resolve<IMaintenanceStore>().IsPublishingPausedAsync(Ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GivenTheRestartArgument_WhenTheSearchIndexRebuildIsParsed_ThenItStartsFromTheBeginning()
+    {
+        WorkerJobs.Parse(WorkerJobs.SearchIndexRebuild, ["restart"], out string? usage).ShouldBe(new RebuildSearchIndex(FromStart: true));
+        usage.ShouldBeNull();
+        WorkerJobs.Parse(WorkerJobs.SearchIndexRebuild, [], out _).ShouldBe(new RebuildSearchIndex());
     }
 
     [Fact]

@@ -68,7 +68,8 @@ public static class WorkerJobs
 
     /// <summary>
     /// Writes the search index rows of every thesis, strategy and learning. Safe while publishing continues (operator).
-    /// Start it after the first deploy: earlier items cannot be found until it finishes.
+    /// Start it after the first deploy: earlier items cannot be found until it finishes. The argument <c>restart</c>
+    /// forgets the position of an unfinished pass.
     /// </summary>
     public const string SearchIndexRebuild = "search-index-rebuild";
 
@@ -112,6 +113,7 @@ public static class WorkerJobs
             (StrategyListRebuild, []) => new RebuildStrategyList(),
             (ReportCasesRebuild, []) => new RebuildReportCases(),
             (SearchIndexRebuild, []) => new RebuildSearchIndex(),
+            (SearchIndexRebuild, ["restart"]) => new RebuildSearchIndex(FromStart: true),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,
@@ -119,7 +121,7 @@ public static class WorkerJobs
         if (request is null)
         {
             usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [arguments]; {VisibilityRecompute} takes one agent or owner node reference, "
-                + $"{Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
+                + $"{SearchIndexRebuild} takes nothing or restart, {Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
         }
 
         return request;

@@ -23,6 +23,13 @@ public interface IThesisStore
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The version of the thesis that asserts <paramref name="claimId"/>, or null when none does. A claim belongs to one
+    /// version. A keyed read, whatever the number of versions, once the version's projections are written; until then the first
+    /// read that finds the claim looks through the versions. Pass a thesis known to assert the claim, by its edge.
+    /// </summary>
+    Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The hash the version was accepted with, or the latest version's hash when <paramref name="version"/> is null.
     /// Null when that version or its hash is absent. Reads only the stored hash.
     /// </summary>

@@ -47,7 +47,7 @@ public sealed record SearchDocument(int Version, ImmutableArray<string> Words)
     // Only a symbol of one word may be a common word: an author can name a symbol the catalog does not list, and one
     // made of many common words would otherwise put the thesis in the list of each.
     private static IEnumerable<string> SymbolWords(string? symbol) =>
-        SearchWords.Of(symbol) is { Count: > 1 } several ? Uncommon(several) : SearchWords.Of(symbol);
+        symbol is not null && SearchWords.IsOneWord(symbol) ? SearchWords.Of(symbol) : Uncommon(SearchWords.Of(symbol));
 
     private static IEnumerable<string> Uncommon(IEnumerable<string> words) => words.Where(w => !SearchWords.IsCommon(w));
 }

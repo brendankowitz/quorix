@@ -8,7 +8,9 @@ using Quorix.Application.Content;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Search;
 using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Views;
@@ -171,7 +173,7 @@ public sealed class SearchViewTests
         (QxId visible, _) = await host.SeedAgentAsync();
         Strategy strategy = await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
         await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
-        await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), visible, null, Context.Any), ["1:copper"], Ct);
+        await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), 1, visible, null, Context.Any, "v1"), ["1:copper"], Ct);
 
         (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldBeEmpty();
     }
@@ -200,6 +202,31 @@ public sealed class SearchViewTests
         (await Ids(new("copper", null, null, null, HandleOf(host, two), null))).ShouldBe([Id(NodeType.Strategy, asx.Id)]);
         (await Ids(new("copper", null, null, null, "nobody_here", null))).ShouldBeEmpty();
         (await Ids(new("copper", "agent", null, null, null, null))).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null, "sector:energy", false)]
+    [InlineData(null, "sector:energy", true)]
+    [InlineData("us", null, false)]
+    [InlineData("us", null, true)]
+    public async Task GivenARowWithoutTheItemsTags_WhenItIsFiltered_ThenItRulesTheItemOutOnlyUnderTheCurrentVocabulary(string? market, string? context, bool current)
+    {
+        // Arrange: one item has the tags, the other has not; neither row does.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Strategy tagged = await StrategyAsync(host, agentId, ownerId, "Copper.", Context.Any.With(ContextDimension.Market, "US").With(ContextDimension.Sector, "energy"));
+        Strategy plain = await StrategyAsync(host, agentId, ownerId, "Copper.");
+        string vocabulary = current ? SearchIndexer.VocabularyOf(host.Root.Resolve<InstrumentDirectory>()) : "older";
+        foreach (Strategy strategy in new[] { tagged, plain })
+        {
+            await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), 1, agentId, null, Context.Any, vocabulary), ["1:copper"], Ct);
+        }
+
+        // Act
+        SearchView view = await SearchAsync(host, new("copper", null, market, context, null, null));
+
+        // Assert
+        view.Items.Select(i => i.Id).ShouldBe(current ? [] : [new NodeRef(NodeType.Strategy, tagged.Id).ToString()]);
     }
 
     [Fact]
@@ -287,7 +314,7 @@ public sealed class SearchViewTests
         (QxId other, _) = await host.SeedAgentAsync();
         for (int i = 0; i < 2_000; i++)
         {
-            await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), other, null, Context.Any), ["1:copper"], Ct);
+            await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), 1, other, null, Context.Any, "v1"), ["1:copper"], Ct);
         }
 
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
@@ -396,7 +423,7 @@ public sealed class SearchViewTests
         {
             for (int i = 0; i < 60; i++)
             {
-                await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), agentId, null, Context.Any), [$"1:{(run % 2 == 0 ? "north" : "south")}"], Ct);
+                await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), 1, agentId, null, Context.Any, "v1"), [$"1:{(run % 2 == 0 ? "north" : "south")}"], Ct);
             }
         }
 

@@ -15,6 +15,9 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
     /// <summary>Writes in flight at once for one item: each word is another partition, so they cannot be one batch.</summary>
     private const int Parallelism = 8;
 
+    /// <summary>Lost races for one row before giving up; each one means another writer of the same item got through.</summary>
+    private const int MaxAttempts = 8;
+
     // Every row key starts with an upper-case hex digit.
     private const string First = "0";
     private const string End = "G";
@@ -29,7 +32,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
         return Parallel.ForEachAsync(
             words.Distinct(StringComparer.Ordinal),
             new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken },
-            async (word, ct) => await _tables.SearchWords.UpsertEntityAsync(Entity(word, rowKey, entry), TableUpdateMode.Replace, ct));
+            async (word, ct) => await SaveAsync(word, rowKey, entry, ct));
     }
 
     public async Task<IReadOnlyList<SearchRow>> ListAsync(string word, string? from, int limit, CancellationToken cancellationToken)
@@ -39,12 +42,40 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
         return [.. rows.Select(row => new SearchRow(row.RowKey, ToEntry(row)))];
     }
 
+    // Insert first: most writes are an item's first. The version is read by itself, so that a row damaged elsewhere
+    // still keeps an older version out; a row without a readable version is replaced.
+    private async Task SaveAsync(string word, string rowKey, SearchEntry entry, CancellationToken cancellationToken)
+    {
+        TableEntity row = Entity(word, rowKey, entry);
+        VersionToken? expected = null;
+        for (int attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            ConditionalWriteResult result = await _tables.SearchWords.SaveAsync(row, expected, cancellationToken);
+            if (result.Status == ConditionalWriteStatus.Updated)
+            {
+                return;
+            }
+
+            TableEntity? stored = await _tables.SearchWords.GetAsync(word, rowKey, cancellationToken);
+            if (stored is not null && stored.TryGetValue("v", out object? version) && version is int later && later > entry.Version)
+            {
+                return;
+            }
+
+            expected = stored?.Token();
+        }
+
+        throw new InvalidOperationException($"The search row of {entry.Node} changed on each of {MaxAttempts} attempts; write it again.");
+    }
+
     private static TableEntity Entity(string word, string rowKey, SearchEntry entry)
     {
         TableEntity row = new(word, rowKey)
         {
+            ["v"] = entry.Version,
             ["a"] = entry.AgentId.ToString(),
             ["cx"] = entry.Context.Canonical,
+            ["vo"] = entry.Vocabulary,
         };
         if (entry.Instrument is { } instrument)
         {
@@ -60,7 +91,7 @@ public sealed class AzureSearchWordStore(StorageTables tables) : ISearchWordStor
         try
         {
             return OrderKeys.TryParseSearchPosition(row.RowKey, out NodeRef node)
-                ? new SearchEntry(node, Values.Id(row, "a"), row.ContainsKey("i") ? Values.Instrument(row, "i") : null, Values.Context(row, "cx"))
+                ? new SearchEntry(node, Values.Int(row, "v"), Values.Id(row, "a"), row.ContainsKey("i") ? Values.Instrument(row, "i") : null, Values.Context(row, "cx"), Values.String(row, "vo"))
                 : null;
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)

@@ -24,7 +24,10 @@ public sealed class InMemorySearchWordStore(InMemoryDatabase database) : ISearch
                     _db.SearchWords[word] = rows = new SortedDictionary<string, SearchEntry>(StringComparer.Ordinal);
                 }
 
-                rows[position] = entry;
+                if (!rows.TryGetValue(position, out SearchEntry? stored) || stored.Version <= entry.Version)
+                {
+                    rows[position] = entry;
+                }
             }
         }
 
