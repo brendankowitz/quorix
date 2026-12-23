@@ -176,7 +176,9 @@ public sealed class LeaderboardsViewTests
 
         // Assert
         board.Entries.ShouldHaveSingleItem().Agent.Handle.ShouldBe(HandleOf(host, agents[1]));
-        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3138);
+        (_, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        id.Id.ShouldBe(3138);
+        message.ShouldContain($"({nameof(EnforcementHistoryTooLongException)})");
         logger.Exceptions.ShouldBeEmpty("only the type of an error is logged");
     }
 
