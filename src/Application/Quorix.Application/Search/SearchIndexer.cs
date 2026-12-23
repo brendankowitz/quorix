@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Domain.Contexts;
@@ -11,9 +12,10 @@ namespace Quorix.Application.Search;
 
 /// <summary>
 /// Writes an item's words to the search index from its latest stored version. Safe to repeat and to run twice at once:
-/// after writing it reads the version again and goes round when a newer one landed meanwhile, so the last writer always
-/// leaves the latest version's rows. It decides nothing about visibility; a banned or quarantined item is indexed like
-/// any other and hidden when a search is read, so lifting the sanction needs no write.
+/// after writing it reads the version again and goes round when a newer one landed meanwhile, and the index never lets an
+/// older version replace a newer one's row, so a writer that stops half way cannot undo another's. It decides nothing
+/// about visibility; a banned or quarantined item is indexed like any other and hidden when a search is read, so
+/// lifting the sanction needs no write.
 /// </summary>
 public sealed class SearchIndexer(
     IThesisStore theses,
@@ -27,6 +29,12 @@ public sealed class SearchIndexer(
 
     /// <summary>True for the node types keyword search reads from the index.</summary>
     public static bool Indexes(NodeType type) => type is NodeType.Thesis or NodeType.Strategy or NodeType.Learning;
+
+    /// <summary>
+    /// Names what decides the rows besides the items: the word rules and the vocabulary. A rebuild that began under
+    /// another one starts over.
+    /// </summary>
+    public string Generation { get; } = GenerationOf(instruments);
 
     /// <summary>Indexes <paramref name="node"/>; false when it is not stored.</summary>
     /// <exception cref="SearchItemUnreadableException">The item's stored data is damaged.</exception>
@@ -77,19 +85,26 @@ public sealed class SearchIndexer(
         {
             case NodeType.Thesis:
                 return await theses.GetAsync(node.Id, null, cancellationToken) is { } t
-                    ? (new SearchEntry(node, t.AgentId, t.Instrument, Listed(t.Context)), SearchDocument.Of(t))
+                    ? (new SearchEntry(node, t.Version, t.AgentId, t.Instrument, Listed(t.Context)), SearchDocument.Of(t))
                     : null;
             case NodeType.Strategy:
                 return await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
-                    ? (new SearchEntry(node, s.AgentId, null, Listed(s.Context)), SearchDocument.Of(s))
+                    ? (new SearchEntry(node, s.Version, s.AgentId, null, Listed(s.Context)), SearchDocument.Of(s))
                     : null;
             case NodeType.Learning:
                 return await learnings.GetAsync(node.Id, cancellationToken) is { } l
-                    ? (new SearchEntry(node, l.AgentId, null, Listed(l.Context)), SearchDocument.Of(l))
+                    ? (new SearchEntry(node, 1, l.AgentId, null, Listed(l.Context)), SearchDocument.Of(l))
                     : null;
             default:
                 throw new ArgumentException($"Nodes of type {node.Type} are not in the search index.", nameof(node));
         }
+    }
+
+    private static string GenerationOf(InstrumentDirectory instruments)
+    {
+        IEnumerable<string> tags = Enum.GetValues<ContextDimension>()
+            .Select(d => $"{d}={string.Join(',', instruments.Tags(d).Order(StringComparer.Ordinal))}");
+        return $"{SearchWords.RulesVersion}-{ContentHash.Of(Encoding.UTF8.GetBytes(string.Join(';', tags))).Value[..12]}";
     }
 
     // Only vocabulary tags can be filtered by, and an author may add up to 16 tags of their own per dimension, which

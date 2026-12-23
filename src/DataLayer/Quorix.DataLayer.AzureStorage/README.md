@@ -113,7 +113,7 @@ Projections are written after their home row, so a crash can leave them behind. 
 | `ByInstrument`, `ByAgent` `th:`, `Content` `cr:` | A missing row | The write is insert-if-absent, so the caller's retry (the accepted-queue redelivery) completes it. The row's table `Timestamp` is the item's listing time (`Listed<T>.ListedAt`): an existing row is never rewritten, so a repair keeps the first time, and the digest orders by it. A restore after an overturn writes the `ByInstrument` row again with the first time (`lt` on the row), so it keeps its listing time too. |
 | `Theses` `claim:` | A missing row | The write is an idempotent upsert, so the caller's retry (the accepted-queue redelivery) completes it. Until then the claim is found by a read of the version rows. |
 | `EdgesIn` | A missing row | The write is an idempotent upsert, so the caller's retry (the accepted-queue redelivery) completes it. |
-| `SearchWords` | Some of an item's words | Each word is its own partition, so they are separate upserts. The accepted-queue redelivery writes them all again; after the poison queue, `search-index-rebuild` does. |
+| `SearchWords` | Some of an item's words | Each word is its own partition, so they are separate writes, each replacing only a row of the same or an earlier version. The accepted-queue redelivery writes them all again; after the poison queue, `search-index-rebuild` does. |
 
 A crash after the commit but before a listing write leaves that listing incomplete until the object is next written. Two cases:
 

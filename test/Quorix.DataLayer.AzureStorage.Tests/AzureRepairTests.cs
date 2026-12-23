@@ -725,20 +725,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     {
         AzureSearchWordStore store = new(fixture.Tables);
         string word = "1:w" + Samples.Unique();
-        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any);
+        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any);
         await store.SaveAsync(sound, [word], Ct);
         string soundKey = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Position;
         string NewKey() => new NodeRef(NodeType.Thesis, Samples.NewId()) is var node ? $"{StorageKeys.ReverseTime(node.Id)}:{node}" : string.Empty;
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = 7, ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["v"] = 1, ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["a"] = 7, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+        SearchEntry unversioned = sound with { Node = new NodeRef(NodeType.Thesis, Samples.NewId()) };
+        string unversionedKey = $"{StorageKeys.ReverseTime(unversioned.Node.Id)}:{unversioned.Node}";
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, unversionedKey) { ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
 
         IReadOnlyList<SearchRow> rows = await store.ListAsync(word, null, 10, Ct);
 
-        rows.Count.ShouldBe(6);
+        rows.Count.ShouldBe(7);
         rows.Where(r => r.Entry is not null).ShouldHaveSingleItem().ShouldBe(new SearchRow(soundKey, sound));
+
+        // Indexing the item again repairs its row.
+        await store.SaveAsync(unversioned, [word], Ct);
+        (await store.ListAsync(word, unversionedKey, 1, Ct)).ShouldHaveSingleItem().Entry.ShouldBe(unversioned);
     }
 
     [Fact]

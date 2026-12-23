@@ -5,11 +5,14 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Fakes;
 
-/// <summary>A word index that runs <see cref="AfterSave"/> after each write, for races and faults.</summary>
+/// <summary>A word index that runs <see cref="BeforeSave"/> and <see cref="AfterSave"/> around each write, for races and faults.</summary>
 internal sealed class HookedSearchWordStore : ISearchWordStore
 {
     /// <summary>The store behind it; the host's own.</summary>
     public ISearchWordStore Inner { get; set; } = null!;
+
+    /// <summary>Runs before each write with the entry.</summary>
+    public Func<SearchEntry, Task>? BeforeSave { get; set; }
 
     /// <summary>Runs after each write with the entry and the number of writes so far.</summary>
     public Func<SearchEntry, int, Task>? AfterSave { get; set; }
@@ -18,6 +21,11 @@ internal sealed class HookedSearchWordStore : ISearchWordStore
 
     public async Task SaveAsync(SearchEntry entry, IReadOnlyCollection<string> words, CancellationToken cancellationToken)
     {
+        if (BeforeSave is { } before)
+        {
+            await before(entry);
+        }
+
         await Inner.SaveAsync(entry, words, cancellationToken);
         Saves++;
         if (AfterSave is { } after)

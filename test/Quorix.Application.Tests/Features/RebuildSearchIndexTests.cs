@@ -1,8 +1,10 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Search;
@@ -60,6 +62,51 @@ public sealed class RebuildSearchIndexTests
         first.ShouldBe(new JobRun(RebuildSearchIndexHandler.MaxPerRun, false));
         second.ShouldBe(new JobRun(1, true));
         (await FoundAsync(host, "sterling")).Count.ShouldBe(RebuildSearchIndexHandler.MaxPerRun + 1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnUnfinishedPass_WhenARestartIsAskedForOrTheRulesChanged_ThenThePassStartsOver(bool restart)
+    {
+        // Arrange
+        using TestHost host = new();
+        for (int i = 0; i < RebuildSearchIndexHandler.MaxPerRun + 1; i++)
+        {
+            await StrategyAsync(host, "Sterling carry.");
+        }
+
+        (await host.SendAsync(new RebuildSearchIndex())).Value.Finished.ShouldBeFalse();
+        if (!restart)
+        {
+            Versioned<string?> saved = (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!;
+            await host.Checkpoints.SaveAsync(RebuildSearchIndexHandler.Job, "0-other" + saved.Value![saved.Value!.IndexOf('/', StringComparison.Ordinal)..], saved.Version, Ct);
+        }
+
+        // Act
+        JobRun again = (await host.SendAsync(new RebuildSearchIndex(FromStart: restart))).Value;
+        JobRun last = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        (again, last).ShouldBe((new JobRun(RebuildSearchIndexHandler.MaxPerRun, false), new JobRun(1, true)));
+    }
+
+    [Fact]
+    public async Task GivenAnotherVocabulary_WhenTheIndexGenerationIsRead_ThenItDiffers()
+    {
+        using TestHost host = new();
+        using TestHost other = new(b => b.RegisterInstance(new MarketCatalog
+        {
+            Vocabulary = ImmutableDictionary<ContextDimension, ImmutableArray<string>>.Empty.Add(ContextDimension.Sector, ["energy"]),
+        }));
+
+        (await GenerationAsync(host)).ShouldNotBe(await GenerationAsync(other));
+
+        static async Task<string> GenerationAsync(TestHost host)
+        {
+            await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+            return scope.Resolve<SearchIndexer>().Generation;
+        }
     }
 
     [Fact]
@@ -134,12 +181,14 @@ public sealed class RebuildSearchIndexTests
             await StrategyAsync(host, "Sterling carry.");
         }
 
+        string? moved = null;
         index.AfterSave = async (_, saves) =>
         {
             if (saves == 60)
             {
                 Versioned<string?> saved = (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!;
-                await host.Checkpoints.SaveAsync(RebuildSearchIndexHandler.Job, "2:", saved.Version, Ct);
+                moved = saved.Value![..saved.Value!.IndexOf('/', StringComparison.Ordinal)] + "/2:";
+                await host.Checkpoints.SaveAsync(RebuildSearchIndexHandler.Job, moved, saved.Version, Ct);
             }
         };
 
@@ -148,7 +197,7 @@ public sealed class RebuildSearchIndexTests
 
         // Assert
         run.ShouldBe(new JobRun(100, false));
-        (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!.Value.ShouldBe("2:");
+        (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!.Value.ShouldBe(moved.ShouldNotBeNull());
     }
 
     [Fact]

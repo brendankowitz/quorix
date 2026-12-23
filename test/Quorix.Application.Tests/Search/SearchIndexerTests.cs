@@ -46,7 +46,7 @@ public sealed class SearchIndexerTests
 
         // Assert
         outcome.Value.ShouldBe(ReplayOutcome.Completed);
-        SearchEntry expected = new(receipt.Node, agentId, TestHost.Ko, Context.Any.With(ContextDimension.Sector, "energy"));
+        SearchEntry expected = new(receipt.Node, 1, agentId, TestHost.Ko, Context.Any.With(ContextDimension.Sector, "energy"));
         foreach (string word in new[] { "ko", "refinery", "margin", "widens" })
         {
             (await RowsAsync(host, word)).ShouldHaveSingleItem().Entry.ShouldBe(expected, word);
@@ -78,20 +78,23 @@ public sealed class SearchIndexerTests
         (await RowsAsync(host, "moat")).Count.ShouldBe(2);
     }
 
-    [Fact]
-    public async Task GivenASymbolOfSeveralCommonWords_WhenItIsIndexed_ThenOnlyItsOtherWordsAreListed()
+    [Theory]
+    [InlineData("THE-AND-BRK-IT-ON.A")]
+    [InlineData("IT-IT-BRK")]
+    [InlineData("IT-IT")]
+    public async Task GivenASymbolOfSeveralCommonWords_WhenItIsIndexed_ThenOnlyItsOtherWordsAreListed(string symbol)
     {
         // Arrange: an author may write any symbol the catalog does not list.
         using TestHost host = new();
         NodeRef published = (await PublishAsync(host)).Node;
-        Thesis thesis = (await host.Theses.GetAsync(published.Id, null, Ct))! with { Id = TestHost.NewId(), Instrument = InstrumentRef.Create("NYSE", "THE-AND-BRK-IT-ON.A") };
+        Thesis thesis = (await host.Theses.GetAsync(published.Id, null, Ct))! with { Id = TestHost.NewId(), Instrument = InstrumentRef.Create("NYSE", symbol) };
 
         // Act
         await host.Theses.PublishAsync(thesis, ContentHash.Of("it"u8), Ct);
         await IndexAsync(host, new NodeRef(NodeType.Thesis, thesis.Id));
 
         // Assert
-        (await RowsAsync(host, "brk")).ShouldHaveSingleItem();
+        (await RowsAsync(host, "brk")).Count.ShouldBe(symbol.Contains("BRK", StringComparison.Ordinal) ? 1 : 0);
         foreach (string common in (string[])["the", "and", "it", "on", "a"])
         {
             (await RowsAsync(host, common)).ShouldBeEmpty(common);
@@ -153,6 +156,73 @@ public sealed class SearchIndexerTests
         indexed.ShouldBeTrue();
         index.Saves.ShouldBe(2);
         (await RowsAsync(host, "copper")).Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAnOlderWriterThatStopsAfterItsRows_WhenANewerOneWasAhead_ThenTheRowsStayTheNewVersions()
+    {
+        // Arrange: the second version is stored and indexed between the first writer's read and its write, and the first
+        // writer fails before it reads the version again.
+        HookedSearchWordStore index = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(index).As<ISearchWordStore>();
+            b.RegisterInstance(new MarketCatalog
+            {
+                Vocabulary = System.Collections.Immutable.ImmutableDictionary<ContextDimension, System.Collections.Immutable.ImmutableArray<string>>.Empty.Add(ContextDimension.Sector, ["energy"]),
+            });
+        });
+        index.Inner = host.SearchWords;
+        Strategy first = Strategy("Carry with sterling pairs.");
+        await host.Strategies.PublishAsync(first, ContentHash.Of("1"u8), Ct);
+        NodeRef node = new(NodeType.Strategy, first.Id);
+        index.BeforeSave = async entry =>
+        {
+            if (entry.Version == 1)
+            {
+                await host.Strategies.PublishAsync(first.Revise(s => s with { Context = Context.Any.With(ContextDimension.Sector, "energy") }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+                await IndexAsync(host, node);
+            }
+        };
+        index.AfterSave = (entry, _) => entry.Version == 1 ? throw new IOException("Storage is unavailable.") : Task.CompletedTask;
+
+        // Act
+        await Should.ThrowAsync<IOException>(() => IndexAsync(host, node));
+
+        // Assert
+        SearchEntry entry = (await RowsAsync(host, "sterling")).ShouldHaveSingleItem().Entry.ShouldNotBeNull();
+        entry.Version.ShouldBe(2);
+        entry.Context[ContextDimension.Sector].ShouldBe(["energy"]);
+    }
+
+    [Fact]
+    public async Task GivenTheLatestVersionIsMissing_WhenAnOlderOneIsReplayed_ThenTheMessageIsNotCompleted()
+    {
+        // Arrange: the message's own version is intact.
+        using TestHost host = new();
+        AcceptedWrite message = await PublishAsync(host);
+        host.Theses.HeadLost = id => id == message.Node.Id;
+
+        QxResult<ReplayOutcome> outcome = await host.SendAsync(new ReplayAcceptedWrite(message));
+
+        outcome.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.DataIntegrity);
+    }
+
+    [Fact]
+    public async Task GivenALatestVersionThatCannotBeRead_WhenItIsIndexed_ThenTheErrorNamesTheNodeAndTypeAndHoldsNoStoredText()
+    {
+        // The queue worker logs the whole exception, inner ones included.
+        using TestHost host = new();
+        Strategy damaged = Strategy("Carry with sterling pairs.");
+        await host.Strategies.PublishAsync(damaged, ContentHash.Of("1"u8), Ct);
+        host.Strategies.FailReadOf = (damaged.Id, new FormatException("'Carry with sterling pairs' is not a tag."));
+        NodeRef node = new(NodeType.Strategy, damaged.Id);
+
+        string logged = (await Should.ThrowAsync<SearchItemUnreadableException>(() => IndexAsync(host, node))).ToString();
+
+        logged.ShouldContain(node.ToString());
+        logged.ShouldContain(nameof(FormatException));
+        logged.ShouldNotContain("sterling");
     }
 
     [Fact]

@@ -18,6 +18,13 @@ public sealed class SearchWordsTests
     [InlineData("d\u0456v\u0456dend", "dividend")]
     [InlineData("\u041D\u0435\u0444\u0442\u044C \u043D\u0435\u0444\u0442\u044C", null)]
     [InlineData("\U00010428\U00010400", null)]
+    [InlineData("\u0412\u0422\u0421 \u0432\u0442\u0441", "btc")]
+    [InlineData("\u039A\u039F \u03BA\u03BF", "ko")]
+    [InlineData("\u02B6", "r")]
+    [InlineData("Vi\u1EC7t Vie\u0323\u0302t VI\u1EC6T", "viet")]
+    [InlineData("\u0130 I\u0307", "i")]
+    [InlineData("\u0439 \u0438\u0306", "\u0438")]
+    [InlineData("\u1F00 \u03B1\u0313", "a")]
     [InlineData("... --- !", "")]
     public void GivenText_WhenItIsSplit_ThenCaseAccentsAndLookAlikesFold(string text, string? expected)
     {
@@ -32,6 +39,18 @@ public sealed class SearchWordsTests
             string.Join(' ', words).ShouldBe(expected);
         }
     }
+
+    [Fact]
+    public void GivenAnyLetter_WhenItsCaseChanges_ThenItsWordDoesNot() =>
+        Gen.Char.Where(char.IsLetter).Sample(c => SearchWords.Of(c.ToString()).SequenceEqual(SearchWords.Of(char.ToLowerInvariant(c).ToString())));
+
+    [Theory]
+    [InlineData("IT", true)]
+    [InlineData("IT-IT", false)]
+    [InlineData("BRK.A", false)]
+    [InlineData("--", false)]
+    public void GivenText_WhenItsWordsAreCounted_ThenARepeatedWordCountsEachTime(string text, bool expected) =>
+        SearchWords.IsOneWord(text).ShouldBe(expected);
 
     [Fact]
     public void GivenAnyText_WhenItsWordsAreSplitAgain_ThenTheyStayTheSameAndFitAnIndexKey() =>
