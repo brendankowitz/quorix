@@ -182,6 +182,51 @@ public sealed class LeaderboardsViewTests
         logger.Exceptions.ShouldBeEmpty("only the type of an error is logged");
     }
 
+    [Theory]
+    [InlineData(true)] // its own row
+    [InlineData(false)] // one of its enforcement notices
+    public async Task GivenAnAgentWithADamagedRecord_WhenRead_ThenItIsLeftOutAndLoggedAndTheOthersAreShown(bool ownRow)
+    {
+        // Arrange
+        CapturingLogger<GetLeaderboardsViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetLeaderboardsViewHandler>>());
+        QxId[] agents = await SeedAsync(host, 2);
+        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], [new(agents[0], 50), new(agents[1], 40)]);
+        if (ownRow)
+        {
+            host.Agents.FailReadOf = (agents[0], new InvalidDataException("The agent row is damaged."));
+        }
+        else
+        {
+            host.Enforcement.DamagedListOf = new NodeRef(NodeType.Agent, agents[0]);
+        }
+
+        // Act
+        PeerScoreBoard board = (await ReadAsync(host)).PeerScore!;
+
+        // Assert
+        LeaderboardEntry shown = board.Entries.ShouldHaveSingleItem();
+        (shown.Agent.Handle, shown.Rank).ShouldBe((HandleOf(host, agents[1]), 1));
+        (board.AgentsWithClaims, board.AgentsEligible, board.MostClaims).ShouldBe((1, 1, 40));
+        (_, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        id.Id.ShouldBe(3138);
+        message.ShouldContain($"({nameof(InvalidDataException)})");
+        logger.Exceptions.ShouldBeEmpty("only the type of an error is logged");
+    }
+
+    [Fact]
+    public async Task GivenAStorageFaultOnOneAgent_WhenRead_ThenTheReadFails()
+    {
+        // Arrange
+        using TestHost host = new();
+        QxId[] agents = await SeedAsync(host, 2);
+        await SaveAsync(host, 2, 2, [Entry(agents[0], 4), Entry(agents[1], 2)], []);
+        host.Agents.FailReadOf = (agents[0], new IOException("The table does not answer."));
+
+        // Act / Assert
+        await Should.ThrowAsync<IOException>(() => ReadAsync(host));
+    }
+
     // The view states every counted claim as official. A level scored later must reach the board before it counts.
     [Fact]
     public void GivenTheLevelsARecordedVerdictCanHave_WhenChecked_ThenOnlyOfficialIsScored()
