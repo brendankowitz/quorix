@@ -96,7 +96,7 @@ A write cannot see what its rows do not show: a wrong number that is still a pos
 
 A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
 
-Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. Both follow from rows the aggregates rebuild does not clear, the stored reports and official verdicts, so the rebuild clears the partition with the rest of the table. Nothing writes it yet; the part that does also computes it again in the rebuild. A total that was lost or cannot be right is added up again from the contributions by the agent's next score, in the same transaction; the rebuild uses this too.
+Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. Both follow from rows the aggregates rebuild does not clear, the stored reports and official verdicts, so the rebuild clears the partition with the rest of the table. Nothing writes it yet; the part that does also computes it again in the rebuild. A total that was lost or cannot be right is added up again from the contributions by the agent's next score, in the same transaction; the rebuild uses this too. When a contribution of another claim does not read, that score is refused instead, until the rebuild: a total without it would look whole.
 
 ## Accepted Limits
 

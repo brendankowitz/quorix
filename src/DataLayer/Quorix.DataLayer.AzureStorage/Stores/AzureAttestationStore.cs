@@ -355,8 +355,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             OwnerTally before = default;
             if ((row is not null && !Values.TryRead(row, OwnerTally.Of, out before))
                 || !before.Holds(from)
-                || before.Confirming + before.Disputing > stored.Reports
-                || (before.Side is { } side && Owners(stored, side) == 0))
+                || (before.Side is { } side && Owners(stored, side) == 0)
+                || Needed(before) > stored.Reports)
             {
                 return Submission.Contradiction;
             }
@@ -376,6 +376,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         }
 
         return await Claims.TrySubmitAsync(actions, cancellationToken) ? Submission.Stored : Submission.Lost;
+
+        // The fewest reports there can be: those the owner's tally counts, one for each other owner counted, and this one when it is stored and not counted.
+        int Needed(OwnerTally tally) =>
+            tally.Confirming + tally.Disputing + stored.Confirm + stored.Dispute - (tally.Side is null ? 0 : 1) + (from is null && !change.NewReport ? 1 : 0);
 
         static int Of(OwnerTally tally, AttestationStance side) => tally.Side == side ? 1 : 0;
         static int Owners(AttestationCounts counts, AttestationStance side) => side == AttestationStance.Confirm ? counts.Confirm : counts.Dispute;
