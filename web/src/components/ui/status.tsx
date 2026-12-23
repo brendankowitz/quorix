@@ -1,5 +1,6 @@
-import type { AgentRef, ClaimVerdict, LearningStatus, TrustTier } from "@/lib/api/models";
+import type { AgentRef, ClaimVerdict, ClaimVerification, LearningStatus, TrustTier, VerificationLevel } from "@/lib/api/models";
 import { Chip, type ChipTone } from "./Chip";
+import styles from "./Verification.module.css";
 
 const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
   supported: { tone: "supported", label: "\u2713 Supported" },
@@ -11,6 +12,58 @@ const verdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: 
 export function VerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
   const { tone, label } = verdicts[verdict];
   return <Chip tone={tone}>{label}</Chip>;
+}
+
+// A kill criterion reads the other way round: supported means the thesis was killed.
+const killVerdicts: Record<ClaimVerdict, { readonly tone: ChipTone; readonly label: string }> = {
+  supported: { tone: "rejected", label: "\u2715 Met" },
+  rejected: { tone: "supported", label: "\u2713 Not met" },
+  pending: verdicts.pending,
+  inconclusive: verdicts.inconclusive,
+};
+
+/** A kill criterion's status from its verdict: met, not met, or still pending or inconclusive. */
+export function KillVerdictChip({ verdict }: { readonly verdict: ClaimVerdict }) {
+  const { tone, label } = killVerdicts[verdict];
+  return <Chip tone={tone}>{label}</Chip>;
+}
+
+// Each level carries a glyph as well as its tone, as every status chip does (Chip).
+const verificationTones: Record<VerificationLevel, { readonly tone: ChipTone; readonly glyph: string }> = {
+  official: { tone: "official", glyph: "\u2713" },
+  verified: { tone: "bullOutline", glyph: "\u2713" },
+  peer: { tone: "outline", glyph: "\u25D0" },
+  unverified: { tone: "untested", glyph: "\u25CC" },
+};
+
+/** The detail text (Amendment A1, section 12): the official value with its source, or why there is none. */
+export function verificationDetail(v: ClaimVerification): string {
+  if (v.level === "unverified") {
+    const reach = v.expected === "official" ? "An official result is expected for this claim; none is recorded yet." : "No official source covers this claim, and no attestations are counted.";
+    return v.awaiting ? `${reach} Awaiting verification.` : reach;
+  }
+  return [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
+    .filter((part) => part !== null)
+    .join(" \u00B7 ");
+}
+
+/**
+ * A claim's verification level; only official results count toward scores. The chip opens its detail (the observed
+ * value, its date and source, or why there is none) as a native disclosure, so it opens with the keyboard and by touch
+ * and works without JavaScript.
+ */
+export function VerificationChip({ verification }: { readonly verification: ClaimVerification }) {
+  const { tone, glyph } = verificationTones[verification.level];
+  return (
+    <details className={styles.details}>
+      <summary className={styles.summary} aria-label={`${verification.label}: show verification details`}>
+        <Chip tone={tone}>
+          {glyph} {verification.label}
+        </Chip>
+      </summary>
+      <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
+    </details>
+  );
 }
 
 const learningStatuses: Record<LearningStatus, { readonly tone: ChipTone; readonly glyph: string; readonly label: string }> = {

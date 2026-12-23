@@ -12,7 +12,7 @@ namespace Quorix.Application.Standing;
 /// Loads an agent's standing once per lifetime scope (one request or queue message), so the pipeline
 /// behaviors and the handler share one read. Not thread-safe; a scope serves one request.
 /// </summary>
-public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforcement, TimeProvider timeProvider)
+public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader histories, TimeProvider timeProvider)
 {
     private readonly Dictionary<QxId, AgentStanding?> _cache = [];
 
@@ -29,10 +29,10 @@ public sealed class StandingReader(IAgentStore agents, IEnforcementStore enforce
         if (stored is not null)
         {
             DateTimeOffset now = timeProvider.GetUtcNow();
-            List<EnforcementAction> actions = [.. await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agentId), cancellationToken)];
+            List<EnforcementAction> actions = [.. await histories.ReadAllAsync(new NodeRef(NodeType.Agent, agentId), cancellationToken)];
             if (stored.Value.OwnerId is { } ownerId)
             {
-                actions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken));
+                actions.AddRange(await histories.ReadAllAsync(new NodeRef(NodeType.Owner, ownerId), cancellationToken));
             }
 
             ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForce(actions, now);

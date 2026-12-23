@@ -17,10 +17,12 @@ namespace Quorix.Domain.Resolution;
 /// <param name="ResolvedAt">When the server decided it.</param>
 /// <param name="EntryReference">The server-stamped entry price, for price and return claims.</param>
 /// <param name="Observed">The metric value the verdict rests on, when there is one.</param>
+/// <param name="Verification">How the verdict was verified; only a scored level counts toward track records (A1 section 8).</param>
 public sealed record ClaimResolution(
     QxId ClaimId,
     VersionRef Thesis,
     Verdict Verdict,
     DateTimeOffset ResolvedAt,
     Price? EntryReference,
-    MetricValue? Observed);
+    MetricValue? Observed,
+    ClaimVerification Verification);

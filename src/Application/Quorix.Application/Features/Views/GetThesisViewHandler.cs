@@ -3,9 +3,12 @@
 
 using System.Globalization;
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Learnings;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -21,7 +24,7 @@ namespace Quorix.Application.Features.Views;
 /// Benchmark returns and signed tree heads do not exist yet, so <c>benchmark</c> and
 /// <c>publicRecord.treeHeadAt</c> are null and the record is not verified.
 /// </summary>
-public sealed class GetThesisViewHandler(
+public sealed partial class GetThesisViewHandler(
     PublicTheses theses,
     IThesisStore thesisStore,
     IStrategyStore strategies,
@@ -31,8 +34,10 @@ public sealed class GetThesisViewHandler(
     InstrumentDirectory directory,
     PlatformContext contexts,
     MarketPrices prices,
+    ClaimVerifications verifications,
     ReadVisibility visibility,
-    TimeProvider timeProvider) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
+    TimeProvider timeProvider,
+    ILogger<GetThesisViewHandler> logger) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
 {
     /// <summary>The site page that explains how to check a record; there is no per-leaf proof service yet.</summary>
     public const string ProofUrl = "/methodology";
@@ -56,6 +61,7 @@ public sealed class GetThesisViewHandler(
         Thesis thesis = shown.Thesis;
         bool hidden = shown.Quarantined;
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
+        IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         Instrument? instrument = directory.Find(thesis.Instrument);
         bool instrumentPage = instrument is not null && InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not null;
 
@@ -70,6 +76,7 @@ public sealed class GetThesisViewHandler(
         {
             string key = claim.Kind == ClaimKind.Signpost ? $"s{++signpostKeys}" : $"c{++claimKeys}";
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+            ClaimVerificationView verification = verifications.Describe(thesis.Instrument, claim, verdict, checks, now);
             claims.Add(new ThesisClaim(
                 key,
                 claim.Kind == ClaimKind.Signpost ? "signpost" : "claim",
@@ -79,7 +86,8 @@ public sealed class GetThesisViewHandler(
                 ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
                 claim.Probability.BasisPoints,
                 ViewNames.Verdict(verdict?.Verdict ?? Verdict.Pending),
-                Observation(claim, verdict, prices.CanDisplay(thesis.Instrument.Market))));
+                Observation(claim, verdict, verification),
+                verification));
         }
 
         int killKeys = 0;
@@ -91,7 +99,9 @@ public sealed class GetThesisViewHandler(
                 AuthorText(k, hidden),
                 ThesisFacts.VerdictOf(k, verdicts) == Verdict.Supported,
                 AddedInVersion: null,
-                AddedReason: null)),
+                AddedReason: null,
+                ViewNames.Verdict(ThesisFacts.VerdictOf(k, verdicts)),
+                verifications.Describe(thesis.Instrument, k, verdicts.FirstOrDefault(r => r.ClaimId == k.Id), checks, now))),
         ];
 
         IReadOnlyList<TransparencyLogEntry> leaves = await log.FindAsync(node, thesis.Version, cancellationToken);
@@ -100,7 +110,7 @@ public sealed class GetThesisViewHandler(
             new ThesisInstrument(
                 instrumentPage ? directory.PageSymbol(thesis.Instrument) : thesis.Instrument.ToString(),
                 instrument?.Name ?? thesis.Instrument.Symbol,
-                instrument?.Currency ?? directory.Market(thesis.Instrument.Market)?.Currency ?? string.Empty,
+                directory.QuoteCurrency(thesis.Instrument),
                 instrumentPage),
             ViewNames.Agent(shown.Author, hidden),
             ViewNames.Action(thesis.Action),
@@ -149,19 +159,20 @@ public sealed class GetThesisViewHandler(
         _ => "fundamentals",
     };
 
-    private static string? Observation(Claim claim, ClaimResolution? verdict, bool canDisplay)
+    // The deciding value as evidence, only where the claim's verification shows it (an official result whose value may
+    // be shown, ClaimVerifications.Describe, the rule every read uses), so it always sits beside its attribution.
+    private static string? Observation(Claim claim, ClaimResolution? verdict, ClaimVerificationView verification)
     {
-        if (verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending || claim.IsText)
+        if (verification.ObservedValue is null || verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending)
         {
             return null;
         }
 
-        string on = ThesisFacts.Date(verdict.ResolvedAt);
+        // The day the value was observed (a close, a fiscal year's end), not the day the verdict was recorded.
+        string on = ThesisFacts.Date(verdict.Verification.ObservedAt ?? verdict.ResolvedAt);
         return claim.Metric switch
         {
-            ClaimMetrics.Return or ClaimMetrics.ExcessReturn when canDisplay => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
-            ClaimMetrics.Price when canDisplay => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
-            ClaimMetrics.Price or ClaimMetrics.Return or ClaimMetrics.ExcessReturn => null,
+            ClaimMetrics.Return or ClaimMetrics.ExcessReturn => $"{(observed.ToDecimal() * 100).ToString("0.##", CultureInfo.InvariantCulture)}% as of {on}",
             _ => $"{observed.ToDecimal().ToString("0.######", CultureInfo.InvariantCulture)} as of {on}",
         };
     }
@@ -204,11 +215,32 @@ public sealed class GetThesisViewHandler(
         bool strategyHidden = await visibility.IsWithheldAsync(new NodeRef(NodeType.Strategy, strategy.Id), owner, cancellationToken);
         foreach (NodeRef reason in strategy.BecauseOf.Where(r => r.Type == NodeType.Learning))
         {
-            if (await learnings.GetAsync(reason.Id, cancellationToken) is { } learning
-                && await visibility.AuthorAsync(learning.AgentId, cancellationToken) is { } proposer
-                && await StatusLabelAsync(learning, cancellationToken) is { } status)
+            if (await learnings.GetAsync(reason.Id, cancellationToken) is not { } learning)
             {
-                bool learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
+                continue;
+            }
+
+            PublicAuthor proposer;
+            bool learningHidden;
+            try
+            {
+                if (await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } author
+                    || await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+                {
+                    continue;
+                }
+
+                proposer = author;
+                learningHidden = await visibility.IsWithheldAsync(reason, proposer, cancellationToken);
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                LogHistoryTooLong(logger, reason.ToString(), exception);
+                continue;
+            }
+
+            if (await StatusLabelAsync(learning, cancellationToken) is { } status)
+            {
                 items.Add(new BuiltOnItem("learning", reason.ToString(), learningHidden ? string.Empty : learning.Condition, ViewNames.Agent(proposer, learningHidden), $"Learning · {status} in {contexts.Describe(learning.Context)}", HasPage: true));
             }
         }
@@ -263,4 +295,7 @@ public sealed class GetThesisViewHandler(
         EvidenceKind.Node => "Node",
         _ => "Evidence",
     };
+
+    [LoggerMessage(EventId = 3049, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]
+    private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
 }

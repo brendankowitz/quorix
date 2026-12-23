@@ -25,7 +25,7 @@ public abstract class RetrospectiveLogContract(IStorageFactory factory) : Storag
     {
         // Arrange: an expiry, an exit and a kill, then the publish, the exit and the verdict delivered again.
         Thesis thesis = Samples.Thesis() with { ExpiresAt = Samples.Now.AddDays(1) };
-        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(3), null, null);
+        ClaimResolution kill = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(3), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
         await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
         await Store.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(2), Ct);
         await Store.TryRecordResolutionAsync(kill, Ct);

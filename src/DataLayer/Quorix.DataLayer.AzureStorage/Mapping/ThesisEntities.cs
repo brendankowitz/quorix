@@ -105,14 +105,34 @@ internal static class ThesisEntities
         new Probability(Values.Int(c, "p")),
         c.GetString("tx"));
 
-    public static TableEntity Entry(VersionRef thesis, PriceObservation entry) =>
+    // "s" is the supplying source's id; a row written before it existed has none and matches no source.
+    public static TableEntity Entry(VersionRef thesis, StampedEntry entry) =>
         new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version))
         {
-            ["at"] = Values.Ticks(entry.At),
-            ["c"] = entry.Close.Micros,
+            ["at"] = Values.Ticks(entry.Observation.At),
+            ["c"] = entry.Observation.Close.Micros,
+            ["s"] = entry.Source,
         };
 
-    public static PriceObservation ToEntry(TableEntity e) => new(Values.Time(e, "at"), new Price(Values.Long(e, "c")));
+    public static StampedEntry ToEntry(TableEntity e) =>
+        new(new PriceObservation(Values.Time(e, "at"), new Price(Values.Long(e, "c"))), e.GetString("s"));
+
+    public static TableEntity Issuer(VersionRef thesis, string issuer) =>
+        new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version)) { ["i"] = issuer };
+
+    public static string ToIssuer(TableEntity e) => e.GetString("i") ?? throw new InvalidDataException($"Issuer row {e.PartitionKey}/{e.RowKey} has no issuer.");
+
+    public static TableEntity Check(VersionRef thesis, ClaimCheck check) =>
+        new(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, check.ClaimId))
+        {
+            ["c"] = check.ClaimId.ToString(),
+            ["r"] = (int)check.Result,
+            ["t"] = Values.Ticks(check.CheckedAt),
+            ["s"] = check.Source,
+        };
+
+    public static ClaimCheck ToCheck(TableEntity e) =>
+        new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"), e.GetString("s"));
 
     public static TableEntity Verdict(ClaimResolution r) =>
         new TableEntity(StorageKeys.ObjectPartition(r.Thesis.Id), StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))
@@ -122,6 +142,11 @@ internal static class ThesisEntities
             ["at"] = Values.Ticks(r.ResolvedAt),
             ["er"] = r.EntryReference?.Micros,
             ["ob"] = r.Observed?.Micros,
+            ["vl"] = (int)r.Verification.Level,
+            ["vm"] = (int)r.Verification.Method,
+            ["va"] = r.Verification.Attribution,
+            ["vr"] = r.Verification.SourceRef,
+            ["vo"] = r.Verification.ObservedAt is { } observedAt ? Values.Ticks(observedAt) : null,
         }.Pruned();
 
     public static ClaimResolution ToResolution(TableEntity e, VersionRef thesis) => new(
@@ -130,5 +155,25 @@ internal static class ThesisEntities
         Values.Enum<Verdict>(e, "vd"),
         Values.Time(e, "at"),
         e.GetInt64("er") is { } entry ? new Price(entry) : null,
-        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null);
+        e.GetInt64("ob") is { } observed ? new MetricValue(observed) : null,
+        Verification(e));
+
+    // A1 section 9 lists these properties on the claim row; they are kept on the verdict row instead, because today
+    // only an official result is recorded and it is the verdict: one insert-only row holds both, written atomically.
+    private static ClaimVerification Verification(TableEntity e)
+    {
+        try
+        {
+            return ClaimVerification.Restore(
+                Values.Enum<VerificationLevel>(e, "vl"),
+                Values.Enum<VerificationMethod>(e, "vm"),
+                e.GetString("va"),
+                e.GetString("vr"),
+                Values.OptionalTime(e, "vo"));
+        }
+        catch (ArgumentException)
+        {
+            throw Values.Malformed(e, "vl");
+        }
+    }
 }

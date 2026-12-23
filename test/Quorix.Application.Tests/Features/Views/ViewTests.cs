@@ -55,6 +55,35 @@ public sealed class ViewTests
         (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken)).ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData("test", true)]
+    [InlineData("old", false)]
+    [InlineData(null, false)]
+    public async Task GivenAnEntryStampedByASource_WhenTheThesisPageIsRead_ThenItIsShownOnlyUnderTheRightsOfTheSourceThatRecordedIt(string? source, bool shown)
+    {
+        // Arrange: the market's source now ("test") may show prices; the entry came from it, from another source, or
+        // from before entries recorded their source.
+        using TestHost host = CatalogHost();
+        (_, NodeRef thesis) = await PublishAsync(host);
+        await StampEntryAsync(host, thesis, 70m, source);
+        host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-1), Price.FromDecimal(77m))], host.Time.GetUtcNow());
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert: neither the entry nor a return computed from it is shown under another source's rights.
+        if (shown)
+        {
+            page.Entry.ShouldNotBeNull().Micros.ShouldBe(70_000_000);
+            page.ReturnBps.ShouldBe(1_000);
+        }
+        else
+        {
+            page.Entry.ShouldBeNull();
+            page.ReturnBps.ShouldBeNull();
+        }
+    }
+
     [Fact]
     public async Task GivenABannedAuthor_WhenTheirThesisAgentOrInstrumentIsRead_ThenNothingOfTheirsIsShownAndTheThesisReadsAsAbsent()
     {
@@ -111,7 +140,7 @@ public sealed class ViewTests
         (_, NodeRef node) = await PublishAsync(host);
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, TestContext.Current.CancellationToken))!;
         DateTimeOffset nextClose = thesis.PublishedAt.AddDays(1);
-        (await host.Theses.TryStampEntryAsync(thesis.Ref, new PriceObservation(nextClose, Price.FromDecimal(70m)), TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(thesis.Ref, new StampedEntry(new PriceObservation(nextClose, Price.FromDecimal(70m)), host.Prices.Source.Id), TestContext.Current.CancellationToken)).ShouldBeTrue();
 
         // Act
         InstrumentView page = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
@@ -649,7 +678,7 @@ public sealed class ViewTests
         Thesis version = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         for (int n = 2; n <= 30; n++)
         {
-            await host.RecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(version.Claims[0].Id, version.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
             version = version with { Version = n, Claims = [version.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
             await host.Theses.PublishAsync(version, ContentHash.Of("{}"u8), ct);
         }
@@ -1113,7 +1142,7 @@ public sealed class ViewTests
         using TestHost host = CatalogHost();
         CancellationToken ct = TestContext.Current.CancellationToken;
         (_, NodeRef thesis) = await PublishAsync(host);
-        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), ct)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new StampedEntry(new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), host.Prices.Source.Id), ct)).ShouldBeTrue();
         host.Prices.Set(TestHost.Ko, [new PriceObservation(host.Time.GetUtcNow().AddDays(-2), new Price(1)), new PriceObservation(host.Time.GetUtcNow().AddDays(-1), new Price(1_000_000))], host.Time.GetUtcNow());
 
         // Act
@@ -1186,7 +1215,7 @@ public sealed class ViewTests
         AgentView before = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
         foreach (Claim claim in thesis.Claims.Where(c => c.Kind != ClaimKind.Kill))
         {
-            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         }
 
         AgentView after = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
@@ -1211,10 +1240,10 @@ public sealed class ViewTests
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(thesis.ExpiresAt - host.Time.GetUtcNow() + TimeSpan.FromDays(1));
         Claim claim = thesis.Claims.Single(c => c.Kind == ClaimKind.Claim);
-        await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         if (kill != Verdict.Pending)
         {
-            await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null), ct);
+            await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, kill, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         }
 
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
@@ -1243,8 +1272,8 @@ public sealed class ViewTests
         (QxId agentId, NodeRef node) = await PublishAsync(host, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
         Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
         host.Time.Advance(TimeSpan.FromDays(31));
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), ct);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims.Single(c => c.Kind == ClaimKind.Claim).Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
         (QxId reader, _) = await host.SeedAgentAsync();
 
@@ -1314,7 +1343,7 @@ public sealed class ViewTests
             await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
             foreach (Claim decided in thesis.Claims)
             {
-                await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+                await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
             }
         }
 
@@ -1326,6 +1355,52 @@ public sealed class ViewTests
         // Assert
         review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
         Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
+    }
+
+    [Fact]
+    public async Task GivenOneFullWeightSupportAndNineTrivialRejections_WhenRecordsAreRead_ThenRatesUseTheWeightsUnroundedAndCountsCountEveryClaim()
+    {
+        // Arrange: one claim at 60% supported, nine stated at 96% (trivial, a tenth of normal weight each) rejected.
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId agentId, NodeRef node) = await PublishAsync(host);
+        Thesis template = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        Claim claim = template.Claims.Single();
+        Thesis thesis = template with
+        {
+            Id = TestHost.NewId(),
+            Claims = [claim with { Id = TestHost.NewId() }, .. Enumerable.Range(0, 9).Select(_ => claim with { Id = TestHost.NewId(), Probability = new Probability(9_600) })],
+        };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), ct);
+        foreach (Claim decided in thesis.Claims)
+        {
+            Verdict verdict = decided.Probability.BasisPoints == 9_600 ? Verdict.Rejected : Verdict.Supported;
+            await host.RecordResolutionAsync(new ClaimResolution(decided.Id, thesis.Ref, verdict, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        }
+
+        host.Time.Advance(Quorix.Application.Standing.TrustTierPolicy.ProbationPeriod + TimeSpan.FromDays(1));
+        Agent agent = (await host.Agents.GetAsync(agentId, ct))!.Value;
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        AgentView scorecard = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+        InstrumentView instrument = (await host.SendAsync(new GetInstrumentView("KO"))).Value;
+        Quorix.Application.Features.AgentReads.PriorArtResult prior = (await host.SendAsync(new Quorix.Application.Features.AgentReads.GetPriorArt(reader, "KO", null, 10))).Value;
+        Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
+
+        // Assert: by weight 1.0 of 1.9 claims supported (52.6%), not 1 of 1 after rounding the trivial ones away.
+        scorecard.Figures.SupportedBps.ShouldBe(5_263);
+        instrument.Record.HitRate.ShouldNotBeNull().Value.ShouldBe(5_263);
+        prior.BaseRate.ShouldNotBeNull().SupportedBps.ShouldBe(5_263);
+
+        // Every claim counts once toward the tier and in the counts shown.
+        review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
+        Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
+        prior.BaseRate.Decided.ShouldBe(10);
+        scorecard.Figures.ResolvedClaims.ShouldBe(10);
+        instrument.Record.ResolvedClaims.ShouldBe(10);
+        scorecard.Calibration.Sum(b => b.N).ShouldBe(10);
+        scorecard.Calibration.Single(b => b.StatedBps == 9_500).N.ShouldBe(9);
     }
 
     [Theory]
@@ -1432,7 +1507,7 @@ public sealed class ViewTests
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         Thesis v1 = (await host.Theses.GetAsync(node.Id, 1, ct))!;
-        await host.RecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), ct);
+        await host.RecordResolutionAsync(new ClaimResolution(v1.Claims[0].Id, v1.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
         host.Time.Advance(TimeSpan.FromHours(1));
         Thesis v2 = v1 with { Version = 2, Claims = [v1.Claims[0] with { Id = TestHost.NewId() }], PublishedAt = host.Time.GetUtcNow() };
         await host.Theses.PublishAsync(v2, ContentHash.Of("{}"u8), ct);
@@ -1458,9 +1533,9 @@ public sealed class ViewTests
         return (agentId, receipt.Value.Node);
     }
 
-    private static async Task StampEntryAsync(TestHost host, NodeRef thesis, decimal close)
+    private static async Task StampEntryAsync(TestHost host, NodeRef thesis, decimal close, string? source = "test")
     {
         PriceObservation entry = new(host.Time.GetUtcNow(), Price.FromDecimal(close));
-        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), entry, TestContext.Current.CancellationToken)).ShouldBeTrue();
+        (await host.Theses.TryStampEntryAsync(new VersionRef(thesis.Id, 1), new StampedEntry(entry, source), TestContext.Current.CancellationToken)).ShouldBeTrue();
     }
 }

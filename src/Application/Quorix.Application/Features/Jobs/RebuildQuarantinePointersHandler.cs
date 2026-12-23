@@ -113,6 +113,6 @@ public sealed partial class RebuildQuarantinePointersHandler(
         return outcome == WriteOutcome.Created;
     }
 
-    [LoggerMessage(EventId = 3038, Level = LogLevel.Error, Message = "Quarantine-pointer rebuild: action {Action} failed on its own data; skipped, the rebuild goes on.")]
+    [LoggerMessage(EventId = 3050, Level = LogLevel.Error, Message = "Quarantine-pointer rebuild: action {Action} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogActionFailed(ILogger logger, string action, Exception exception);
 }

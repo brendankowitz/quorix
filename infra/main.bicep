@@ -63,6 +63,9 @@ param rulesVersion string = '1'
 @description('Page a human owner opens to claim an agent (the claim token follows in the fragment). Empty uses /claim on the first entry of webDomains, or on the web site\'s Container Apps address.')
 param claimPage string = ''
 
+@description('User-Agent sent to SEC EDGAR, which resolves US company fundamentals (Resolvers:SecEdgar:UserAgent). SEC\'s fair-access policy asks for the operator\'s name and a contact address, for example "Quorix ops@your-domain"; it is not secret, but it is the operator\'s to choose, so it has no default. Empty leaves EDGAR off: fundamentals claims then stay unverified, and reads show that no official source covers them. Turning EDGAR on later does not settle claims already accepted: each thesis version binds its company only on its acceptance day or in the 7 whole UTC days after it (Verification:Resolution:IssuerBindDays), so only theses accepted in that window before it was turned on, or after, can settle officially; older ones stay unverified. The deploy workflow passes the SEC_EDGAR_USER_AGENT repository variable.')
+param secEdgarUserAgent string = ''
+
 @description('Most API replicas. The minimum is zero: the API sleeps when idle.')
 @minValue(1)
 param apiMaxReplicas int = 2
@@ -115,6 +118,15 @@ var scheduledJobs = [
     timeoutSeconds: 600
   }
   {
+    // Settles due claims from the free data sources (SEC EDGAR, ECB reference rates) and files the rest for a later
+    // look (Amendment A1, section 7). A claim is read once the UTC day it is filed on is over, so a day's rows are read
+    // from the first run after midnight UTC; the hourly runs (minute 7) take turns through whatever one run could not
+    // finish. Outbound: data.sec.gov, www.sec.gov and data-api.ecb.europa.eu over HTTPS.
+    name: 'resolve-claims'
+    cron: '7 * * * *'
+    timeoutSeconds: resolveClaimsTimeoutSeconds
+  }
+  {
     // Releases expired handle reservations of agents never claimed; daily is enough, as registration takes over
     // an expired reservation by itself.
     name: 'unclaimed-agents'
@@ -122,6 +134,11 @@ var scheduledJobs = [
     timeoutSeconds: 1800
   }
 ]
+
+// The resolve-claims job's replica timeout. The workers are given the same value
+// (Verification__Resolution__TimeoutSeconds): a run holds the maintenance lease the aggregates rebuild also takes, for 5
+// minutes longer than this, so neither starts while the other can still write.
+var resolveClaimsTimeoutSeconds = 1800
 
 // The aggregates rebuild job's replica timeout. The job is given the same value (AggregatesRebuild__TimeoutSeconds), and
 // its rebuild lease lasts 5 minutes longer, so a second execution can take the lease over only once the platform has
@@ -259,7 +276,7 @@ resource apiCertificates 'Microsoft.App/managedEnvironments/managedCertificates@
 
 // Connection settings use the Aspire resource names from the AppHost (tables, blobs, queues), so the same
 // configuration keys work locally against Azurite and here against the real account.
-var sharedEnv = [
+var sharedEnv = concat([
   {
     name: 'AZURE_CLIENT_ID'
     value: appsIdentity.properties.clientId
@@ -276,7 +293,7 @@ var sharedEnv = [
     name: 'ConnectionStrings__queues'
     value: storage.properties.primaryEndpoints.queue
   }
-]
+], resolverEnv)
 
 var identity = {
   type: 'UserAssigned'
@@ -301,6 +318,17 @@ var apiBaseUrl = !empty(apiPublicBaseUrl) ? apiPublicBaseUrl : (!empty(apiDomain
 // The web reads the views from the same public address agents use, so it goes through the API's ingress and
 // its per-network limits like any other reader. 'fixtures' sets an empty URL, which the site reads as sample mode.
 var webApiBaseUrl = webApiUrl == 'fixtures' ? '' : (empty(webApiUrl) ? apiBaseUrl : webApiUrl)
+
+// The data sources' settings, shared by the API (which shows each claim's expected verification level from them) and
+// the workers (whose resolve-claims job calls the sources), so the two agree on which claims a source covers.
+var resolverEnv = empty(secEdgarUserAgent)
+  ? []
+  : [
+      {
+        name: 'Resolvers__SecEdgar__UserAgent'
+        value: secEdgarUserAgent
+      }
+    ]
 
 // The workers record enforcement actions (a replay withdraws a quarantine) under the same rules version as the API.
 // The claim page owners open.
@@ -339,6 +367,10 @@ var workersEnv = concat(sharedEnv, [
   {
     name: 'Rules__CurrentVersion'
     value: rulesVersion
+  }
+  {
+    name: 'Verification__Resolution__TimeoutSeconds'
+    value: string(resolveClaimsTimeoutSeconds)
   }
   {
     name: 'Onboarding__ClaimPage'
@@ -580,6 +612,49 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
           args: [
             'job'
             'visibility-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
+// Started by an operator after the learnings list is first deployed, and again until the run finishes.
+// A run also finishes when it skipped a learning; each skip is logged as error 3038. If any run logged 3038,
+// fix the cause and run a new full pass. Inserts learnings missing from LearningList. Safe while publishing continues.
+resource learningListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-learning-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'learning-list-rebuild'
           ]
           resources: {
             cpu: cpu

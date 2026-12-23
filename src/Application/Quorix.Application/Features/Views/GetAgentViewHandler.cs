@@ -119,7 +119,7 @@ public sealed class GetAgentViewHandler(
 
     /// <summary>
     /// Ten equal-width bins of stated probability, as the calibration audit uses; empty bins are left out. The hit rate
-    /// is weighted and the count is in whole claims (exact while every claim has full weight).
+    /// is weighted (a trivial claim counts a tenth) and the count is of claims, each counted once.
     /// </summary>
     private static IReadOnlyList<CalibrationBin> Bins(ResolutionTally record) =>
     [
@@ -129,6 +129,6 @@ public sealed class GetAgentViewHandler(
             .Select(b => new CalibrationBin(
                 (b.N * 1_000) + 500,
                 (int)Math.Round(b.Bin.SupportedWeight * 10_000.0 / b.Bin.DecidedWeight, MidpointRounding.AwayFromZero),
-                (int)(b.Bin.DecidedWeight / ClaimContribution.FullWeight))),
+                (int)Math.Min(b.Bin.Claims, int.MaxValue))),
     ];
 }

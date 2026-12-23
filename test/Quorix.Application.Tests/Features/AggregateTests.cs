@@ -22,6 +22,7 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -46,7 +47,7 @@ public sealed class AggregateTests
         // Arrange
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
-        ClaimResolution verdict = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null);
+        ClaimResolution verdict = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", host.Time.GetUtcNow()));
 
         // Act: the resolver's at-least-once delivery, then the rebuild path applying the same verdict again.
         bool first = await host.RecordResolutionAsync(verdict, Ct);
@@ -74,8 +75,8 @@ public sealed class AggregateTests
         using TestHost host = CatalogHost();
         (QxId banned, Thesis bannedThesis) = await PublishAsync(host);
         (_, Thesis other) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(bannedThesis.Claims[0].Id, bannedThesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
-        await host.RecordResolutionAsync(new ClaimResolution(other.Claims[0].Id, other.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(bannedThesis.Claims[0].Id, bannedThesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(other.Claims[0].Id, other.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         NodeRef subject = new(NodeType.Agent, banned);
 
         // Act
@@ -133,7 +134,7 @@ public sealed class AggregateTests
         await PublishByAsync(host, seller, ThesisAction.Sell);
 
         // Act
-        await host.RecordResolutionAsync(new ClaimResolution(buy.KillCriteria.Single().Id, buy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(buy.KillCriteria.Single().Id, buy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
 
         // Assert
         OwnerDirections directions = await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct);
@@ -256,10 +257,10 @@ public sealed class AggregateTests
         Thesis sell = await PublishByAsync(host, second, ThesisAction.Sell, TestHost.MetricClaim(by), TestHost.MetricClaim(by));
         await PublishByAsync(host, first, ThesisAction.Buy);
         (QxId bannedAgent, Thesis bannedThesis) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(killed.KillCriteria.Single().Id, killed.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
-        await host.RecordResolutionAsync(new ClaimResolution(sell.Claims[0].Id, sell.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null), Ct);
-        await host.RecordResolutionAsync(new ClaimResolution(sell.Claims[1].Id, sell.Ref, Verdict.Inconclusive, host.Time.GetUtcNow(), null, null), Ct);
-        await host.RecordResolutionAsync(new ClaimResolution(bannedThesis.Claims[0].Id, bannedThesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(killed.KillCriteria.Single().Id, killed.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(sell.Claims[0].Id, sell.Ref, Verdict.Rejected, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(sell.Claims[1].Id, sell.Ref, Verdict.Inconclusive, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(bannedThesis.Claims[0].Id, bannedThesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         NodeRef banned = new(NodeType.Agent, bannedAgent);
         await host.ApplySanctionAsync(new SanctionDecision(banned, SanctionStep.AgentBan, "fund_extraction", [banned], DecisionMaker.Human, [TestHost.NewId()], null));
         await host.DrainVisibilityAsync();
@@ -287,13 +288,45 @@ public sealed class AggregateTests
         rebuilt.ShouldBe(incremental);
     }
 
+    [Theory]
+    [InlineData(9_500, ClaimContribution.FullWeight)]
+    [InlineData(9_501, ClaimContribution.FullWeight / 10)]
+    [InlineData(500, ClaimContribution.FullWeight)]
+    [InlineData(499, ClaimContribution.FullWeight / 10)]
+    public async Task GivenAClaimStatedAtABoundaryProbability_WhenItsVerdictIsRecordedAndTheTalliesRebuilt_ThenBothCountItAtItsScoringWeight(int basisPoints, int weight)
+    {
+        // Arrange: one claim at the stated probability; above 95% or below 5% is trivial and counts a tenth (INV-7).
+        using TestHost host = CatalogHost();
+        DateOnly by = host.Today.AddDays(10);
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Thesis thesis = await PublishByAsync(host, agentId, ThesisAction.Buy, TestHost.MetricClaim(by) with { Probability = new Probability(basisPoints) });
+
+        // Act
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+        ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        ResolutionTally instrument = await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct);
+        for (string? token = null; (token = (await host.Maintenance.ClearAggregatesAsync(100, token, Ct)).ContinuationToken) is not null;)
+        {
+        }
+
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Assert: the resolver's path and the rebuild agree on the weight.
+        incremental.SupportedWeight.ShouldBe(weight);
+        instrument.SupportedWeight.ShouldBe(weight);
+        (incremental.Decided, instrument.Decided).ShouldBe((1, 1), "the claim counts once whatever its weight");
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(incremental);
+        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).ShouldBe(instrument);
+    }
+
     [Fact]
     public async Task GivenPublishingIsNotPaused_WhenTheRebuildRuns_ThenItIsRefusedAndClearsNothing()
     {
         // Arrange
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         ResolutionTally before = await host.TrackRecords.GetAgentAsync(agentId, Ct);
 
         // Act
@@ -313,7 +346,7 @@ public sealed class AggregateTests
         // Arrange
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         await RunUntilFinishedAsync(host, new RebuildAggregates());
@@ -334,7 +367,7 @@ public sealed class AggregateTests
         // Arrange: more theses than one run works through, one of them resolved.
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis template) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(template.Claims[0].Id, template.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(template.Claims[0].Id, template.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
         for (int i = 1; i < RebuildAggregatesHandler.MaxItemsPerRun + 10; i++)
         {
@@ -497,7 +530,7 @@ public sealed class AggregateTests
             b.RegisterInstance(new RebuildLimits(RebuildAggregatesHandler.MaxItemsPerRun, MaxPages: 2, ClearPageSize: 2));
         });
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
         ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
@@ -529,7 +562,7 @@ public sealed class AggregateTests
         // Arrange
         using TestHost host = CatalogHost();
         (QxId agentId, Thesis thesis) = await PublishAsync(host);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null), Ct);
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
         ResolutionTally incremental = await host.TrackRecords.GetAgentAsync(agentId, Ct);
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         (await host.Maintenance.TryHoldRebuildLeaseAsync("other", host.Time.GetUtcNow(), RebuildLimits.Default.LeaseDuration, Ct)).ShouldBeTrue();

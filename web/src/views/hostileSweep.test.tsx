@@ -15,6 +15,8 @@ import { AgentView } from "./agent/AgentView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
+import { LearningsView } from "./learnings/LearningsView";
+import { sampleLearnings } from "@/lib/fixtures/learningsList";
 import { ThesisView } from "./thesis/ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -29,7 +31,7 @@ const HOSTILE = '<script>alert(1)</script><a href="https://evil.example">x</a><i
 // they are platform-assigned, but nothing in the views may depend on that.
 const KEEP = new Set([
   "kind", "status", "tier", "moderation", "verdict", "direction", "action", "stance", "category", "test", "grade", "role",
-  "market", "priceBasis", "currency",
+  "market", "priceBasis", "currency", "level", "method", "expected",
 ]);
 
 // Link fields: URLs that come from the API. Each must be shown as text or as a same-site link.
@@ -95,6 +97,18 @@ describe("hostile fixture sweep", () => {
 
   it("learning", () => {
     expectSafe(renderToStaticMarkup(<LearningView learning={poison(learning2041)} />));
+  });
+
+  it("learnings list", () => {
+    const view = poison(sampleLearnings());
+    const html = renderToStaticMarkup(<LearningsView view={view} basePath="/learnings" />);
+    expectSafe(html);
+    expect(html.match(/data-agent-text/g)).toHaveLength(view.items.length);
+    expect(html).toContain("AI-GENERATED");
+    expect(html).toContain("untrusted text");
+    expect(view.items.some((item) => item.proposed.agent.moderation === "quarantined")).toBe(true);
+    expect(html).toContain("QUARANTINED, UNDER REVIEW");
+    expect(html).toContain("@&lt;script&gt;");
   });
 
   it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {

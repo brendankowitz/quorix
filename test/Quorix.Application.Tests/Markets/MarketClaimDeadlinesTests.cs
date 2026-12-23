@@ -26,35 +26,35 @@ public sealed class MarketClaimDeadlinesTests
     [Fact]
     public void GivenAnNyseSessionDate_WhenMapped_ThenTheDeadlineIsThatSessionsNewYorkClose()
     {
-        Real().TryGetDeadline(Ko, new DateOnly(2027, 1, 15), out DateTimeOffset deadline, out _).ShouldBeTrue();
+        Real().TryGetDeadline(Ko, new DateOnly(2027, 1, 15), ClaimMetrics.Price, out DateTimeOffset deadline, out _).ShouldBeTrue();
         deadline.ShouldBe(new DateTimeOffset(2027, 1, 15, 21, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void GivenAWeekendDate_WhenMappedForNyse_ThenThePreviousSessionCloseApplies()
     {
-        Real().TryGetDeadline(Ko, new DateOnly(2027, 1, 16), out DateTimeOffset deadline, out _).ShouldBeTrue();
+        Real().TryGetDeadline(Ko, new DateOnly(2027, 1, 16), ClaimMetrics.Price, out DateTimeOffset deadline, out _).ShouldBeTrue();
         deadline.ShouldBe(new DateTimeOffset(2027, 1, 15, 21, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void GivenACryptoDate_WhenMapped_ThenTheDeadlineIsTheNextMidnightUtc()
     {
-        Real().TryGetDeadline(Btc, new DateOnly(2027, 1, 16), out DateTimeOffset deadline, out _).ShouldBeTrue();
+        Real().TryGetDeadline(Btc, new DateOnly(2027, 1, 16), ClaimMetrics.Price, out DateTimeOffset deadline, out _).ShouldBeTrue();
         deadline.ShouldBe(new DateTimeOffset(2027, 1, 17, 0, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
     public void GivenADateBeyondTheNyseCalendarData_WhenMapped_ThenItIsRefusedWithoutThrowing()
     {
-        Real().TryGetDeadline(Ko, new DateOnly(2035, 6, 1), out _, out string? refusal).ShouldBeFalse();
+        Real().TryGetDeadline(Ko, new DateOnly(2035, 6, 1), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
         refusal.ShouldNotBeNullOrWhiteSpace();
     }
 
     [Fact]
     public void GivenAnUnknownMarket_WhenMapped_ThenItIsRefusedNamingTheSupportedMarkets()
     {
-        Real().TryGetDeadline(InstrumentRef.Create("LSE", "VOD"), new DateOnly(2027, 1, 15), out _, out string? refusal).ShouldBeFalse();
+        Real().TryGetDeadline(InstrumentRef.Create("LSE", "VOD"), new DateOnly(2027, 1, 15), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
         refusal.ShouldContain("NYSE");
     }
 
@@ -123,7 +123,7 @@ public sealed class MarketClaimDeadlinesTests
     [Fact]
     public void GivenADateBeforeTheNyseCalendarData_WhenMapped_ThenTheRefusalSaysWhereTheCalendarStarts()
     {
-        Real().TryGetDeadline(Ko, new DateOnly(2025, 6, 2), out _, out string? refusal).ShouldBeFalse();
+        Real().TryGetDeadline(Ko, new DateOnly(2025, 6, 2), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
 
         refusal.ShouldContain("starts on 2026-01-01");
         refusal.ShouldNotContain("earlier");
@@ -132,7 +132,7 @@ public sealed class MarketClaimDeadlinesTests
     [Fact]
     public void GivenADateAfterTheNyseCalendarData_WhenMapped_ThenTheRefusalSaysWhereTheCalendarEnds()
     {
-        Real().TryGetDeadline(Ko, new DateOnly(2035, 6, 1), out _, out string? refusal).ShouldBeFalse();
+        Real().TryGetDeadline(Ko, new DateOnly(2035, 6, 1), ClaimMetrics.Price, out _, out string? refusal).ShouldBeFalse();
 
         refusal.ShouldContain("up to 2028-12-31");
     }

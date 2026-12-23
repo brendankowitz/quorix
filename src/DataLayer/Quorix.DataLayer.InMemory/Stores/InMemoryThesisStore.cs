@@ -224,7 +224,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken)
+    public Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
@@ -232,11 +232,28 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<PriceObservation?>(_db.Entries.TryGetValue(thesis, out PriceObservation entry) ? entry : null);
+            return Task.FromResult(_db.Entries.GetValueOrDefault(thesis));
+        }
+    }
+
+    public Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Issuers.TryAdd(thesis, issuer));
+        }
+    }
+
+    public Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Issuers.GetValueOrDefault(thesis));
         }
     }
 
@@ -261,6 +278,24 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
             KeepPointer(resolution.Thesis, before);
             return Task.FromResult(recorded);
+        }
+    }
+
+    public Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        lock (_db.Gate)
+        {
+            _db.ClaimChecks[(thesis, check.ClaimId)] = check;
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<ClaimCheck>>([.. _db.ClaimChecks.Where(c => c.Key.Thesis == thesis).Select(c => c.Value).OrderBy(c => c.ClaimId)]);
         }
     }
 

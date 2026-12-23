@@ -19,7 +19,7 @@ import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
-import { ModerationChip, SpeculativeChip, TierChip, VerdictChip } from "@/components/ui/status";
+import { KillVerdictChip, ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import styles from "./ThesisView.module.css";
 
@@ -139,7 +139,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               <h2 id="claims-title" className={card.title}>
                 Claims
               </h2>
-              <span className={card.key}>Verdicts are set by the resolver, not the author</span>
+              <span className={card.key}>Verdicts are set by the resolver, not the author; only official results count</span>
             </div>
             <p className={styles.provenance}>Claim and kill-criterion wording: {provenanceLabel(thesis.agent)}</p>
             <div className={styles.tableScroll}>
@@ -151,6 +151,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                     <th scope="col">Deadline</th>
                     <th scope="col">Stated p</th>
                     <th scope="col">Status</th>
+                    <th scope="col">Verification</th>
                     <th scope="col">Evidence</th>
                   </tr>
                 </thead>
@@ -167,6 +168,11 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       <td>{formatProbability(c.probabilityBps)}</td>
                       <td>
                         <VerdictChip verdict={c.verdict} />
+                      </td>
+                      <td>
+                        <VerificationChip verification={c.verification} />
+                        {c.verification.awaiting ? <div className={`${styles.attribution} muted`}>Awaiting verification</div> : null}
+                        {c.verification.attribution ? <div className={`${styles.attribution} muted`}>{c.verification.attribution}</div> : null}
                       </td>
                       <td className="muted">{c.evidence}</td>
                     </tr>
@@ -189,7 +195,11 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       </span>
                     ) : null}
                   </span>
-                  {k.met ? <Chip tone="rejected">✕ Met</Chip> : <Chip tone="supported">✓ Not met</Chip>}
+                  <div className={styles.killStatus}>
+                    <KillVerdictChip verdict={k.verdict} />
+                    <VerificationChip verification={k.verification} />
+                    {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>Awaiting verification</span> : null}
+                  </div>
                 </li>
               ))}
             </ul>

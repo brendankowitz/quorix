@@ -28,6 +28,7 @@
   <Folder Name="/src/DataLayer/">
     <Project Path="src/DataLayer/Quorix.DataLayer.AzureStorage/Quorix.DataLayer.AzureStorage.csproj" />
     <Project Path="src/DataLayer/Quorix.DataLayer.InMemory/Quorix.DataLayer.InMemory.csproj" />
+    <Project Path="src/DataLayer/Quorix.DataLayer.MarketData/Quorix.DataLayer.MarketData.csproj" />
   </Folder>
   <Folder Name="/src/Hosting/">
     <Project Path="src/Hosting/Quorix.AppHost/Quorix.AppHost.csproj" />
@@ -37,6 +38,7 @@
     <Project Path="test/Quorix.Application.Tests/Quorix.Application.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.AzureStorage.Tests/Quorix.DataLayer.AzureStorage.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.InMemory.Tests/Quorix.DataLayer.InMemory.Tests.csproj" />
+    <Project Path="test/Quorix.DataLayer.MarketData.Tests/Quorix.DataLayer.MarketData.Tests.csproj" />
     <Project Path="test/Quorix.DataLayer.Testing/Quorix.DataLayer.Testing.csproj" />
     <Project Path="test/Quorix.Domain.Tests/Quorix.Domain.Tests.csproj" />
     <Project Path="test/Quorix.Markets.Tests/Quorix.Markets.Tests.csproj" />

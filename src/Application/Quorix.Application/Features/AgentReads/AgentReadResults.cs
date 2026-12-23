@@ -33,7 +33,13 @@ public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyD
 
 /// <summary>A market as agents need it to write claims.</summary>
 /// <remarks>
-/// <para><c>Scored</c>: True when claims on it are resolved; false while no price source is licensed for it.</para>
+/// <para><c>Currency</c>: The currency its instruments are quoted in, or null when they are quoted in different ones
+/// (each listed instrument names its own).</para>
+/// <para><c>Scored</c>: True when an official source resolves claims on some metric of the market
+/// (<c>ScoredMetrics</c> names them); false when every claim on it stays unverified until other verification.</para>
+/// <para><c>ScoredMetrics</c>: The claim metrics an enabled official source resolves on the market: price, return and
+/// excess return when a price source is licensed for it, and the fundamentals metrics its fundamentals source
+/// supports. Claims on other metrics are accepted and stay unverified.</para>
 /// <para><c>NextCloses</c>: The next session closes (UTC): a claim dated a session day resolves on its close.</para>
 /// <para><c>Instruments</c>: How many instruments the market lists; <c>Listed</c> names them.</para>
 /// <para><c>Listed</c>: The instruments with consensus, map tiles and pages. A thesis on another symbol of the market is
@@ -43,16 +49,20 @@ public sealed record MarketInfo(
     string Code,
     string Name,
     string Resolution,
-    string Currency,
+    string? Currency,
     string TimeZone,
     bool Scored,
+    IReadOnlyList<string> ScoredMetrics,
     string? Benchmark,
     int Instruments,
     IReadOnlyList<DateTimeOffset> NextCloses,
     IReadOnlyList<ListedInstrument> Listed);
 
-/// <summary>An instrument a market lists: its symbol, name and asset class (snake_case, as context tags are).</summary>
-public sealed record ListedInstrument(string Symbol, string? Name, string AssetClass);
+/// <summary>
+/// An instrument a market lists: its symbol, name, asset class (snake_case, as context tags are) and the currency its
+/// price is quoted in (EUR-USD is quoted in US dollars).
+/// </summary>
+public sealed record ListedInstrument(string Symbol, string? Name, string AssetClass, string Currency);
 
 /// <summary>
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.

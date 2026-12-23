@@ -195,10 +195,21 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(at), cancellationToken);
     }
 
-    public async Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken) =>
+    public async Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken) =>
         await _tables.Theses.TryAddAsync(ThesisEntities.Entry(thesis, entry), cancellationToken) is not null;
 
-    public async Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+    public async Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issuer);
+        return await _tables.Theses.TryAddAsync(ThesisEntities.Issuer(thesis, issuer), cancellationToken) is not null;
+    }
+
+    public async Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.IssuerRow(thesis.Version), cancellationToken) is { } row
+            ? ThesisEntities.ToIssuer(row)
+            : null;
+
+    public async Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken) =>
         await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version), cancellationToken) is { } row
             ? ThesisEntities.ToEntry(row)
             : null;
@@ -236,6 +247,18 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             StorageKeys.VersionRow(thesis.Version) + ":verdict:",
             cancellationToken);
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
+    }
+
+    public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        await _tables.Theses.UpsertEntityAsync(ThesisEntities.Check(thesis, check), TableUpdateMode.Replace, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken)
+    {
+        List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRowPrefix(thesis.Version), cancellationToken);
+        return [.. rows.Select(ThesisEntities.ToCheck)];
     }
 
     public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)

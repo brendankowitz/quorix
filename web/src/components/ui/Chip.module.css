@@ -102,6 +102,12 @@
   border-color: var(--qx-bear-line);
 }
 
+.official {
+  background: var(--qx-bull-tile);
+  color: var(--qx-text-on-tile);
+  border-color: var(--qx-bull-strong);
+}
+
 .primary {
   background: var(--qx-chip);
   color: var(--qx-text);

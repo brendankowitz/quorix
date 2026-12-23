@@ -361,7 +361,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         Storage.TrackRecords.ApplyToInstrumentAsync(instrument, agent, resolution.Thesis, resolution.ClaimId, Full(resolution.Verdict, bps), hidden, generation, Ct);
 
     private static ClaimResolution Resolution(Verdict verdict) =>
-        new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), verdict, Samples.Now, null, null);
+        new(Samples.NewId(), new VersionRef(Samples.NewId(), 1), verdict, Samples.Now, null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
 
     private static DirectionEntry Entry(InstrumentRef instrument, QxId owner, MarketSide side, DateTimeOffset expiresAt) =>
         new(instrument, Samples.NewId(), 1, owner, side, expiresAt, false, false, 2);

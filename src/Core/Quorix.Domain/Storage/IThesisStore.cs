@@ -125,13 +125,24 @@ public interface IThesisStore
     Task<Page<RetrospectiveLogEntry>> ListRetrospectiveLogAsync(QxId agentId, string fromKey, DateTimeOffset through, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Records the server-stamped entry reference for a thesis version. Insert-if-absent: returns true
-    /// when stamped now, false when an entry was already stamped (the existing entry is kept).
+    /// Records the server-stamped entry reference for a thesis version, with the source that supplied it.
+    /// Insert-if-absent: returns true when stamped now, false when an entry was already stamped (the existing entry is
+    /// kept).
     /// </summary>
-    Task<bool> TryStampEntryAsync(VersionRef thesis, PriceObservation entry, CancellationToken cancellationToken);
+    Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken);
 
-    /// <summary>The stamped entry reference, or null before it is stamped.</summary>
-    Task<PriceObservation?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken);
+    /// <summary>The stamped entry reference and its source, or null before it is stamped.</summary>
+    Task<StampedEntry?> GetEntryAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records the issuer a fundamentals source identified for a thesis version's instrument near its acceptance (an
+    /// opaque id of the source's, such as an EDGAR CIK), so a ticker reassigned later never moves its claims to another
+    /// company. Insert-if-absent: returns true when bound now, false when an issuer was already bound (it is kept).
+    /// </summary>
+    Task<bool> TryBindIssuerAsync(VersionRef thesis, string issuer, CancellationToken cancellationToken);
+
+    /// <summary>The issuer bound to a thesis version, or null when none was established.</summary>
+    Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// Records a final verdict for a claim. Insert-if-absent: returns true when recorded now, false
@@ -150,6 +161,15 @@ public interface IThesisStore
 
     /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records the resolution job's latest check of a claim that has no verdict yet, replacing the previous one. Not
+    /// part of the record: a check only tells readers what the claim is waiting for.
+    /// </summary>
+    Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken);
+
+    /// <summary>The latest check of each of a thesis version's claims that has one (at most eight, so not paged).</summary>
+    Task<IReadOnlyList<ClaimCheck>> GetClaimChecksAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
     /// Verdicts recorded for the versions of a thesis from <paramref name="fromVersion"/> on, in version

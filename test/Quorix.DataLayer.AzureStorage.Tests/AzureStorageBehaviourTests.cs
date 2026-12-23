@@ -13,7 +13,9 @@ using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Network;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -120,6 +122,37 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnEntryRowWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before entries recorded their source hold only the time and the close.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.EntryRow(thesis.Version)) { ["at"] = Samples.Now.UtcTicks, ["c"] = 61_250_000L },
+            Ct);
+
+        StampedEntry read = (await store.GetEntryAsync(thesis, Ct)).ShouldNotBeNull();
+
+        read.ShouldBe(new StampedEntry(new PriceObservation(Samples.Now, new Price(61_250_000)), null));
+    }
+
+    [Fact]
+    public async Task GivenAClaimCheckWrittenBeforeItsSourceWasRecorded_WhenRead_ThenItNamesNoSource()
+    {
+        // Rows from before checks recorded their source hold only the claim, the result and the time.
+        AzureThesisStore store = new(fixture.Tables);
+        VersionRef thesis = new(Samples.NewId(), 1);
+        QxId claim = Samples.NewId();
+        await fixture.Tables.Theses.AddEntityAsync(
+            new TableEntity(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.CheckRow(thesis.Version, claim)) { ["c"] = claim.ToString(), ["r"] = (int)ClaimCheckResult.NotCovered, ["t"] = Samples.Now.UtcTicks },
+            Ct);
+
+        ClaimCheck read = (await store.GetClaimChecksAsync(thesis, Ct)).ShouldHaveSingleItem();
+
+        read.ShouldBe(new ClaimCheck(claim, ClaimCheckResult.NotCovered, Samples.Now, null));
+    }
+
+    [Fact]
     public async Task GivenARedemptionRowWrittenBeforeTheMethodWasRecorded_WhenRead_ThenItIsAnOwnerRedemption()
     {
         // Rows from before operator claims hold only the owner and the time; the owner path was the only one then.
@@ -153,10 +186,15 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Strategies.PublishAsync(strategy, Samples.Hash("s"), Ct);
         await storage.Strategies.SaveScorecardAsync(Samples.Scorecard(strategy.Id, context, 0.4), null, Ct);
         await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
+        await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
         await storage.Content.PublishCritiqueAsync(Samples.Critique(thesisRef), Samples.Hash("c"), Ct);
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(new VersionRef(thesis.Id, 1), thesis.AgentId), Samples.Hash("r"), Ct);
         await storage.Owners.CreateAsync(owner, Ct);
+        // OwnerCredentials is not written by any other store above, so a fresh emulator left it empty.
+        await storage.OwnerCredentials.TryAddFirstPasskeyAsync(
+            new OwnerPasskey(owner.Id, Samples.Hash("passkey"), "sealed", 0, Samples.Now, Samples.Now, Guid.NewGuid()),
+            Ct);
         await storage.Agents.TryReserveHandleAsync(handle, agent.Id, Samples.Now.AddDays(7), Samples.Now, Ct);
         await storage.Agents.CreateAsync(agent, Ct);
         await storage.Agents.TryReserveHandleAsync(Samples.NewHandle(), Samples.NewId(), Samples.Now.AddDays(7), Samples.Now, Ct);

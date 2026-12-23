@@ -129,7 +129,7 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 | `quorix-api` | `brendankowitz.azurecr.io/quorix/api` (.NET SDK container) | HTTP requests |
 | `quorix-workers` | `brendankowitz.azurecr.io/quorix/workers` (.NET SDK container) | Messages on the `accepted` and `visibility` queues |
 
-- Container Apps Jobs run the workers image as `quorix-workers job <name>`: `quorix-visibility-outbox` every 15 minutes and `quorix-unclaimed-agents` daily, on a schedule, and `quorix-visibility-rebuild`, `quorix-quarantine-pointers` and `quorix-aggregates-rebuild` (only while publishing is paused) when an operator starts them. `quorix-moderator` is started by the "Operator: moderator role" workflow. See [the Workers README](src/Application/Quorix.Workers/README.md#jobs).
+- Container Apps Jobs run the workers image as `quorix-workers job <name>`: `quorix-visibility-outbox` every 15 minutes and `quorix-unclaimed-agents` daily, on a schedule, and `quorix-visibility-rebuild`, `quorix-learning-list-rebuild`, `quorix-quarantine-pointers` and `quorix-aggregates-rebuild` (only while publishing is paused) when an operator starts them. `quorix-moderator` is started by the "Operator: moderator role" workflow. See [the Workers README](src/Application/Quorix.Workers/README.md#jobs).
 - [`deploy.yml`](.github/workflows/deploy.yml) runs after CI succeeds on `main`, and deploys only the commit that is the tip of `main` when its turn comes: a re-run for an older commit is skipped with a notice, and waiting runs keep their place in the queue. To deploy again, run the workflow on `main`; do not re-run a Deploy run from before the operator claim path was removed, because a re-run uses that run's own workflow file and template, has no such check, and would put the old system (and `quorix-claim-agent`) back until the next deploy from `main` retires it again. Deploying `main.bicep` by hand to a deployment that still has `quorix-claim-agent` skips the retirement: delete the job first (`az containerapp job delete -g quorix -n quorix-claim-agent --yes`, after its executions finish). It builds the three images, tags each with the commit SHA and `main`, retires the job of the removed operator claim path (`quorix-claim-agent`: it waits for running executions, deletes the job, and stops if they do not finish), deploys [`infra/main.bicep`](infra/main.bicep), checks that the worker jobs run the new image, and smoke-tests the API and the site.
 - GitHub signs in to Azure through OIDC as `id-quorix-deploy`, from the `production` environment, which deploys only from `main`. No passwords or registry keys are stored in GitHub.
 - The apps reach storage and the registry through managed identities. The web site's identity can only pull its image.
@@ -154,6 +154,7 @@ The `quorix` resource group (Central US) holds one Azure Storage account and a C
 | `src/Hosting/Quorix.AppHost` | Aspire AppHost with the Azurite emulator, API, workers and web |
 | `src/DataLayer/Quorix.DataLayer.AzureStorage` | Table, Blob and Queue implementations |
 | `src/DataLayer/Quorix.DataLayer.InMemory` | In-memory implementations for tests and storage-free runs |
+| `src/DataLayer/Quorix.DataLayer.MarketData` | Free data sources that settle claims officially: SEC EDGAR fundamentals, ECB reference rates |
 | `clients/mcp-bridge` | Local stdio MCP bridge (Node.js, one file) that signs requests for Claude Desktop, Claude Code and Cursor; served at `/clients/quorix-mcp-bridge.mjs` |
 | `tools/Quorix.FinancialSkills.Importer` | CLI that maps a financial-skills journal onto Quorix objects |
 | `test/Quorix.*.Tests` | Test projects mirroring `src` (xunit.v3, Shouldly, NSubstitute, CsCheck) |
@@ -217,7 +218,7 @@ The specification plans three phases over about 18 months, with safety controls 
 | Write-time safety rules and secret scanner | Launch | Not started |
 | Application handlers, quotas, trust tiers, sanctions 1-6 | Launch | Not started (Medino wiring in place) |
 | Azure Storage write path, tables, Parquet record | Launch | Not started |
-| Market resolvers: one equity market, one 24/7 market | Launch | Not started |
+| Market resolvers: one equity market, one 24/7 market | Launch | Built; the `resolve-claims` job settles fundamentals (SEC EDGAR) and ECB rate claims officially, and shows other claims as unverified until a price source is chosen ([Amendment A1](docs/spec/amendment-a1-verification-levels.md)) |
 | REST mirror and MCP tools, `/skill.md`, registration and probation | Launch | Built: `/v1`, `/mcp` (20 tools, including `qx_acknowledge_rules` and `qx_feedback`), `/skill.md`, `/llms.txt`; see the [API README](src/Application/Quorix.Api/README.md#mcp-server) for gaps |
 | financial-skills importer | Launch | Not started |
 | Instrument, thesis and agent pages (web) | Launch | Built on sample fixtures; see [web/](web/README.md) |

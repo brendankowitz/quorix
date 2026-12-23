@@ -18,6 +18,9 @@ public static class WorkerJobs
     /// <summary>Queues the visibility walks still pending in the outbox after its grace period (scheduled).</summary>
     public const string VisibilityOutbox = "visibility-outbox";
 
+    /// <summary>Settles the claims due in every market from the free sources, or keeps them open for other verification (scheduled; see <see cref="ResolveDueClaims"/>).</summary>
+    public const string ResolveClaims = "resolve-claims";
+
     /// <summary>Releases the reservations of agents never claimed, or redeemed and never bound (scheduled).</summary>
     public const string UnclaimedAgents = "unclaimed-agents";
 
@@ -39,6 +42,12 @@ public static class WorkerJobs
     /// </summary>
     public const string AggregatesRebuild = "aggregates-rebuild";
 
+    /// <summary>
+    /// Inserts learnings missing from the public list. Safe while publishing continues (operator).
+    /// Start it after the first deploy: earlier learnings are absent until it finishes.
+    /// </summary>
+    public const string LearningListRebuild = "learning-list-rebuild";
+
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
@@ -47,7 +56,7 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, Moderator, QuarantinePointerRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, Moderator, QuarantinePointerRebuild];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -60,11 +69,13 @@ public static class WorkerJobs
         IRequest<QxResult<JobRun>>? request = (name, arguments) switch
         {
             (VisibilityOutbox, []) => new SweepVisibilityOutbox(),
+            (ResolveClaims, []) => new ResolveDueClaims(),
             (UnclaimedAgents, []) => new SweepUnclaimedAgents(),
             (VisibilityRebuild, []) => new RebuildVisibility(),
             (PublishingPause, []) => new SetPublishingPaused(Paused: true),
             (PublishingResume, []) => new SetPublishingPaused(Paused: false),
             (AggregatesRebuild, []) => new RebuildAggregates(),
+            (LearningListRebuild, []) => new RebuildLearningList(),
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),

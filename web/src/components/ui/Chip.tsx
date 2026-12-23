@@ -3,7 +3,7 @@ import styles from "./Chip.module.css";
 
 /**
  * Visual tones from the style sheet's "Status and labels" row. Status chips always carry a glyph
- * (✓ ✕ ○ – ? ! ×) as well as a colour, so meaning never depends on colour alone.
+ * (✓ ✕ ○ ◌ ◐ – ? ! ×) as well as a colour, so meaning never depends on colour alone.
  */
 export type ChipTone =
   | "supported"
@@ -23,6 +23,7 @@ export type ChipTone =
   | "outline"
   | "bullOutline"
   | "bearOutline"
+  | "official"
   | "primary"
   | "lead";
 

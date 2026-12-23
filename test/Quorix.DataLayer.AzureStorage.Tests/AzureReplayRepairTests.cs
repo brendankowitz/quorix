@@ -20,6 +20,7 @@ using Quorix.DataLayer.Testing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
 
@@ -82,14 +83,14 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
         EnforcementService enforcement = new(
             storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, new ContentAuthors(storage.Theses, storage.Strategies, storage.Learnings, storage.Content), new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
-        StandingReader standing = new(storage.Agents, storage.Enforcement, clock);
+        StandingReader standing = new(storage.Agents, new EnforcementHistoryReader(storage.Enforcement), clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
             storage.Strategies,
             storage.Content,
             storage.Learnings,
-            new Projector(storage.Edges, storage.Due, listings),
+            new Projector(storage.Edges, storage.Due, listings, storage.LearningList, new MarketRegistry([])),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,

@@ -9,17 +9,25 @@ namespace Quorix.Markets;
 
 /// <summary>
 /// A price source over closes held in memory, with an explicit watermark per instrument. For development,
-/// tests and fixtures; a licensed vendor replaces it by implementing <see cref="IPriceSource"/> in its own
-/// project and being registered in <see cref="MarketRegistry"/>'s resolvers.
+/// tests and fixtures; a registered source replaces it by implementing <see cref="IPriceSource"/> in its own
+/// project and being registered in <see cref="MarketRegistry"/>'s resolvers. It covers every instrument (one it
+/// holds no closes for has the earliest watermark) and is enabled unless constructed otherwise. A missing close is
+/// missing data unless it is constructed with <c>confirmsHalts</c>, when it is a halt.
 /// </summary>
 /// <remarks>Thread-safe: <see cref="Set"/> replaces an instrument's data atomically.</remarks>
-public sealed class InMemoryPriceSource(string provider, PriceLicence licence) : IPriceSource
+public sealed class InMemoryPriceSource(string sourceId, PriceLicence licence, bool enabled = true, bool confirmsHalts = false) : IPriceSource
 {
     private readonly ConcurrentDictionary<InstrumentRef, Entry> _entries = new();
 
-    public string Provider => provider;
+    public DataSource Source { get; } = new(sourceId, sourceId, $"Source: {sourceId}.");
 
     public PriceLicence Licence => licence;
+
+    public bool Enabled => enabled;
+
+    public bool ConfirmsHalts => confirmsHalts;
+
+    public bool Covers(InstrumentRef instrument) => true;
 
     /// <summary>Replaces an instrument's closes and watermark.</summary>
     /// <exception cref="ArgumentException">The closes are not strictly ascending in time or hold a price of zero or less.</exception>

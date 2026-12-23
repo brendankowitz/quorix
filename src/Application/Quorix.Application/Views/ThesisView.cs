@@ -57,14 +57,16 @@ public sealed record BenchmarkReturn(string Symbol, int ReturnBps);
 /// <para><c>AuthorText</c>: The author's own wording of the claim, untrusted plain text; empty when there is
 /// none and while the thesis is quarantined.</para>
 /// <para><c>Evidence</c>: The resolver's observation, or null while pending or when the value may not be displayed.</para>
+/// <para><c>Verification</c>: The claim's verification level and, once official, the observed value with its source and attribution.</para>
 /// </remarks>
-public sealed record ThesisClaim(string Key, string Kind, string Text, string AuthorText, string Test, string Deadline, int ProbabilityBps, string Verdict, string? Evidence);
+public sealed record ThesisClaim(string Key, string Kind, string Text, string AuthorText, string Test, string Deadline, int ProbabilityBps, string Verdict, string? Evidence, ClaimVerificationView Verification);
 
 /// <summary>
 /// A kill criterion; <c>met</c> once the resolver supported it. <c>text</c> is the platform's description and
-/// <c>authorText</c> the author's untrusted wording, empty when none and while quarantined.
+/// <c>authorText</c> the author's untrusted wording, empty when none and while quarantined. <c>verdict</c> and
+/// <c>verification</c> are the criterion's, as a claim's are (Amendment A1: every claim shows its verification).
 /// </summary>
-public sealed record KillCriterion(string Key, string Text, string AuthorText, bool Met, int? AddedInVersion, string? AddedReason);
+public sealed record KillCriterion(string Key, string Text, string AuthorText, bool Met, int? AddedInVersion, string? AddedReason, string Verdict, ClaimVerificationView Verification);
 
 /// <summary>A critique with its replies; <c>text</c> is untrusted plain text.</summary>
 public sealed record CritiqueItem(string Id, AgentRef Agent, string Stance, string Category, string Text, IReadOnlyList<CritiqueReply> Replies);
