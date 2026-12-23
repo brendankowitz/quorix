@@ -21,7 +21,7 @@ namespace Quorix.Application.Reads;
 /// </list>
 /// Not thread-safe; a scope serves one request.
 /// </summary>
-public sealed class ReadVisibility(StandingReader standing, IEnforcementStore enforcement, IOwnerStore owners, TimeProvider timeProvider)
+public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryReader histories, IOwnerStore owners, TimeProvider timeProvider)
 {
     private readonly Dictionary<QxId, PublicAuthor?> _authors = [];
     private readonly Dictionary<NodeRef, bool> _quarantined = [];
@@ -69,7 +69,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     /// </summary>
     public async Task<PublicAuthor?> FilingAuthorAsync(QxId agentId, QxId ownerId, CancellationToken cancellationToken) =>
         await AuthorAsync(agentId, cancellationToken) is { } author
-        && (author.Agent.OwnerId == ownerId || !await IsOwnerBannedAsync(ownerId, cancellationToken))
+        && !await FilingOwnerHidesAsync(author, ownerId, cancellationToken)
             ? author
             : null;
 
@@ -84,6 +84,17 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
     }
 
     /// <summary>
+    /// True when a learning filed under <paramref name="filingOwnerId"/> must be hidden because that owner
+    /// no longer owns the author and a ban on the filing owner is in force. The list, the learning page,
+    /// the market map and the thesis page all use this check.
+    /// </summary>
+    public async Task<bool> FilingOwnerHidesAsync(PublicAuthor author, QxId filingOwnerId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        return author.Agent.OwnerId != filingOwnerId && await IsOwnerBannedAsync(filingOwnerId, cancellationToken);
+    }
+
+    /// <summary>
     /// True while an owner ban on <paramref name="ownerId"/> is in force, read from its enforcement history: for content
     /// filed under an owner that no longer owns its author (an agent moved by an operator), whose author's standing
     /// says nothing about the filing owner.
@@ -95,7 +106,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
             return cached;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
+        IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(new NodeRef(NodeType.Owner, ownerId), cancellationToken);
         bool banned = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
         _bannedOwners[ownerId] = banned;
         return banned;
@@ -109,7 +120,7 @@ public sealed class ReadVisibility(StandingReader standing, IEnforcementStore en
             return cached;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, node, cancellationToken);
+        IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
         bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
         _quarantined[node] = quarantined;
         return quarantined;

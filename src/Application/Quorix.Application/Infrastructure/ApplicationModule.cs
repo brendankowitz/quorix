@@ -114,6 +114,7 @@ public sealed class ApplicationModule : Module
             .AsSelf()
             .SingleInstance();
 
+        builder.RegisterType<EnforcementHistoryReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<StandingReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<QuotaCharger>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();

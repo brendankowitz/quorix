@@ -135,6 +135,6 @@ public sealed partial class SweepVisibilityOutboxHandler(
         return true;
     }
 
-    [LoggerMessage(EventId = 3020, Level = LogLevel.Error, Message = "Visibility outbox: the obligation of {Subject} for action {Action} failed on its own data (attempt {Attempts}); backed off, the sweep goes on.")]
+    [LoggerMessage(EventId = 3025, Level = LogLevel.Error, Message = "Visibility outbox: the obligation of {Subject} for action {Action} failed on its own data (attempt {Attempts}); backed off, the sweep goes on.")]
     private static partial void LogObligationFailed(ILogger logger, string subject, string action, int attempts, Exception exception);
 }

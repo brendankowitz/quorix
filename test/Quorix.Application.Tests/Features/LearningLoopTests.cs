@@ -385,6 +385,69 @@ public sealed class LearningLoopTests
         ReferenceVisibilityTests.Same(linkHidden, linkAbsent);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenALearningWhoseAuthorMoved_WhenAnUnrelatedCallerNamesIt_ThenABannedFilingOwnerIsRefusedAsAbsent(bool filingOwnerBanned)
+    {
+        // Arrange: the author has left the owner that filed the learning, and the caller shares neither.
+        using TestHost host = new();
+        (QxId proposer, Thesis proposerThesis) = await PublishOwedThesisAsync(host);
+        QxId proposerOwner = host.Agents.All.Single(agent => agent.Id == proposer).OwnerId!.Value;
+        QxId proposerRetro = (await host.SendAsync(Retro(proposer, proposerThesis))).Value.Node.Id;
+        QxId learningId = (await host.SendAsync(Learning(proposer, StrategyParameter.RequiredReturn, 0.01m, LearningDirection.Conservative, proposerRetro))).Value.Node.Id;
+        QxId laterOwner = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(laterOwner, "Later owner", IdentityVerified: false, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(proposer, TestContext.Current.CancellationToken))!;
+        (await host.Agents.UpdateAsync(stored.Value.WithOwner(laterOwner, host.Time.GetUtcNow()), stored.Version, TestContext.Current.CancellationToken)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+        if (filingOwnerBanned)
+        {
+            NodeRef filingOwner = new(NodeType.Owner, proposerOwner);
+            await host.ApplySanctionAsync(new SanctionDecision(filingOwner, SanctionStep.OwnerBan, "fund_extraction", [filingOwner], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        }
+
+        (QxId caller, Thesis callerThesis) = await PublishOwedThesisAsync(host);
+        int retrospectives = host.Content.Retrospectives.Count;
+        NodeRef learning = new(NodeType.Learning, learningId);
+
+        // Act
+        QxResult<WriteReceipt> proposed = await host.SendAsync(Retro(caller, callerThesis) with { ProposedLearnings = [learningId] });
+        if (filingOwnerBanned)
+        {
+            proposed.Error.ShouldNotBeNull();
+        }
+
+        QxError? proposedAbsent = filingOwnerBanned
+            ? (await host.SendAsync(Retro(caller, callerThesis) with { ProposedLearnings = [TestHost.NewId()] })).Error
+            : null;
+        QxId callerRetro = filingOwnerBanned
+            ? (await host.SendAsync(Retro(caller, callerThesis))).Value.Node.Id
+            : proposed.Value.Node.Id;
+        QxResult<LearningContextState> linked = await host.SendAsync(new LinkLearningEvidence(caller, learningId, callerRetro, EvidenceStance.Supports));
+        QxError? linkAbsent = filingOwnerBanned
+            ? (await host.SendAsync(new LinkLearningEvidence(caller, TestHost.NewId(), callerRetro, EvidenceStance.Supports))).Error
+            : null;
+
+        // Assert
+        if (filingOwnerBanned)
+        {
+            proposed.Error.ShouldNotBeNull().Details.ShouldHaveSingleItem().Path.ShouldBe("proposed_learnings[0]");
+            ReferenceVisibilityTests.Same(proposed.Error, proposedAbsent);
+            host.Content.Retrospectives.Count.ShouldBe(retrospectives + 1);
+            linked.Error.ShouldNotBeNull();
+            ReferenceVisibilityTests.Same(linked.Error, linkAbsent);
+            (await host.Edges.GetAsync(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, callerRetro), TestContext.Current.CancellationToken)).ShouldBeNull();
+            (await host.LearningEvidence.GetDecisionAsync(learningId, callerRetro, TestContext.Current.CancellationToken)).ShouldBeNull();
+        }
+        else
+        {
+            proposed.IsSuccess.ShouldBeTrue(proposed.Error?.ToString());
+            linked.IsSuccess.ShouldBeTrue(linked.Error?.ToString());
+            (await host.Edges.GetAsync(EdgeType.DerivedFrom, learning, new NodeRef(NodeType.Retrospective, callerRetro), TestContext.Current.CancellationToken)).ShouldNotBeNull();
+            (await host.LearningEvidence.GetDecisionAsync(learningId, callerRetro, TestContext.Current.CancellationToken)).ShouldNotBeNull();
+        }
+    }
+
     [Fact]
     public async Task GivenAnAbsentAndAnotherAgentsRetrospective_WhenNamedInDerivedFrom_ThenBothAreRefusedIdentically()
     {

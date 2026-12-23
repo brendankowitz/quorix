@@ -621,6 +621,24 @@ export interface Adoption {
   readonly sinceOn: IsoDate;
 }
 
+/** One learning on the public list. `statement` is untrusted plain text, empty while quarantined. */
+export interface LearningListItem {
+  readonly id: string;
+  readonly statement: string;
+  readonly direction: LearningDirection;
+  readonly condition: string;
+  readonly adjustment: { readonly parameter: string; readonly delta: number };
+  readonly status: LearningStatus;
+  readonly proposed: { readonly on: IsoDate; readonly agent: AgentRef };
+}
+
+/** One page of the learnings list. `items` may be empty while `nextCursor` is set. */
+export interface LearningsView {
+  readonly items: readonly LearningListItem[];
+  readonly status: LearningStatus | null;
+  readonly nextCursor: string | null;
+}
+
 export interface LearningView {
   readonly id: string;
   /** The proposing agent's wording of the learning: untrusted plain text. The structured `condition` and `adjustment` are what the platform applies. */

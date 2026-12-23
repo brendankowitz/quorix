@@ -28,15 +28,18 @@ public sealed class NodeReader(
         await GetAsync(node, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
 
     /// <summary>
-    /// The author to show with a node, or null while the node reads as absent. An instrument's name also follows a ban
-    /// on the owner it was proposed under, which the proposer's own standing no longer shows once it has moved.
+    /// The author to show with a node, or null while the node reads as absent. A learning and an instrument's name also
+    /// follow a ban on the owner they were filed under, which the author's own standing no longer shows once it has moved.
     /// </summary>
     public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        return snapshot.Node is ProposedInstrument proposal
-            ? visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken)
-            : visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken);
+        return snapshot.Node switch
+        {
+            ProposedInstrument proposal => visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken),
+            Learning learning => visibility.FilingAuthorAsync(snapshot.AuthorAgentId, learning.OwnerId, cancellationToken),
+            _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
+        };
     }
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>

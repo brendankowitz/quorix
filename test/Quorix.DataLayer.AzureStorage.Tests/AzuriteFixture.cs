@@ -128,6 +128,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             Theses = new AzureThesisStore(Tables),
             Strategies = new AzureStrategyStore(Tables),
             Learnings = new AzureLearningStore(Tables),
+            LearningList = new AzureLearningListStore(Tables),
             Content = new AzureContentStore(Tables),
             Edges = new AzureEdgeStore(Tables),
             Votes = new AzureVoteStore(Tables),

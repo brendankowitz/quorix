@@ -29,6 +29,17 @@ describe("fixture client", () => {
     expect((await api.getLearning(fixtureIds.learning))?.id).toBe("ln_2041");
   });
 
+  it("returns the sample second learnings page only without a status filter", async () => {
+    const page = await api.getLearnings(undefined, "sample-2");
+    expect(page.items.map((item) => item.id)).toEqual(["ln_2041"]);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it("rejects a sample learnings cursor that does not match the unfiltered second page", async () => {
+    await expect(api.getLearnings("adopted", "sample-2")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
+    await expect(api.getLearnings(undefined, "nope")).rejects.toMatchObject({ name: "QuorixApiError", status: 410 });
+  });
+
   it("returns null for unknown ids rather than throwing", async () => {
     expect(await api.getInstrument("ZZZZ")).toBeNull();
     expect(await api.getThesis("th_nope")).toBeNull();
