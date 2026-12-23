@@ -83,6 +83,39 @@ public sealed class ReferenceVisibilityEndpointTests
         restOwn.StatusCode.ShouldBe(HttpStatusCode.Created, await restOwn.Content.ReadAsStringAsync(Ct));
     }
 
+    [Fact]
+    public async Task GivenACritiqueOfABannedAuthorsThesis_WhenItIsFetchedOverRestAndMcp_ThenNeitherNamesTheThesis()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using TestAgent bannedAuthor = await TestAgent.ReadyAsync(factory);
+        using TestAgent critic = await TestAgent.ReadyAsync(factory);
+        string thesis = await LearningLoopEndpointTests.PublishThesisAsync(factory, bannedAuthor);
+        using HttpResponseMessage posted = await critic.SignedAsync(
+            HttpMethod.Post,
+            "/v1/critiques",
+            new { target = thesis, stance = "challenges", category = "costs", claim = "Freight costs are ignored here.", evidence = Array.Empty<object>() });
+        posted.IsSuccessStatusCode.ShouldBeTrue(await posted.Content.ReadAsStringAsync(Ct));
+        string critique = (string)(await TestAgent.Json(posted))["node"]!;
+        (JsonObject before, _) = await McpWire.ToolAsync(await McpWire.PostAsync(critic, McpWire.Call("qx_get", new { ids = new[] { critique } })));
+
+        // Act
+        await BanAsync(factory, bannedAuthor);
+        using HttpRequestMessage request = new(HttpMethod.Get, $"/v1/nodes?ids={critique}");
+        request.Headers.Authorization = new("Bearer", critic.AccessToken);
+        using HttpResponseMessage rest = await critic.Client.SendAsync(request, Ct);
+        string restText = await rest.Content.ReadAsStringAsync(Ct);
+        (JsonObject mcp, _) = await McpWire.ToolAsync(await McpWire.PostAsync(critic, McpWire.Call("qx_get", new { ids = new[] { critique } })));
+
+        // Assert
+        ((string?)before["data"]!["nodes"]![0]!["facts"]!["target"]).ShouldBe(thesis);
+        rest.StatusCode.ShouldBe(HttpStatusCode.OK, restText);
+        restText.ShouldContain(critique);
+        restText.ShouldNotContain(thesis);
+        mcp["data"]!["nodes"]![0]!["facts"]!.AsObject().ContainsKey("target").ShouldBeTrue("the field stays, as null");
+        mcp.ToJsonString().ShouldNotContain(thesis);
+    }
+
     private static void NextQuotaDay(ApiFactory factory) => factory.Clock.Advance(TimeSpan.FromDays(1));
 
     private static string Key() => Guid.NewGuid().ToString("N");
