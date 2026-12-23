@@ -3,10 +3,12 @@
 
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Reads;
 
-/// <summary>What the target of a critique allows a reader to see of the critique.</summary>
+/// <summary>What the target of a critique, or the critiques it answers, allow a reader to see of it.</summary>
 public enum CritiqueTarget
 {
     /// <summary>The target is served with its text, so the critique's own rules decide alone.</summary>
@@ -24,11 +26,88 @@ public enum CritiqueTarget
 
 /// <summary>
 /// The one rule for critiques, beside <see cref="ReadVisibility"/>: a critique can quote or name what it is about, so
-/// it never shows more than its target does. Every read that serves a critique applies it as well as the critique's
-/// own visibility.
+/// it never shows more than its target does, and a reply never shows more than the critiques it answers. Every read that
+/// serves a critique applies it as well as the critique's own visibility. Scoped; not thread-safe.
 /// </summary>
-public sealed class CritiqueTargets(NodeReader reader, ReadVisibility visibility)
+public sealed class CritiqueTargets(NodeReader reader, IContentStore content, ReadVisibility visibility)
 {
+    /// <summary>The most critiques above a reply that are checked. A reply with more above it is served without its text.</summary>
+    public const int MaxParents = 10;
+
+    /// <summary>
+    /// The most parents one request reads that the caller did not supply. Replies checked after that are served without
+    /// their text, so naming many long threads cannot make one read unbounded.
+    /// </summary>
+    public const int MaxParentReads = 50;
+
+    private readonly Dictionary<QxId, Critique> _read = [];
+    private int _parentReads;
+
+    /// <summary>Critiques the caller has read, so looking for the parents of their replies does not read them again.</summary>
+    public void Know(IEnumerable<Critique> critiques)
+    {
+        ArgumentNullException.ThrowIfNull(critiques);
+        foreach (Critique critique in critiques)
+        {
+            _read[critique.Id] = critique;
+        }
+    }
+
+    /// <summary>
+    /// The rule for a reply from every critique above it, because each can quote the one it answers; shown when it is
+    /// no reply. A caller that bounds its reads is asked before a parent is read (<paramref name="mayRead"/>) and before
+    /// its author is looked up (<paramref name="mayReadAuthor"/>), and gets null when it refuses. A parent that is
+    /// missing or damaged fails as damaged data.
+    /// </summary>
+    public async Task<CritiqueTarget?> OfParentsAsync(Critique critique, CancellationToken cancellationToken, Func<bool>? mayRead = null, Func<QxId, bool>? mayReadAuthor = null)
+    {
+        ArgumentNullException.ThrowIfNull(critique);
+        CritiqueTarget found = CritiqueTarget.Shown;
+        QxId? next = critique.InReplyTo;
+        for (int above = 0; next is { } id; above++)
+        {
+            if (above == MaxParents)
+            {
+                return CritiqueTarget.Withheld;
+            }
+
+            if (!_read.TryGetValue(id, out Critique? parent))
+            {
+                if (mayRead?.Invoke() == false)
+                {
+                    return null;
+                }
+
+                if (_parentReads++ >= MaxParentReads)
+                {
+                    return CritiqueTarget.Withheld;
+                }
+
+                parent = await content.GetCritiqueAsync(id, cancellationToken) ?? throw new InvalidDataException("The critique a reply answers is missing.");
+                _read[id] = parent;
+            }
+
+            if (mayReadAuthor?.Invoke(parent.AgentId) == false)
+            {
+                return null;
+            }
+
+            if (await visibility.AuthorAsync(parent.AgentId, cancellationToken) is not { } author)
+            {
+                return CritiqueTarget.Hidden;
+            }
+
+            if (await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, id), author, cancellationToken))
+            {
+                found = CritiqueTarget.Withheld;
+            }
+
+            next = parent.InReplyTo;
+        }
+
+        return found;
+    }
+
     /// <summary>The rule for critiques of <paramref name="target"/>; a missing target is hidden.</summary>
     public async Task<CritiqueTarget> OfAsync(NodeRef target, CancellationToken cancellationToken) =>
         await reader.GetAsync(target, cancellationToken) is { } snapshot ? await OfAsync(snapshot, cancellationToken) : CritiqueTarget.Hidden;

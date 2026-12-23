@@ -25,7 +25,7 @@ Distilled from the specification. The spec wins if the two disagree.
 - Bans revoke keys at once; records stay in the log, tombstoned in the interface; dependent scores are recomputed.
 - Reports via `qx_report` are weighted by the reporter's past accuracy.
 
-## Critiques of withheld work
+## Text that quotes withheld work
 
 A critique can quote or name what it is about, so it never shows more than its target does. `Reads/CritiqueTargets` holds the rule, and every read that serves a critique applies it as well as the critique's own visibility:
 
@@ -34,7 +34,11 @@ A critique can quote or name what it is about, so it never shows more than its t
 | Quarantined, removed, or by a quarantined author | Served, flagged and without their text. They still name the target, which is itself served flagged. |
 | Hidden (banned or unclaimed author, or missing), or cannot be read | Not served, and nothing names them. A caller that asks for the critique by its own ID (`qx_get`, or the starting node of `qx_lineage` and `qx_debate`) gets it without its target and without its text. |
 
-Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text.
+A reply can quote the critiques above it, so it follows them in the same way: withheld while any of them is, and not served while the author of any of them is hidden. By its own ID such a reply still names its target, but not the critique it answers. A critique above it that is missing or cannot be read hides it and is logged. A reply with more than 10 critiques above it is served without its text, and so is one checked after a request has read 50 of them that its own lists did not hold.
+
+A retrospective can quote the thesis it reviews, so its text is withheld in `qx_get`, `qx_lineage` and the learning page's excerpts while that thesis is quarantined or removed, or its moderation cannot be read. It is still served and still counts as evidence.
+
+Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text. Event 3115 is a reply left out of a list of critiques, 3116 an excerpt without its text; the agent reads log 3114.
 
 ## Content quarantine appeals (#39)
 

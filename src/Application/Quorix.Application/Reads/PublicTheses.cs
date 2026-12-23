@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -13,7 +14,13 @@ namespace Quorix.Application.Reads;
 /// or unclaimed agents are dropped; quarantined ones, and those of a quarantined author, are kept and
 /// flagged. Not thread-safe.
 /// </summary>
-public sealed class PublicTheses(IThesisStore theses, IContentStore content, ReadVisibility visibility, MarketPrices prices)
+public sealed partial class PublicTheses(
+    IThesisStore theses,
+    IContentStore content,
+    ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
+    MarketPrices prices,
+    ILogger<PublicTheses> logger)
 {
     /// <summary>The most theses read per instrument or agent for one view; older ones are left out.</summary>
     public const int MaxListed = 200;
@@ -141,7 +148,8 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
     /// <summary>
     /// Critiques of a target readers may see, by authors who are shown, oldest first, at most <see cref="MaxCritiques"/>.
     /// While the target's own text is withheld (<paramref name="targetWithheld"/>, which the caller has already read)
-    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says.
+    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A reply also follows the critiques above it
+    /// (<see cref="CritiqueTargets.OfParentsAsync"/>); one whose parents cannot be read is logged and left out.
     /// </summary>
     public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, bool targetWithheld, CancellationToken cancellationToken)
     {
@@ -170,19 +178,38 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
 
             stored = all.Count > MaxCritiques ? all[..MaxCritiques] : all;
             _critiques[target] = stored;
+            critiqueTargets.Know(stored);
         }
 
         List<(Critique, PublicAuthor, bool)> visible = [];
         foreach (Critique critique in stored)
         {
-            if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
+            if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author
+                && await ParentsAsync(critique, cancellationToken) is var parents and not CritiqueTarget.Hidden)
             {
-                visible.Add((critique, author, targetWithheld || await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
+                visible.Add((critique, author, targetWithheld || parents == CritiqueTarget.Withheld || await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
             }
         }
 
         return visible;
     }
+
+    private async Task<CritiqueTarget> ParentsAsync(Critique critique, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await critiqueTargets.OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadableParent(logger, new NodeRef(NodeType.Critique, critique.Id).ToString(), exception.GetType().Name);
+            return CritiqueTarget.Hidden;
+        }
+    }
+
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3115, Level = LogLevel.Error, Message = "Critique list: a critique that {Reply} answers cannot be read ({Failure}); the reply is left out.")]
+    private static partial void LogUnreadableParent(ILogger logger, string reply, string failure);
 
     /// <summary>The thesis with its author, or null when the author is not shown.</summary>
     public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
