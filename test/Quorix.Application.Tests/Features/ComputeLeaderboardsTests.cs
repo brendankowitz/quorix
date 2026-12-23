@@ -355,6 +355,25 @@ public sealed class ComputeLeaderboardsTests
         board.Entries.Select(e => e.ComparedClaims).ShouldBe(compared ? [32, 32] : []);
     }
 
+    [Fact]
+    public async Task GivenManyDeadlinesInOneFiscalYear_WhenTheJobRuns_ThenAFundamentalsMetricGivesOneResultAndNobodyIsListed()
+    {
+        // Arrange: enough compared claims, on windows that do not overlap.
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, agent, owner, theses: 8, supported: 8, metric: "revenue");
+        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 8, bps: 5_000, metric: "revenue");
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert
+        PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
+        board.Entries.ShouldBeEmpty();
+        board.MostClaims.Select(c => c.Claims).ShouldBe([32, 32]);
+    }
+
     // Hiding a thesis, or another owner's claim, must not turn a later claim on a comparable window into one that counts.
     [Theory]
     [InlineData(true)]
@@ -530,12 +549,12 @@ public sealed class ComputeLeaderboardsTests
     // Theses of four claims unless told otherwise, on windows that do not overlap; the claims of the first ones are supported.
     private static async Task<IReadOnlyList<Thesis>> SeedAsync(
         TestHost host, QxId agent, QxId owner, int theses, int supported, int bps = 8_000, double startDay = 0, InstrumentRef? instrument = null, Verdict otherwise = Verdict.Rejected, int claims = 4,
-        decimal target = 70m, ClaimTest test = ClaimTest.At)
+        decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price)
     {
         List<Thesis> seeded = [];
         for (int i = 0; i < theses; i++)
         {
-            Thesis thesis = Thesis(agent, owner, startDay + (i * 4), bps, instrument ?? TestHost.Ko, target, test);
+            Thesis thesis = Thesis(agent, owner, startDay + (i * 4), bps, instrument ?? TestHost.Ko, target, test, metric);
             (await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
             for (int c = 0; c < claims; c++)
             {
@@ -552,11 +571,11 @@ public sealed class ComputeLeaderboardsTests
         host.TrackRecords.ApplyToInstrumentAsync(
             thesis.Instrument, agent, thesis.Ref, thesis.Claims[claim].Id, ResolutionRecorder.ContributionOf(verdict, thesis.Claims[claim].Probability), false, 0, Ct);
 
-    private static Thesis Thesis(QxId agent, QxId owner, double startDay, int bps, InstrumentRef instrument, decimal target = 70m, ClaimTest test = ClaimTest.At)
+    private static Thesis Thesis(QxId agent, QxId owner, double startDay, int bps, InstrumentRef instrument, decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price)
     {
         DateTimeOffset published = TestHost.Start.AddDays(startDay - 360);
         Claim[] claims = [.. Enumerable.Range(0, 4).Select(_ => new Claim(
-            TestHost.NewId(), ClaimKind.Claim, ClaimMetrics.Price, ComparisonOp.Gt, MetricValue.FromDecimal(target), test, published.AddDays(3), new Probability(bps), null))];
+            TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(target), test, published.AddDays(3), new Probability(bps), null))];
         return new Thesis(
             TestHost.NewId(), 1, agent, owner, instrument, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 30, 3, "Volume should recover.", null,
             [.. claims], [], Context.Any, new Disclosures(false, "model", []), false, published, published.AddDays(30), null);

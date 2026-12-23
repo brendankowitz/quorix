@@ -10,6 +10,7 @@ using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Markets;
 using Quorix.Scoring.Claims;
 using Quorix.Scoring.Reputation;
 
@@ -195,7 +196,9 @@ public sealed partial class ComputeLeaderboardsHandler(
                     if (claim.By >= oldest && claim.By <= now && ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
                     {
                         ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
-                        found.Add(new PeerClaim(row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim), row.Contribution.Probability, outcome, row.Contribution.Weight));
+                        bool yearly = FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
+                        found.Add(new PeerClaim(
+                            row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, ClaimQuestion.Of(claim), row.Contribution.Probability, outcome, yearly, row.Contribution.Weight));
                     }
                 }
 
