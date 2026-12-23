@@ -788,7 +788,7 @@ test("a moderator's removal is listed as a removal, beside a quarantine, and can
   let appealed: unknown;
   await mockApi(page, async (route, url) => {
     if (url.pathname === "/v1/owners/me") {
-      await answer(route, 200, account([{ ...quarantine("ea_removed", "th_removed"), ends_at: null, removal: true } as ReturnType<typeof quarantine>, quarantine("ea_held", "th_held")], null));
+      await answer(route, 200, account([{ ...quarantine("ea_removed", "th_removed"), ends_at: null, removal: true } as unknown as ReturnType<typeof quarantine>, quarantine("ea_held", "th_held")], null));
       return true;
     }
     if (url.pathname === "/v1/appeals") {
