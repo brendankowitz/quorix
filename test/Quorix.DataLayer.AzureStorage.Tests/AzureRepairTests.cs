@@ -28,6 +28,47 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAClaim_WhenItsVersionIsFound_ThenTheLookupRowIsEnoughAndTheVersionRowsAnswerWithoutIt(bool lookup)
+    {
+        // Arrange: only one of the two ways to find the claim is left.
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis();
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
+        (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
+
+        // Act and assert; publishing again, as a replay does, brings the lookup row back (finding the claim may have, too).
+        (await store.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct)).ShouldBe(thesis.Ref);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
+        (await store.PublishAsync(thesis, Samples.Hash("v1"), Ct)).ShouldBe(WriteOutcome.AlreadyExists);
+        (await fixture.Tables.Theses.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), cancellationToken: Ct)).HasValue.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenAClaimStoredBeforeItsLookupRow_WhenItsVersionIsFoundTwice_ThenTheVersionsAreScannedOnce()
+    {
+        // Arrange
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis();
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
+        RequestProbe probe = new();
+        AzureThesisStore probed = new(probe.Tables(fixture));
+
+        // Act
+        VersionRef? first = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+        int scansOfTheFirst = probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal));
+        VersionRef? second = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+
+        // Assert
+        (first, second).ShouldBe((thesis.Ref, thesis.Ref));
+        scansOfTheFirst.ShouldBe(1);
+        probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal)).ShouldBe(1);
+    }
+
     [Fact]
     public async Task GivenTheOwnerQuotaStepFails_WhenConsuming_ThenTheAgentUnitIsGivenBackAndTheErrorSurfaces()
     {
@@ -597,6 +638,17 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
     [Fact]
+    public async Task GivenAPropertyOfAnotherType_WhenAStrategyIsRead_ThenItIsReportedAsDamagedData()
+    {
+        // Arrange: readers leave out an item whose data is damaged, but let an invalid operation fail the request.
+        QxId id = Samples.NewId();
+        await fixture.Tables.Strategies.AddEntityAsync(new TableEntity(StorageKeys.ObjectPartition(id), StorageKeys.Head) { ["v"] = "one" }, Ct);
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidDataException>(() => new AzureStrategyStore(fixture.Tables).GetAsync(id, null, Ct));
+    }
+
+    [Fact]
     public async Task GivenDamagedEdges_WhenTheyAreListedByRow_ThenEachIsNullAndTheRestIsListed()
     {
         // Arrange
@@ -604,7 +656,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         AzureEdgeStore store = new(fixture.Tables);
         Edge sound = new(EdgeType.Forks, new NodeRef(NodeType.Strategy, Samples.NewId()), target, DateTimeOffset.UnixEpoch, null);
         await store.AddAsync(sound, Ct);
-        foreach (Action<TableEntity> damage in new Action<TableEntity>[] { e => e.Remove("f"), e => e["f"] = "nope", e => e["ty"] = "text", e => e["c"] = long.MaxValue })
+        foreach (Action<TableEntity> damage in new Action<TableEntity>[] { e => e.Remove("f"), e => e["f"] = "nope", e => e["f"] = new NodeRef(NodeType.Strategy, Samples.NewId()).ToString(), e => e["ty"] = "text", e => e["c"] = long.MaxValue })
         {
             TableEntity row = GraphEntities.EdgeIn(sound with { From = new NodeRef(NodeType.Strategy, Samples.NewId()) });
             damage(row);
@@ -615,7 +667,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         List<Edge?> listed = await Equivalence.ReadAllAsync(t => ((IEdgeStore)store).ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
 
         // Assert
-        listed.ShouldBe([sound, null, null, null, null], ignoreOrder: true);
+        listed.Count.ShouldBe(6);
+        listed.OfType<Edge>().ShouldBe([sound]);
         await Should.ThrowAsync<Exception>(() => store.ListIncomingAsync(target, EdgeType.Forks, 10, null, Ct));
     }
 
@@ -637,11 +690,14 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
             await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, "zz:not-an-id") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
 
+            // A sound ID under another prefix is out of the list's order.
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, $"0000000000000000:{Samples.NewId()}") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
+
             // Act
             List<StrategyListRow> listed = await Equivalence.ReadAllAsync(t => store.ListAsync(1, t, Ct));
 
             // Assert
-            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null)), new StrategyListRow(null, sound.AgentId)], ignoreOrder: true);
+            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null)), new StrategyListRow(null, sound.AgentId), new StrategyListRow(null, sound.AgentId)], ignoreOrder: true);
         }
         finally
         {

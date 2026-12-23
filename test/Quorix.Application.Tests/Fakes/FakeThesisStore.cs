@@ -41,6 +41,17 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_versions.Values
+                .Where(v => v.Thesis.Id == thesisId && v.Thesis.Claims.Any(c => c.Id == claimId))
+                .Select(v => (VersionRef?)v.Thesis.Ref)
+                .FirstOrDefault());
+        }
+    }
+
     public int PublishCalls { get; private set; }
 
     /// <summary>Makes the next publish report a conflict, as when another writer stored that version first.</summary>

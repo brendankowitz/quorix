@@ -22,8 +22,8 @@ namespace Quorix.Application.Features.Views;
 /// maintains one yet; log and peer scores are not computed and are null.
 /// </summary>
 /// <remarks>
-/// The limits below keep one anonymous request to 291 point or single-page reads when nothing is cached and each history
-/// fits in one page. The count is tested and stated in the feature's readme; change it with them.
+/// The limits below keep one anonymous request to 311 store calls when nothing is cached and each history
+/// fits in one page. A store call can take more than one storage request: the latest version of a node takes two. The count is tested and stated in the feature's readme; change it with them.
 /// </remarks>
 public sealed partial class GetStrategyViewHandler(
     PublicStrategies strategies,
@@ -61,6 +61,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private readonly HashSet<QxId> _agents = [];
     private NodeRef _page;
+    private bool _pageWithheld;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
     {
@@ -73,6 +74,7 @@ public sealed partial class GetStrategyViewHandler(
 
         Strategy latest = shown.Strategy;
         _page = node;
+        _pageWithheld = shown.Withheld;
         _agents.Clear();
         _agents.Add(latest.AgentId);
         Strategy? first = null;
@@ -200,6 +202,9 @@ public sealed partial class GetStrategyViewHandler(
         bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
         TargetRead target = TargetRead.LeftOut;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
+
+        // A critique can quote its target, so it is withheld along with it.
+        withheld |= target == TargetRead.Withheld;
         return target switch
         {
             // Its text is about the target and can name it, so without the target the critique goes too.
@@ -222,7 +227,7 @@ public sealed partial class GetStrategyViewHandler(
     {
         if (target == _page)
         {
-            return TargetRead.Shown;
+            return _pageWithheld ? TargetRead.Withheld : TargetRead.Shown;
         }
 
         Learning? learning = target.Type == NodeType.Learning ? await learnings.GetAsync(target.Id, cancellationToken) : null;
@@ -238,10 +243,13 @@ public sealed partial class GetStrategyViewHandler(
             return TargetRead.LeftOut;
         }
 
-        return await visibility.AuthorAsync(agentId, cancellationToken) is not { } author
-            || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
-            ? TargetRead.Hidden
-            : TargetRead.Shown;
+        if (await visibility.AuthorAsync(agentId, cancellationToken) is not { } author
+            || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken)))
+        {
+            return TargetRead.Hidden;
+        }
+
+        return await visibility.IsWithheldAsync(target, author, cancellationToken) ? TargetRead.Withheld : TargetRead.Shown;
     }
 
     private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
@@ -424,9 +432,11 @@ public sealed partial class GetStrategyViewHandler(
     }
 
     // What a critique was written about. Hidden: its author may not be shown, which the page does not say.
+    // Withheld: it is under a quarantine or removed, so its text may not be shown.
     private enum TargetRead
     {
         Shown,
+        Withheld,
         Hidden,
         LeftOut,
     }

@@ -48,8 +48,9 @@ public sealed class AzureStrategyListStore(StorageTables tables) : IStrategyList
         return new Page<StrategyListRow>([.. page.Items.Select(row => new StrategyListRow(StrategyOf(row), AgentOf(row)))], page.ContinuationToken);
     }
 
+    // The whole key must be the one written for the ID: a row sorted under another prefix would break the order a cursor resumes by.
     private static QxId? StrategyOf(TableEntity row) =>
-        QxId.TryParse(row.RowKey[(row.RowKey.IndexOf(':', StringComparison.Ordinal) + 1)..], out QxId id) ? id : null;
+        QxId.TryParse(row.RowKey[(row.RowKey.IndexOf(':', StringComparison.Ordinal) + 1)..], out QxId id) && row.RowKey == RowKey(id) ? id : null;
 
     private static QxId? AgentOf(TableEntity row) =>
         row.TryGetValue("a", out object? value) && value is string text && QxId.TryParse(text, out QxId id) ? id : null;

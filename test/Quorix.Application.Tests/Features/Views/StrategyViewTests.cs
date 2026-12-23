@@ -185,6 +185,56 @@ public sealed class StrategyViewTests
     }
 
     [Theory]
+    [InlineData(NodeType.Strategy, SanctionStep.ContentQuarantine)]
+    [InlineData(NodeType.Thesis, SanctionStep.ContentQuarantine)]
+    [InlineData(NodeType.Thesis, SanctionStep.ContentRemoval)]
+    [InlineData(NodeType.Learning, SanctionStep.ContentQuarantine)]
+    [InlineData(NodeType.Agent, SanctionStep.ContentQuarantine)]
+    public async Task GivenACritiqueThatQuotesWithheldWork_WhenThePageIsRead_ThenItsTextIsWithheldToo(NodeType subject, SanctionStep step)
+    {
+        // Arrange: a critic nobody sanctioned quotes the page's own strategy, or other work of another agent.
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        NodeRef target = subject switch
+        {
+            NodeType.Strategy => StrategySeeds.Node(strategy),
+            NodeType.Learning => await StrategySeeds.LearningAsync(host, author),
+            _ => StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, author, strategy.Ref)),
+        };
+        await StrategySeeds.AmendAsync(host, strategy, null, await StrategySeeds.CritiqueAsync(host, critic, target, "It says SECRET."));
+        StrategyReason before = (await ReadAsync(host, strategy)).Versions[0].Reasons.ShouldHaveSingleItem();
+
+        // Act
+        await StrategySeeds.SanctionAsync(host, subject == NodeType.Agent ? StrategySeeds.Agent(author) : target, step);
+        StrategyView view = await ReadAsync(host, strategy);
+
+        // Assert
+        before.Text.ShouldBe("It says SECRET.");
+        StrategyReason after = view.Versions[0].Reasons.ShouldHaveSingleItem();
+        (after.Text, after.Agent.Moderation, after.Target).ShouldBe((string.Empty, "quarantined", before.Target));
+        System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain("SECRET");
+    }
+
+    [Fact]
+    public async Task GivenACritiqueWhoseTargetsHistoryIsTooLong_WhenThePageIsRead_ThenItIsLeftOutAndMarked()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        NodeRef target = await StrategySeeds.LearningAsync(host, author);
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author, "Shown", null, null, await StrategySeeds.CritiqueAsync(host, author, target));
+        await StrategySeeds.SanctionAsync(host, target, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        StrategyVersion version = (await ReadAsync(host, strategy)).Versions[0];
+
+        // Assert
+        (version.Reasons.Count, version.ReasonsLimited).ShouldBe((0, true));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task GivenACritiqueWhoseTargetIsNotLookedUp_WhenThePageIsRead_ThenTheCritiqueIsLeftOutAndThatIsMarked(bool missing)
@@ -341,6 +391,49 @@ public sealed class StrategyViewTests
         view.Items.Select(i => i.Name).ShouldBe(["Newer", "Older"]);
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3111);
         summary.ShouldBe(new StrategySummary(2, false, null));
+    }
+
+    [Fact]
+    public async Task GivenADamagedRowThatSortsFirst_WhenTheListIsPagedToItsEnd_ThenEverySoundStrategyIsShownOnce()
+    {
+        // Arrange
+        ScriptedList list = new();
+        using TestHost host = new(b => b.RegisterInstance(list).As<IStrategyListStore>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        List<StrategyListRow> rows = [];
+        for (int i = 0; i < 21; i++)
+        {
+            rows.Insert(0, new StrategyListRow((await StrategySeeds.StrategyAsync(host, author)).Id, author));
+        }
+
+        list.Pages = [[new(null, author), .. rows]];
+
+        // Act
+        StrategiesView first = (await host.SendAsync(new GetStrategiesView(null))).Value;
+        StrategiesView second = (await host.SendAsync(new GetStrategiesView(first.NextCursor.ShouldNotBeNull()))).Value;
+
+        // Assert
+        second.NextCursor.ShouldBeNull();
+        first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(rows.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
+    }
+
+    [Fact]
+    public async Task GivenARunOfDamagedRowsUpToTheReadLimit_WhenTheListIsPagedToItsEnd_ThenEverySoundStrategyIsShownOnce()
+    {
+        // Arrange: the first page stops at a row that has no ID to resume after.
+        ScriptedList list = new();
+        using TestHost host = new(b => b.RegisterInstance(list).As<IStrategyListStore>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        StrategyListRow older = new((await StrategySeeds.StrategyAsync(host, author)).Id, author);
+        StrategyListRow newer = new((await StrategySeeds.StrategyAsync(host, author)).Id, author);
+        list.Pages = [[newer, .. Enumerable.Repeat(new StrategyListRow(null, author), 49), older]];
+
+        // Act
+        StrategiesView first = (await host.SendAsync(new GetStrategiesView(null))).Value;
+        StrategiesView second = (await host.SendAsync(new GetStrategiesView(first.NextCursor.ShouldNotBeNull()))).Value;
+
+        // Assert
+        first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(new[] { newer, older }.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
     }
 
     [Theory]
@@ -501,7 +594,7 @@ public sealed class StrategyViewTests
         StrategyView view = await ReadAsync(host, strategy);
 
         // Assert: the count is stated in docs/features/human-interface/readme.md; change both together.
-        counter.Reads.ShouldBe(291);
+        counter.Reads.ShouldBe(311);
         (view.Version, view.Versions.Count).ShouldBe((22, GetStrategyViewHandler.MaxVersions));
         view.Versions.Sum(v => v.Reasons.Count).ShouldBe(GetStrategyViewHandler.MaxReasons);
         (view.Versions[0].ReasonsLimited, view.Versions[^1].ReasonsLimited).ShouldBe((false, true));
