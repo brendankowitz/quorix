@@ -757,6 +757,49 @@ resource agentListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator after the strategies list is first deployed, and again until the run finishes.
+// A run also finishes when it skipped a strategy; each skip is logged as error 3110. If any run logged one,
+// fix the cause and run a new full pass. Inserts rows missing from StrategyList. Safe while publishing continues.
+resource strategyListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-strategy-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'strategy-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Started by an operator after the enforcement ledger is first deployed, and again until the run finishes. A run also
 // finishes when it skipped an action, logged as error 3121; 3120 means a row was listed without its owner. If a run
 // logged 3121, fix the cause and run a new full pass. Only inserts missing rows, so publishing and moderation go on.

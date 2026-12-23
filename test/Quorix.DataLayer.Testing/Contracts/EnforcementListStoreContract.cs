@@ -15,8 +15,8 @@ public abstract class EnforcementListStoreContract(IStorageFactory factory) : St
 
     protected DateTimeOffset Monday { get; } = new DateTimeOffset(2100, 1, 4, 0, 0, 0, TimeSpan.Zero).AddDays(7 * 4 * Interlocked.Increment(ref _weeks));
 
-    protected static EnforcementListEntry Entry(DateTimeOffset listing, QxId? ownerId = null, int sequence = 0) =>
-        new(QxId.Create(listing.ToUnixTimeMilliseconds(), 0, sequence), Samples.NewId(), new NodeRef(NodeType.Agent, Samples.NewId()), SanctionStep.Suspension, ownerId, Samples.Now);
+    protected static EnforcementListEntry Entry(DateTimeOffset listing, QxId? ownerId = null, int sequence = 0, ulong tiebreak = 7) =>
+        new(QxId.Create(listing.ToUnixTimeMilliseconds(), 0, sequence), tiebreak, Samples.NewId(), new NodeRef(NodeType.Agent, Samples.NewId()), SanctionStep.Suspension, ownerId, Samples.Now);
 
     [Fact]
     public async Task GivenAListedAction_WhenItIsAddedAgainWithAnotherOwnerAndTime_ThenTheFirstRowStays()
@@ -24,10 +24,51 @@ public abstract class EnforcementListStoreContract(IStorageFactory factory) : St
         EnforcementListEntry entry = Entry(Monday, Samples.NewId());
 
         WriteOutcome first = await Storage.EnforcementList.TryAddAsync(entry, Ct);
-        WriteOutcome again = await Storage.EnforcementList.TryAddAsync(entry with { OwnerId = null, ListedAt = entry.ListedAt.AddDays(30) }, Ct);
+        WriteOutcome again = await Storage.EnforcementList.TryAddAsync(entry with { OwnerId = null, ListedAt = Samples.Now.AddDays(30) }, Ct);
 
         (first, again).ShouldBe((WriteOutcome.Created, WriteOutcome.AlreadyExists));
         (await ReadAsync(Monday, Monday.AddDays(7))).ShouldBe([entry]);
+    }
+
+    [Fact]
+    public async Task GivenARowWithoutATime_WhenItIsAddedTwice_ThenTheStoreDatesItByTheFirstInsert()
+    {
+        EnforcementListEntry entry = Entry(Monday) with { ListedAt = null };
+
+        await Storage.EnforcementList.TryAddAsync(entry, Ct);
+        EnforcementListEntry first = (await ReadAsync(Monday, Monday.AddDays(7))).ShouldHaveSingleItem();
+        await Task.Delay(20, Ct);
+        await Storage.EnforcementList.TryAddAsync(entry, Ct);
+
+        first.ShouldBe(entry with { ListedAt = first.ListedAt.ShouldNotBeNull() });
+        (await ReadAsync(Monday, Monday.AddDays(7))).ShouldBe([first]);
+    }
+
+    [Fact]
+    public async Task GivenTwoActionsWithOneListingId_WhenBothAreAdded_ThenBothAreListedByTheirTiebreak()
+    {
+        EnforcementListEntry second = Entry(Monday, tiebreak: ulong.MaxValue);
+        EnforcementListEntry first = Entry(Monday, tiebreak: 0);
+
+        await Storage.EnforcementList.TryAddAsync(second, Ct);
+        await Storage.EnforcementList.TryAddAsync(first, Ct);
+
+        (await ReadAsync(Monday, Monday.AddDays(7))).ShouldBe([first, second]);
+    }
+
+    [Fact]
+    public async Task GivenBoundsBetweenTwoMilliseconds_WhenTheListingIsRead_ThenARowIsInExactlyWhenItsTimeIs()
+    {
+        DateTimeOffset at = Monday.AddDays(1);
+        DateTimeOffset justAfter = at.AddTicks(1);
+        EnforcementListEntry row = Entry(at, sequence: QxId.MaxSequence);
+        await Storage.EnforcementList.TryAddAsync(row, Ct);
+
+        (await ReadAsync(Monday, justAfter)).ShouldBe([row]);
+        (await ReadAsync(justAfter, Monday.AddDays(2))).ShouldBeEmpty();
+        (await ReadAsync(Monday, at)).ShouldBeEmpty();
+        (await ReadAsync(at, justAfter)).ShouldBe([row]);
+        (await ReadAsync(justAfter, justAfter.AddTicks(1))).ShouldBeEmpty();
     }
 
     [Fact]

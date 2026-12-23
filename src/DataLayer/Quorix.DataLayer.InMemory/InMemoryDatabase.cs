@@ -118,6 +118,9 @@ public sealed class InMemoryDatabase
 
     internal HashSet<QxId> AgentList { get; } = [];
 
+    /// <summary>Each listed strategy and its author.</summary>
+    internal Dictionary<QxId, QxId> StrategyList { get; } = [];
+
     internal Dictionary<string, EnforcementListEntry> EnforcementList { get; } = [];
 
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];

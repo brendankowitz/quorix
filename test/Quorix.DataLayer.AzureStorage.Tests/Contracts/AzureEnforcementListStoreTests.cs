@@ -38,11 +38,51 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.ShouldBe([new(damaged.ListingId, null), new(sound.ListingId, sound)]);
+            page.Items.Select(r => (r.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
         }
         finally
         {
             await tables.EnforcementList.DeleteAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData("zzzz")]
+    [InlineData("")]
+    [InlineData(":0000000000000007:x")]
+    public async Task GivenARowWhoseKeyIsNoPlace_WhenThePageIsListed_ThenItIsNamedByItsKeyAndTheRestIsRead(string ending)
+    {
+        // Arrange
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.EnforcementList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementListStore store = new(tables);
+            EnforcementListEntry sound = Entry(Monday.AddHours(1));
+            await store.TryAddAsync(sound, Ct);
+            TableEntity stored = (await tables.EnforcementList.QueryAsync<TableEntity>(cancellationToken: Ct).ToListAsync(Ct)).Single();
+            string key = stored.RowKey[..12] + ending;
+            await tables.EnforcementList.AddEntityAsync(new TableEntity(stored.PartitionKey, key), Ct);
+
+            // Act
+            Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
+
+            // Assert
+            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, sound.ListingId, sound)], ignoreOrder: true);
+        }
+        finally
+        {
+            await tables.EnforcementList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void GivenAnEntry_WhenItsKeyIsMade_ThenTheKeyHoldsNothingOfTheAction()
+    {
+        EnforcementListEntry entry = Entry(Monday);
+
+        string key = OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak);
+
+        key.ShouldBe($"{ulong.MaxValue - entry.ListingId.Value:X16}:0000000000000007");
     }
 }

@@ -70,6 +70,14 @@ public sealed class InMemoryStrategyStore(InMemoryDatabase database) : IStrategy
         }
     }
 
+    public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(Paging.Read("strategies", _db.Strategies.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);

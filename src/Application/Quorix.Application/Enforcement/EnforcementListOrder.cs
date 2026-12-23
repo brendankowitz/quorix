@@ -34,9 +34,9 @@ public sealed partial class EnforcementListOrder(IHashKeyStore keys, ILogger<Enf
         return new DateTimeOffset(day.AddDays(-sinceMonday), TimeSpan.Zero);
     }
 
-    /// <summary>The listing ID of the action decided at <paramref name="startsAt"/>.</summary>
+    /// <summary>The place of the action decided at <paramref name="startsAt"/>.</summary>
     /// <exception cref="EnforcementListKeyDamagedException">The stored key cannot be read. It is not replaced: a new key would place listed actions a second time.</exception>
-    public async Task<QxId> ListingIdAsync(QxId actionId, DateTimeOffset startsAt, CancellationToken cancellationToken)
+    public async Task<EnforcementListPlace> PlaceAsync(QxId actionId, DateTimeOffset startsAt, CancellationToken cancellationToken)
     {
         byte[] key = Volatile.Read(ref _key) ?? await LoadAsync(cancellationToken);
         byte[] id = new byte[sizeof(ulong)];
@@ -46,7 +46,8 @@ public sealed partial class EnforcementListOrder(IHashKeyStore keys, ILogger<Enf
         ulong weekMilliseconds = (ulong)TimeSpan.FromDays(WeekDays).TotalMilliseconds;
         long offset = (long)(BinaryPrimitives.ReadUInt64BigEndian(hash) % weekMilliseconds);
         ushort low = BinaryPrimitives.ReadUInt16BigEndian(hash.AsSpan(sizeof(ulong)));
-        return QxId.Create(WeekOf(startsAt).ToUnixTimeMilliseconds() + offset, low >> QxId.SequenceBits, low & QxId.MaxSequence);
+        QxId listingId = QxId.Create(WeekOf(startsAt).ToUnixTimeMilliseconds() + offset, low >> QxId.SequenceBits, low & QxId.MaxSequence);
+        return new EnforcementListPlace(listingId, BinaryPrimitives.ReadUInt64BigEndian(hash.AsSpan(sizeof(ulong) + sizeof(ushort))));
     }
 
     private async Task<byte[]> LoadAsync(CancellationToken cancellationToken)
@@ -74,3 +75,6 @@ public sealed partial class EnforcementListOrder(IHashKeyStore keys, ILogger<Enf
     [LoggerMessage(EventId = 3123, Level = LogLevel.Warning, Message = "Enforcement ledger: no order key was stored, so a new one was. Expected once, on first use. At any other time the old key was deleted: follow the lost-key steps in the safety and enforcement feature document.")]
     private static partial void LogKeyCreated(ILogger logger);
 }
+
+/// <summary>Where an action goes in the listing: <see cref="EnforcementListEntry.ListingId"/> and <see cref="EnforcementListEntry.Tiebreak"/>.</summary>
+public readonly record struct EnforcementListPlace(QxId ListingId, ulong Tiebreak);

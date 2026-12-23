@@ -17,20 +17,23 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
     /// <summary>The one listing partition.</summary>
     public const string Partition = "all";
 
-    private const int ReverseLength = 16;
+    // The length of each half of a row key: 16 hex digits, on either side of a colon.
+    private const int HexLength = 16;
 
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     public async Task<WriteOutcome> TryAddAsync(EnforcementListEntry entry, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        TableEntity row = new TableEntity(Partition, OrderKeys.EnforcementList(entry.ListingId, entry.ActionId))
+        TableEntity row = new TableEntity(Partition, OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak))
         {
             ["i"] = entry.ActionId.ToString(),
             ["sj"] = entry.Subject.ToString(),
             ["st"] = (int)entry.Step,
             ["o"] = entry.OwnerId?.ToString(),
-            ["la"] = Values.Ticks(entry.ListedAt),
+
+            // Only for a rebuilt row: otherwise the service Timestamp of the insert is the time (Values.ListedAt).
+            ["lt"] = entry.ListedAt is { } listedAt ? Values.Ticks(listedAt) : null,
         }.Pruned();
         return await _tables.EnforcementList.TryAddAsync(row, cancellationToken) is null ? WriteOutcome.AlreadyExists : WriteOutcome.Created;
     }
@@ -43,19 +46,27 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
         return new Page<StoredEnforcementListEntry>([.. page.Items.Select(Read)], page.ContinuationToken);
     }
 
-    // The order comes from the key, so it holds for a row whose properties are damaged too.
+    // The place comes from the key, so it holds for a row whose properties are damaged too.
     private static StoredEnforcementListEntry Read(TableEntity row)
     {
-        ulong reversed = ulong.Parse(row.RowKey.AsSpan(0, ReverseLength), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        if (row.RowKey.Length != (2 * HexLength) + 1 || row.RowKey[HexLength] != ':'
+            || !TryHex(row.RowKey.AsSpan(0, HexLength), out ulong reversed) || !TryHex(row.RowKey.AsSpan(HexLength + 1), out ulong tiebreak))
+        {
+            return new(row.RowKey, null, null);
+        }
+
         QxId listingId = new(ulong.MaxValue - reversed);
         try
         {
-            return new(listingId, new EnforcementListEntry(
-                listingId, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.Time(row, "la")));
+            return new(row.RowKey, listingId, new EnforcementListEntry(
+                listingId, tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)));
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
         {
-            return new(listingId, null);
+            return new(row.RowKey, listingId, null);
         }
     }
+
+    private static bool TryHex(ReadOnlySpan<char> digits, out ulong value) =>
+        ulong.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
 }

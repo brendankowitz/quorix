@@ -13,7 +13,7 @@ internal sealed class CapturingLogger<T> : ILogger<T>
 
     public IReadOnlyList<(LogLevel Level, EventId EventId, string Message)> Entries { get { lock (_gate) { return [.. _entries]; } } }
 
-    /// <summary>The exceptions handed to the logger, whose messages may hold agent text.</summary>
+    /// <summary>The exceptions passed to the log, which a sink would write out with their messages.</summary>
     public IReadOnlyList<Exception> Exceptions { get { lock (_gate) { return [.. _exceptions]; } } }
 
     public IDisposable? BeginScope<TState>(TState state)

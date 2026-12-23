@@ -105,7 +105,7 @@ public sealed class EnforcementListEndpointTests
         {
             NodeRef subject = new(NodeType.Agent, QxId.Create(at, 1, i));
             EnforcementAction ban = new(QxId.Create(at, 2, i), subject, SanctionStep.AgentBan, "fund_extraction", [subject], DecisionMaker.Human, [QxId.Create(at, 3, i)], at, null, AppealState.None, null);
-            EnforcementListEntry row = new(QxId.Create(at, 4, i), ban.Id, subject, ban.Step, QxId.Create(at, 5, i), at);
+            EnforcementListEntry row = new(QxId.Create(at, 4, i), 0, ban.Id, subject, ban.Step, QxId.Create(at, 5, i), at);
             (await list.TryAddAsync(row, Ct)).ShouldBe(WriteOutcome.Created);
             (await enforcement.AppendAsync(ban, Ct)).ShouldBe(WriteOutcome.Created);
             rows.Add(row);

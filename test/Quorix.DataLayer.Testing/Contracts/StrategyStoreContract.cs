@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -49,6 +50,26 @@ public abstract class StrategyStoreContract(IStorageFactory factory) : StorageCo
         replay.ShouldBe(WriteOutcome.AlreadyExists);
         changed.ShouldBe(WriteOutcome.Conflict);
         (await Store.GetAsync(strategy.Id, null, Ct))!.Name.ShouldBe(strategy.Name);
+    }
+
+    [Fact]
+    public async Task GivenStrategiesWithSeveralVersionsAndAScorecard_WhenIdsAreListedInSmallPages_ThenEachComesBackOnce()
+    {
+        // Arrange
+        Strategy revised = Samples.Strategy();
+        Strategy single = Samples.Strategy();
+        await Store.PublishAsync(revised, Samples.Hash("v1"), Ct);
+        await Store.PublishAsync(revised.Revise(s => s with { ForkOf = null, BecauseOf = [] }, Samples.Now.AddDays(1)), Samples.Hash("v2"), Ct);
+        await Store.SaveScorecardAsync(Samples.Scorecard(revised.Id, revised.Context, 0.2), null, Ct);
+        await Store.PublishAsync(single, Samples.Hash("v1"), Ct);
+
+        // Act
+        List<QxId> listed = await Equivalence.ReadAllAsync(t => Store.ListStrategyIdsAsync(2, t, Ct));
+
+        // Assert
+        listed.Count(id => id == revised.Id).ShouldBe(1);
+        listed.Count(id => id == single.Id).ShouldBe(1);
+        await Should.ThrowAsync<ArgumentException>(() => Store.ListStrategyIdsAsync(1, "not-a-token", Ct));
     }
 
     [Fact]

@@ -15,7 +15,7 @@ namespace Quorix.Application.Writes;
 /// and is idempotent, so the API and a replaying worker can both run it. Edge times are the node's acceptance time, so
 /// replays write identical edges.
 /// </summary>
-public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings, ILearningListStore learningList, MarketRegistry markets)
+public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingReconciler listings, ILearningListStore learningList, IStrategyListStore strategyList, MarketRegistry markets)
 {
     public async Task ProjectThesisAsync(Thesis thesis, CancellationToken cancellationToken)
     {
@@ -83,6 +83,9 @@ public sealed class Projector(IEdgeStore edges, IDueClaimStore due, ListingRecon
         {
             await edges.AddAsync(new Edge(EdgeType.BecauseOf, node, reason, strategy.PublishedAt, null), cancellationToken);
         }
+
+        // Every version, not only the first: a later one repairs rows the first left out.
+        await strategyList.TryAddAsync(strategy.Id, strategy.AgentId, cancellationToken);
     }
 
     public async Task ProjectCritiqueAsync(Critique critique, CancellationToken cancellationToken)

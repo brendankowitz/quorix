@@ -33,7 +33,7 @@ public sealed class EnforcementListViewTests
         host.Time.Advance(EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(7).AddTicks(-1) - host.Time.GetUtcNow());
         EnforcementView open = await ReadAsync(host);
 
-        host.Time.Advance(TimeSpan.FromTicks(1));
+        host.Time.Advance(TimeSpan.FromTicks(1) + GetEnforcementViewHandler.SettleTime);
         EnforcementView closed = await ReadAsync(host);
 
         open.Items.ShouldBeEmpty();
@@ -285,7 +285,7 @@ public sealed class EnforcementListViewTests
                 await host.Enforcement.AppendAsync(action, Ct);
             }
 
-            await host.EnforcementList.TryAddAsync(new(QxId.Create(week.AddDays(6).AddMinutes(-i).ToUnixTimeMilliseconds(), 0, 0), action.Id, subject, action.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
+            await host.EnforcementList.TryAddAsync(new(QxId.Create(week.AddDays(6).AddMinutes(-i).ToUnixTimeMilliseconds(), 0, 0), 0, action.Id, subject, action.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
         }
 
         NextWeek(host);
@@ -363,6 +363,20 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
+    public async Task GivenAWeekThatHasJustEnded_WhenTheLedgerIsRead_ThenItShowsOnlyOnceSanctionsInProgressHaveSettled()
+    {
+        using TestHost host = new();
+        await RecordAsync(host, SanctionStep.AgentBan, null);
+        host.Time.Advance(EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(7) + GetEnforcementViewHandler.SettleTime - TimeSpan.FromTicks(1) - host.Time.GetUtcNow());
+
+        IReadOnlyList<EnforcementListItem> before = (await ReadAsync(host)).Items;
+        host.Time.Advance(TimeSpan.FromTicks(1));
+        IReadOnlyList<EnforcementListItem> after = (await ReadAsync(host)).Items;
+
+        (before.Count, after.Count).ShouldBe((0, 1));
+    }
+
+    [Fact]
     public async Task GivenManyFailedSanctionsInARow_WhenTheCursorsAreFollowed_ThenTheActionBehindThemIsReached()
     {
         // Arrange: more failed rows than one page looks up, then one ban.
@@ -372,7 +386,7 @@ public sealed class EnforcementListViewTests
         for (int i = 0; i <= failed; i++)
         {
             EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.AgentBan, null, host.Time.GetUtcNow());
-            await host.EnforcementList.TryAddAsync(new(QxId.Create(end.AddMinutes(-i).ToUnixTimeMilliseconds(), 0, 0), action.Id, action.Subject, action.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
+            await host.EnforcementList.TryAddAsync(new(QxId.Create(end.AddMinutes(-i).ToUnixTimeMilliseconds(), 0, 0), 0, action.Id, action.Subject, action.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
             if (i == failed)
             {
                 await host.Enforcement.AppendAsync(action, Ct);
@@ -398,9 +412,10 @@ public sealed class EnforcementListViewTests
     }
 
     [Theory]
-    [InlineData(true, 3124)]
-    [InlineData(false, 3125)]
-    public async Task GivenADamagedRowOrHistory_WhenTheLedgerIsRead_ThenItIsLoggedAndTheRestShows(bool row, int logged)
+    [InlineData(true, false, 3124)]
+    [InlineData(true, true, 3124)]
+    [InlineData(false, false, 3125)]
+    public async Task GivenADamagedRowOrHistory_WhenTheLedgerIsRead_ThenItIsLoggedAndTheRestShows(bool row, bool key, int logged)
     {
         CapturingLogger<GetEnforcementViewHandler> logger = new();
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
@@ -410,6 +425,7 @@ public sealed class EnforcementListViewTests
         if (row)
         {
             host.EnforcementList.DamagedAction = damaged.Id;
+            host.EnforcementList.DamagedKey = key;
         }
         else
         {
@@ -503,7 +519,7 @@ public sealed class EnforcementListViewTests
 
     private static async Task ListAsync(TestHost host, EnforcementAction action, QxId? ownerId, DateTimeOffset listedAt)
     {
-        QxId listingId = await new EnforcementListOrder(host.HashKeys, NullLogger<EnforcementListOrder>.Instance).ListingIdAsync(action.Id, action.StartsAt, Ct);
-        await host.EnforcementList.TryAddAsync(new(listingId, action.Id, action.Subject, action.Step, ownerId, listedAt), Ct);
+        EnforcementListPlace place = await new EnforcementListOrder(host.HashKeys, NullLogger<EnforcementListOrder>.Instance).PlaceAsync(action.Id, action.StartsAt, Ct);
+        await host.EnforcementList.TryAddAsync(new(place.ListingId, place.Tiebreak, action.Id, action.Subject, action.Step, ownerId, listedAt), Ct);
     }
 }
