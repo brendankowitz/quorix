@@ -22,12 +22,13 @@ public sealed class PeerScoresTests
         from thesis in Gen.Int[1, 3]
         from claim in Gen.Int[1, 6]
         from start in Gen.Int[0, 12]
-        from length in Gen.Int[0, 25]
+        from end in Gen.Int[0, 3].Select(i => new[] { 0, 14, 20, 30 }[i])
         from probability in Gen.Int[0, 10_000]
         from outcome in Gen.Bool
-        from flags in Gen.Int[0, 7]
-        select Claim(agent, (agent * 10) + thesis, claim, probability, outcome, owner: (agent + 1) / 2, start: start, days: length,
-            weight: (flags & 1) == 0 ? 1_000 : 100, instrument: (flags & 2) == 0 ? Ko : Pep, metric: (flags & 4) == 0 ? "price" : "revenue");
+        from flags in Gen.Int[0, 31]
+        select Claim(agent, (agent * 10) + thesis, claim, probability, outcome, owner: (agent + 1) / 2, start: start, days: Math.Max(0, end - start),
+            weight: (flags & 1) == 0 ? 1_000 : 100, instrument: (flags & 2) == 0 ? Ko : Pep, metric: (flags & 4) == 0 ? "price" : "revenue",
+            target: (flags & 8) == 0 ? 70 : 80, test: flags >= 28 ? ClaimTest.Touch : ClaimTest.At);
 
     [Fact]
     public void GivenComparableClaimsOfAnotherOwner_WhenScored_ThenEachIsMeasuredAgainstTheOther()
@@ -78,11 +79,11 @@ public sealed class PeerScoresTests
     [Fact]
     public void GivenClaimsWithoutAComparison_WhenAddedToARecord_ThenOnlyTheirNumberChanges()
     {
-        // Arrange: the added claim's window overlaps both of the agent's others by half, but starts long before or after the other owner's.
+        // Arrange: the added claim's window overlaps both of the agent's others by half, but nobody else has its deadline.
         PeerClaim[] record =
         [
             Claim(1, 11, 1, 8_000, true, start: 0, days: 20), Claim(1, 12, 2, 7_000, false, start: 20, days: 20),
-            Claim(2, 21, 3, 6_000, true, start: -2, days: 20), Claim(2, 22, 4, 6_000, true, start: 22, days: 20),
+            Claim(2, 21, 3, 6_000, true, start: -2, days: 22), Claim(2, 22, 4, 6_000, true, start: 22, days: 18),
         ];
 
         // Act
@@ -431,21 +432,58 @@ public sealed class PeerScoresTests
     }
 
     [Theory]
-    [InlineData(1_000, 0)] // the same view: neither knew more
-    [InlineData(9_000, 2)] // opposed views, although both are stated at 90%
-    public void GivenTheSameEventWordedTheOtherWay_WhenScored_ThenTheSpreadFollowsWhatEachSaidOfTheOutcome(int others, int apart)
+    [InlineData("70.00", ComparisonOp.Gt, 30, "price", true)]
+    [InlineData("70.000001", ComparisonOp.Gt, 30, "price", false)]
+    [InlineData("70", ComparisonOp.Ge, 30, "price", false)]
+    [InlineData("70", ComparisonOp.Lt, 30, "price", false)]
+    [InlineData("70", ComparisonOp.Gt, 31, "price", false)] // another deadline
+    [InlineData("70", ComparisonOp.Gt, 30, "revenue", false)]
+    public void GivenAnotherOwnersClaim_WhenScored_ThenItIsComparedOnlyWhenItAsksTheSameQuestion(string target, ComparisonOp op, int days, string metric, bool compared) =>
+        PeerScores.Compute(
+        [
+            Claim(1, 11, 1, 8_000, true),
+            Claim(2, 21, 2, 5_000, true, days: days, metric: metric, op: op, target: decimal.Parse(target, System.Globalization.CultureInfo.InvariantCulture)),
+        ]).ShouldAllBe(s => s.ComparedClaims == (compared ? 1 : 0));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GivenTouchOrTextClaims_WhenScored_ThenTheyAreOnlyCountedAndMakeNoLaterClaimARepeat(bool touch)
     {
-        // Arrange: the agent's "above" at 90% comes true, so the other owner's "below" does not.
-        PeerClaim[] claims = [.. Enumerable.Range(0, 2).SelectMany(i => (PeerClaim[])[
-            Claim(1, 10 + i, 10 + i, 9_000, true, start: i * 500),
-            Claim(2, 20 + i, 20 + i, others, false, start: i * 500)])];
+        // Arrange: the same claims by two owners, each followed by one judged at its deadline on a comparable window.
+        PeerClaim[] claims = [.. Compared([Claim(1, 11, 1, 9_000, true, test: ClaimTest.Touch), Claim(1, 12, 2, 8_000, true, start: 5), Alone(1, 50, 8_000, true)])];
+        if (!touch)
+        {
+            claims = [.. claims.Select(c => c.Question!.Test == ClaimTest.Touch ? c with { Question = null } : c)];
+        }
 
         // Act
-        ScoreInterval interval = Of(1, claims).Interval!;
+        AgentPeerScore score = Of(1, claims);
 
         // Assert
-        (interval.High - interval.Score).ShouldBe(6.313752 * 100 * apart * Math.Log(9) * 0.3 / Math.Sqrt(2), 1e-3);
-        Leaderboard.IsRanked(interval.Low).ShouldBeFalse();
+        (score.Claims, score.ComparedClaims, score.Observations).ShouldBe((3, 2, 2));
+        score.Interval!.Score.ShouldBe(100 * Math.Log(1.6), 1e-9);
+    }
+
+    // Whoever rightly states 95% on an easy target would otherwise beat whoever rightly states 50% on a hard one.
+    [Theory]
+    [InlineData(60, 30)] // an easier target
+    [InlineData(70, 15)] // the same one, over less time
+    public void GivenAnAgentWithoutSkillThatPicksEasierQuestions_WhenScored_ThenItGainsNothing(int target, int days)
+    {
+        // Arrange: both agents always state the true probability. The first one also answers each of the other's questions.
+        PeerClaim[] claims = [.. Enumerable.Range(0, 100).SelectMany(i => (PeerClaim[])[
+            Claim(1, 100 + i, 100 + i, 9_500, i % 20 != 0, start: i * 40, days: days, target: target),
+            Claim(1, 100 + i, 300 + i, 5_000, i % 2 == 0, start: i * 40),
+            Claim(2, 500 + i, 500 + i, 5_000, i % 2 == 0, start: i * 40)])];
+
+        // Act
+        AgentPeerScore score = Of(1, claims);
+
+        // Assert
+        (score.Claims, score.ComparedClaims).ShouldBe((200, 100));
+        score.Interval.ShouldBe(new ScoreInterval(0, 0, 0));
+        Leaderboard.IsRanked(score.Interval!.Low).ShouldBeFalse();
     }
 
     [Theory]
@@ -485,17 +523,14 @@ public sealed class PeerScoresTests
     }
 
     [Theory]
-    [InlineData(3, 30, true)] // a tenth of the window
-    [InlineData(4, 30, false)]
-    [InlineData(4, 40, true)] // a tenth of the longer one
-    [InlineData(15, 30, false)] // halfway through, and comparable for every other use
-    public void GivenAClaimMadeLater_WhenScored_ThenItIsComparedOnlyWithinATenthOfTheLongerWindow(int daysLater, int days, bool compared)
-    {
-        IReadOnlyList<AgentPeerScore> scores = PeerScores.Compute([Claim(1, 11, 1, 6_000, true), Claim(2, 21, 2, 9_000, true, start: daysLater, days: days)]);
-
-        ComparableClaims.AreComparable(Claim(1, 11, 1, 6_000, true).Window, Claim(2, 21, 2, 9_000, true, start: daysLater, days: days).Window).ShouldBeTrue();
-        scores.ShouldAllBe(s => s.ComparedClaims == (compared ? 1 : 0));
-    }
+    [InlineData(3, true)] // a tenth of the window
+    [InlineData(4, false)]
+    [InlineData(-3, true)] // a tenth of the longer one
+    [InlineData(-4, false)]
+    [InlineData(15, false)] // halfway through
+    public void GivenTheSameQuestionAskedLater_WhenScored_ThenItIsComparedOnlyWithinATenthOfTheLongerWindow(int daysLater, bool compared) =>
+        PeerScores.Compute([Claim(1, 11, 1, 6_000, true), Claim(2, 21, 2, 9_000, true, start: daysLater, days: 30 - daysLater)])
+            .ShouldAllBe(s => s.ComparedClaims == (compared ? 1 : 0));
 
     [Fact]
     public void GivenAnAgentThatClaimsHalfwayThroughAnothersWindows_WhenAdded_ThenItGetsNothingAndTheOtherKeepsItsScore()
@@ -660,7 +695,7 @@ public sealed class PeerScoresTests
     // The claims, each with one of agent 90 on the same window, stated at 50% unless given: then a claim's peer score is
     // its score against 50%.
     private static IEnumerable<PeerClaim> Compared(IEnumerable<PeerClaim> claims, int othersState = 5_000) =>
-        claims.SelectMany(c => new[] { c, new PeerClaim(Id(90), TestIds.Of(2, 90), new VersionRef(TestIds.Of(5, 1), 1), c.ClaimId, c.Window, new Probability(othersState), c.Outcome, 1_000) });
+        claims.SelectMany(c => new[] { c, new PeerClaim(Id(90), TestIds.Of(2, 90), new VersionRef(TestIds.Of(5, 1), 1), c.ClaimId, c.Window, c.Question, new Probability(othersState), c.Outcome, 1_000) });
 
     private static AgentPeerScore Of(int agent, IEnumerable<PeerClaim> claims) => PeerScores.Compute(claims).Single(s => s.Agent == Id(agent));
 
@@ -681,7 +716,8 @@ public sealed class PeerScoresTests
     }
 
     private static bool IsCompared(PeerClaim c, PeerClaim o) =>
-        o.Agent != c.Agent && o.Owner != c.Owner && ComparableClaims.AreComparable(c.Window, o.Window)
+        o.Agent != c.Agent && o.Owner != c.Owner && c.Window.Instrument == o.Window.Instrument && c.Window.Metric == o.Window.Metric
+        && c.Window.End == o.Window.End && c.Question == o.Question && c.Question!.Test == ClaimTest.At
         && 10 * Math.Abs((c.Window.Start - o.Window.Start).TotalDays) <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
 
     // The plain definition of separate observations: of the agent's claims in order of publication, each that is not comparable
@@ -689,7 +725,7 @@ public sealed class PeerScoresTests
     private static int[][] Observations(PeerClaim[] own, PeerClaim[] compared)
     {
         List<PeerClaim> counted = [];
-        foreach (PeerClaim claim in own.OrderBy(c => c.Window.Start).ThenBy(c => c.Thesis.Id).ThenBy(c => c.Thesis.Version).ThenBy(c => c.ClaimId))
+        foreach (PeerClaim claim in own.Where(c => c.Question!.Test == ClaimTest.At).OrderBy(c => c.Window.Start).ThenBy(c => c.Thesis.Id).ThenBy(c => c.Thesis.Version).ThenBy(c => c.ClaimId))
         {
             if (!counted.Any(c => c.Thesis != claim.Thesis && ComparableClaims.AreComparable(c.Window, claim.Window)))
             {
@@ -708,7 +744,8 @@ public sealed class PeerScoresTests
 
     private static PeerClaim Claim(
         int agent, int thesis, int claim, int bps, bool outcome,
-        int? owner = null, int version = 1, int start = 0, int days = 30, int weight = 1_000, InstrumentRef? instrument = null, string metric = "price") =>
+        int? owner = null, int version = 1, int start = 0, int days = 30, int weight = 1_000, InstrumentRef? instrument = null, string metric = "price",
+        decimal target = 70, ComparisonOp op = ComparisonOp.Gt, ClaimTest test = ClaimTest.At) =>
         new(Id(agent), TestIds.Of(2, owner ?? agent), new VersionRef(TestIds.Of(3, thesis), version), TestIds.Of(4, claim),
-            new ClaimWindow(instrument ?? Ko, metric, T0.AddDays(start), T0.AddDays(start + days)), new Probability(bps), outcome, weight);
+            new ClaimWindow(instrument ?? Ko, metric, T0.AddDays(start), T0.AddDays(start + days)), new ClaimQuestion(op, MetricValue.FromDecimal(target), test), new Probability(bps), outcome, weight);
 }

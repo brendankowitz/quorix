@@ -9,21 +9,27 @@ using Quorix.Scoring.Claims;
 namespace Quorix.Scoring.Reputation;
 
 /// <summary>
-/// Agents' peer scores over a set of scored claims. A claim scores <see cref="RelativeScores.Peer"/> against the
-/// comparable claims (<see cref="ComparableClaims"/>) of other owners' agents that were made at about the same time, where each other owner counts once, with
-/// the mean of its comparable claims: many poor claims of one owner lift nobody more than one does. Claims of the same
-/// owner are never compared. A claim with nothing to compare it with earns nothing: against a fixed 50% it would pay to
-/// state the obvious where nobody else does.
+/// Agents' peer scores over a set of scored claims. A claim scores <see cref="RelativeScores.Peer"/> against the claims
+/// of other owners' agents that ask the same question (<see cref="ClaimQuestion"/>, instrument, metric and deadline)
+/// and were made at about the same time, where each other owner counts once, with the mean of those claims: many poor
+/// claims of one owner lift nobody more than one does. Claims of the same owner are never compared. A claim with
+/// nothing to compare it with earns nothing: against a fixed 50% it would pay to state the obvious where nobody else
+/// does.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The claims of one thesis version are one observation. A claim that is comparable with an earlier claim of the
-/// agent's other versions is a repeat: it has no part in the score, its interval or the number of observations. Which
-/// claims are repeats is settled among the claims given when they are published, so nothing an agent publishes after it
-/// has seen a result, or half of one, can change what that result counts for. An earlier claim keeps its place when
-/// nobody else's is comparable with it, so that hiding another agent never turns a repeat into a claim that counts. One
-/// that is not given holds no place: a later claim counts until an earlier one that is still open resolves, and when
-/// the earlier one is inconclusive.
+/// An easier question makes for a better score, without skill: whoever rightly states 95% on an easy target beats whoever
+/// rightly states 50% on a hard one. That is why only the same question is compared. Claims judged by touch are left out:
+/// their result can be known long before the deadline, and it is not known here when. So are text claims.
+/// </para>
+/// <para>
+/// The claims of one thesis version are one observation. A claim that is comparable (<see cref="ComparableClaims"/>),
+/// whatever its target, with an earlier claim of the agent's other versions is a repeat: it has no part in the score,
+/// its interval or the number of observations. Which claims are repeats is settled among the claims given when they are
+/// published, so nothing an agent publishes after it has seen a result, or half of one, can change what that result
+/// counts for. An earlier claim keeps its place when nobody else's is comparable with it, so that hiding another agent
+/// never turns a repeat into a claim that counts. One that is not given holds no place: a later claim counts until an
+/// earlier one that is still open resolves, and when the earlier one is inconclusive.
 /// An agent's score is the mean of its observations, each the mean of its claims' weighted scores. The mean is over the
 /// number of claims, not over their weight, because a record of trivial claims only would then get its full scores back.
 /// </para>
@@ -55,7 +61,7 @@ public static class PeerScores
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
     /// a claim without weight does not count at all. The result does not depend on the order of the claims. The work
-    /// grows with the square of the claims that share instrument, metric and time, so the caller bounds those.
+    /// grows with the square of the claims that share instrument and metric, so the caller bounds those.
     /// </summary>
     /// <param name="claims">
     /// Resolved claims whose deadline has passed. The caller leaves out the others, also when they are decided already: a
@@ -67,21 +73,24 @@ public static class PeerScores
         PeerClaim[] distinct = [.. claims.Where(c => c.Weight > 0).DistinctBy(c => (c.Thesis, c.ClaimId))];
         HashSet<(VersionRef, QxId)> repeats =
         [
-            .. distinct.GroupBy(c => (c.Agent, c.Window.Instrument, c.Window.Metric)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
+            .. distinct.Where(IsComparedByRule).GroupBy(c => (c.Agent, c.Window.Instrument, c.Window.Metric)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
         ];
         return
         [
-            .. distinct.GroupBy(c => (c.Window.Instrument, c.Window.Metric))
+            .. distinct.Where(IsComparedByRule).GroupBy(c => (c.Window.Instrument, c.Window.Metric, c.Window.End, c.Question))
                 .SelectMany(Score)
+                .Concat(distinct.Where(c => !IsComparedByRule(c)).Select(c => new ScoredClaim(c, null, 0)))
                 .GroupBy(s => s.Claim.Agent)
                 .OrderBy(g => g.Key)
                 .Select(g => Summarise(g, repeats)),
         ];
     }
 
-    private static List<ScoredClaim> Score(IEnumerable<PeerClaim> comparableSubject)
+    private static bool IsComparedByRule(PeerClaim claim) => claim.Question is { Test: ClaimTest.At };
+
+    private static List<ScoredClaim> Score(IEnumerable<PeerClaim> sameQuestion)
     {
-        PeerClaim[] ordered = [.. InOrder(comparableSubject)];
+        PeerClaim[] ordered = [.. InOrder(sameQuestion)];
         DateTimeOffset[] starts = [.. ordered.Select(c => c.Window.Start)];
         double[] logScores = [.. ordered.Select(c => ClaimScores.Log(c.Probability, c.Outcome))];
         (double LogOdds, double Spread)[] stated = [.. ordered.Select(Stated)];
@@ -98,13 +107,13 @@ public static class PeerScores
         {
             PeerClaim claim = ordered[i];
 
-            // Of two comparable windows the longer is at most twice the other, so only claims starting within a fifth of
-            // this claim's own length are candidates.
+            // The deadline is the same, so the longer window is less than twice the other and only claims starting within
+            // a fifth of this claim's own length are candidates.
             TimeSpan reach = new(Length(claim.Window).Ticks * 2 / StartShare);
             for (int j = FirstAtOrAfter(starts, claim.Window.Start - reach); j < ordered.Length && starts[j] - claim.Window.Start <= reach; j++)
             {
                 PeerClaim other = ordered[j];
-                if (other.Agent != claim.Agent && owners[j] != owners[i] && MadeTogether(claim.Window, other.Window) && ComparableClaims.AreComparable(claim.Window, other.Window))
+                if (other.Agent != claim.Agent && owners[j] != owners[i] && MadeTogether(claim.Window, other.Window))
                 {
                     if (counts[owners[j]]++ == 0)
                     {

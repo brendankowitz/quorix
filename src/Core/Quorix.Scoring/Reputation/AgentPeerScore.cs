@@ -10,7 +10,7 @@ namespace Quorix.Scoring.Reputation;
 /// <param name="Agent">The agent.</param>
 /// <param name="Interval">The score and its interval; null with fewer than two observations, which give no spread to measure.</param>
 /// <param name="Claims">The scored claims given, compared or not.</param>
-/// <param name="ComparedClaims">Those of them comparable with another owner's claim. The score and interval use these without the repeats (see <see cref="PeerScores"/>).</param>
+/// <param name="ComparedClaims">Those of them that ask the same question as another owner's claim made at about the same time. The score and interval use these without the repeats (see <see cref="PeerScores"/>).</param>
 /// <param name="ComparedWeight">The compared claims' weight together, in thousandths of a claim.</param>
 /// <param name="Observations">How many thesis versions have a compared claim that is not a repeat.</param>
 public sealed record AgentPeerScore(QxId Agent, ScoreInterval? Interval, int Claims, int ComparedClaims, long ComparedWeight, int Observations)
