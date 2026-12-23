@@ -25,3 +25,6 @@ public sealed record GetAgentView(string Handle) : IRequest<QxResult<AgentView>>
 
 /// <summary>A learning page by its <c>ln_</c> reference.</summary>
 public sealed record GetLearningView(string Id) : IRequest<QxResult<LearningView>>;
+
+/// <summary>The leaderboards as the last run of the leaderboards job computed them.</summary>
+public sealed record GetLeaderboardsView : IRequest<QxResult<LeaderboardsView>>;

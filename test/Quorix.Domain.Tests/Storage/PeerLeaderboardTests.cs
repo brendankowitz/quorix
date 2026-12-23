@@ -29,6 +29,9 @@ public sealed class PeerLeaderboardTests
     [InlineData(2, 0, 100, 1)]
     [InlineData(1, 0, 1, 2)]
     [InlineData(0, 2, 1, 0)]
+    [InlineData(0, 0, int.MinValue, 1)]
+    [InlineData(0, 0, -1, 0)]
+    [InlineData(0, 0, 0, -1)]
     public void GivenTooManyEntriesOrTotalsBelowThem_WhenABoardIsMade_ThenItIsRefused(int entries, int mostClaims, int withClaims, int eligible) =>
         Should.Throw<ArgumentException>(() => new PeerLeaderboard(
             DateTimeOffset.UnixEpoch, withClaims, eligible, Entries(entries), Counts(mostClaims)));
@@ -40,9 +43,30 @@ public sealed class PeerLeaderboardTests
         Should.Throw<ArgumentException>(() => new PeerLeaderboard(
             DateTimeOffset.UnixEpoch, 100, 100, inEntries ? [.. Entries(2), .. Entries(1)] : Entries(2), inEntries ? Counts(2) : [.. Counts(2), .. Counts(1)]));
 
+    [Theory]
+    [InlineData(1, true, 1, 1, true)] // the agent with the entry
+    [InlineData(1, false, 9, 1, false)] // it has an entry, so it is eligible
+    [InlineData(2, true, 2, 2, true)] // another agent, eligible beyond the entries
+    [InlineData(2, true, 2, 1, false)]
+    [InlineData(2, false, 2, 1, true)] // another agent, not eligible
+    [InlineData(2, false, 2, 2, false)]
+    public void GivenANamedAgent_WhenABoardIsMade_ThenTheListsAndTotalsMustAgreeOnItsEligibility(int named, bool isEligible, int withClaims, int eligible, bool accepted)
+    {
+        PeerLeaderboard Make() => new(DateTimeOffset.UnixEpoch, withClaims, eligible, Entries(1), [new AgentClaimCount(new QxId((ulong)named), 30, isEligible)]);
+
+        if (accepted)
+        {
+            Make().AgentsEligible.ShouldBe(eligible);
+        }
+        else
+        {
+            Should.Throw<ArgumentException>(Make);
+        }
+    }
+
     [Fact]
     public void GivenANegativeClaimCount_WhenItIsMade_ThenItIsRefused() =>
-        Should.Throw<ArgumentOutOfRangeException>(() => new AgentClaimCount(new QxId(1), -1));
+        Should.Throw<ArgumentOutOfRangeException>(() => new AgentClaimCount(new QxId(1), -1, false));
 
     [Fact]
     public void GivenAFullBoard_WhenItIsMade_ThenItIsAccepted() =>
@@ -51,5 +75,5 @@ public sealed class PeerLeaderboardTests
 
     private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 30, 4))];
 
-    private static ImmutableArray<AgentClaimCount> Counts(int count) => [.. Enumerable.Range(1, count).Select(i => new AgentClaimCount(new QxId((ulong)i), 30))];
+    private static ImmutableArray<AgentClaimCount> Counts(int count) => [.. Enumerable.Range(1, count).Select(i => new AgentClaimCount(new QxId((ulong)i), 30, true))];
 }
