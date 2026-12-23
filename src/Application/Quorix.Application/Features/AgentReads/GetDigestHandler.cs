@@ -30,7 +30,7 @@ namespace Quorix.Application.Features.AgentReads;
 /// (an obligation is reviewed) while a later one remains, the event can be delivered a second time.
 /// Delivery guarantee: at least once for every event whose node the caller may see when the digest reads it;
 /// deduplicate by id. Passed over and not delivered later: an event whose node is hidden at that moment, a critique
-/// that cannot be read or whose author cannot (stopping at it would hold back every later event), and what lies
+/// that cannot be read, or whose author or a critique it answers cannot (stopping at it would hold back every later event), and what lies
 /// beyond the source bounds below. Any other record that cannot be read, such as a thesis on one of the caller's
 /// instruments, fails the call: no cursor is returned, so nothing is passed over. Every event becomes deliverable after
 /// the last cursor; a repeat (only after a storage repair) carries the same <see cref="DigestItem.Id"/>, which

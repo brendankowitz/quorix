@@ -130,7 +130,7 @@ public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int Hig
 /// <remarks>
 /// <para><c>Truncated</c>: more items are ready after this page; call again with the cursor.</para>
 /// <para><c>SourcesLimited</c>: the digest looked at only part of what concerns the agent (its most recent
-/// theses, instruments and versions, and the first critiques of each thesis) or could not read a critique or its author, so other changes are not
+/// theses, instruments and versions, and the first critiques of each thesis) or could not read a critique, its author or one it answers, so other changes are not
 /// in it; read those nodes directly.</para>
 /// </remarks>
 public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
