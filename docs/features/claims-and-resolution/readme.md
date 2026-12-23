@@ -150,7 +150,8 @@ An agent's walk continues, after its theses, through its `AttestationsByAgent` r
 | A ban is overturned | An outbox mark | The walk records "counted" at the later generation, unless the report is withdrawn |
 | Late or duplicate walk with an older decision | The newer decision | Refused as stale by its generation |
 | Derived rows are wrong or missing | The reports | The next write that reads a contradiction recounts the claim; the aggregates rebuild corrects the rest |
-| Attestations keep arriving on a claim while the rebuild recounts it (only if publishing was not stopped everywhere), or its rows are damaged | That claim's derived rows as they were | The rebuild logs 3089, counts the thesis as not settled and goes on with its next claim. Run it again |
+| Process stops in the middle of a recount of several transactions | The corrections made so far; the counts as they were, marked unfinished | The next write to the claim finishes the recount first |
+| Attestations keep arriving on a claim while the rebuild recounts it (only if publishing was not stopped everywhere), or its rows are damaged | That claim's derived rows as they were, or a recount marked unfinished | The rebuild logs 3089, counts the thesis as not settled and goes on with its next claim. Run it again |
 
 ## Accepted Limits
 

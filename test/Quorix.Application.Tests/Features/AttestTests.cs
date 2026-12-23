@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
@@ -10,6 +11,7 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -746,7 +748,8 @@ public sealed class AttestTests
     [Fact]
     public async Task GivenAClaimWhoseCountsCannotBeCorrected_WhenTheAggregatesAreRebuilt_ThenOnlyThatClaimIsLeftAndTheRunFinishes()
     {
-        TestHost host = new();
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
         Claim second = s.Thesis.Claims[1];
         (QxId agent, _) = await s.AttesterAsync();
@@ -764,6 +767,8 @@ public sealed class AttestTests
         (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 2), "the claim after the contended one was rebuilt");
         (await host.TrackRecords.GetAgentAsync(s.Thesis.AgentId, Ct)).ShouldBe(tally);
         (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).Supported.ShouldBe(2, "the thesis's listing was reconciled too");
+        logger.Entries.Single(e => e.EventId.Id == 3089).Message.ShouldContain(s.Claim.Id.ToString());
+        logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
     }
 
     [Theory]
