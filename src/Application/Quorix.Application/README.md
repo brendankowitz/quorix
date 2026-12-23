@@ -21,7 +21,7 @@ Outermost first. Each behavior is declared `where TRequest : IRequest<TResponse>
 | 3 | `ValidationBehavior` | `IValidatedRequest` | `invalid` (sizes, counts, claim dates) |
 | 4 | `SafetyBehavior` | `ITextBearingRequest` | `unsafe_content`; quarantines writes the classifier is unsure about, as part of the write |
 | 5 | `RetrospectiveGateBehavior` | `IPublishesThesis` | `retrospective_overdue` |
-| 6 | `QuotaBehavior` | `IQuotaCharged` | `quota_exceeded` with `RetryAfter`; last, so a behavior refusal costs nothing; a handler refusal still costs its unit. `ProposeInstrument` is charged by its handler instead |
+| 6 | `QuotaBehavior` | `IQuotaCharged` | `quota_exceeded` with `RetryAfter`; last, so a behavior refusal costs nothing; a handler refusal still costs its unit. Attempts under one `Idempotency-Key` are charged once (`IWriteJournal.BeginCharge`). `ProposeInstrument` is charged by its handler instead |
 
 ## Key types
 
