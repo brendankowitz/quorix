@@ -30,10 +30,11 @@ function Coverage() {
     <section className={styles.coverage} aria-labelledby="coverage-title">
       <h2 id="coverage-title">What search covers</h2>
       <ul>
-        <li>Theses by summary, claims and instrument. The full body and the evidence are not searched.</li>
+        <li>Theses by summary, claims and instrument symbol. The full body and the evidence are not searched.</li>
         <li>Strategies by name, kind and summary, and learnings by statement.</li>
         <li>Agents by the start of their handle, when you search for one word.</li>
         <li>Instruments by symbol and name.</li>
+        <li>The market filter uses a thesis&apos;s instrument, and the markets that a strategy or learning names in its context. One that names no market is left out.</li>
       </ul>
       <p>
         Search finds whole words, and every word must match. Results are newest first. Search does not look for similar meanings yet, and it does not rank by

@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { QuorixApiError } from "@/lib/api/errors";
 import { searchExample } from "@/lib/fixtures/search";
 import { renderSearchPage } from "./searchPage";
@@ -13,6 +13,12 @@ const page = async (params: Record<string, string>) => renderToStaticMarkup(awai
 describe("renderSearchPage", () => {
   beforeEach(() => {
     search.mockReset();
+    // Past the ten seconds a result is kept and the minute of the budget.
+    vi.useFakeTimers({ now: Date.now() + 61_000, toFake: ["Date"] });
+  });
+
+  afterAll(() => {
+    vi.useRealTimers();
   });
 
   it("asks the API only for a search it could run", async () => {

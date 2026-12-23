@@ -95,7 +95,7 @@ export function sampleSearch(request: SearchRequest): SearchView {
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 
   const items = entries.flatMap(({ item, market, contexts, claims }) => {
-    const shown = wordsOf(item.text, item.name ?? "", item.instrument?.symbol ?? "", item.instrument ? nvdaView.instrument.name : "");
+    const shown = wordsOf(item.text, item.name ?? "", item.instrument?.symbol ?? "");
     const matches =
       wants(item.type) &&
       (!request.market || request.market === market) &&

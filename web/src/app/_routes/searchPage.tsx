@@ -1,4 +1,5 @@
 import { getQuorixApi, QuorixApiError, type DataSource } from "@/lib/api";
+import { loadSearch } from "@/lib/api/searchLoader";
 import { parseSearch } from "@/lib/api/searchRequest";
 import { SearchStart, SearchView, type SearchBasePath } from "@/views/search/SearchView";
 
@@ -14,7 +15,7 @@ export async function renderSearchPage(source: DataSource, basePath: SearchBaseP
 
   const { request } = parsed;
   try {
-    return <SearchView view={await getQuorixApi(source).search(request)} basePath={basePath} />;
+    return <SearchView view={await loadSearch(getQuorixApi(source), request)} basePath={basePath} />;
   } catch (error) {
     if (error instanceof QuorixApiError) {
       switch (error.status) {
