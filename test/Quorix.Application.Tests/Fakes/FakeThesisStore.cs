@@ -98,6 +98,12 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
     public Func<QxId, bool>? HeadLost { get; set; }
 
+    /// <summary>The versions whose row is gone while others of their thesis are still stored.</summary>
+    public Func<VersionRef, bool>? VersionLost { get; set; }
+
+    /// <summary>The versions that do not read while others of their thesis do.</summary>
+    public Func<VersionRef, bool>? FailReadingVersion { get; set; }
+
     /// <summary>When set, every read of a thesis fails with this exception.</summary>
     public Exception? FailReadingWith { get; set; }
 
@@ -122,6 +128,16 @@ internal sealed class FakeThesisStore : IThesisStore
         if (version is not null)
         {
             Interlocked.Increment(ref _versionReads);
+            VersionRef asked = new(thesisId, version.Value);
+            if (FailReadingVersion?.Invoke(asked) == true)
+            {
+                throw new InvalidDataException($"Version {version} of thesis {thesisId} does not read.");
+            }
+
+            if (VersionLost?.Invoke(asked) == true)
+            {
+                return Task.FromResult<Thesis?>(null);
+            }
         }
 
         lock (_gate)
