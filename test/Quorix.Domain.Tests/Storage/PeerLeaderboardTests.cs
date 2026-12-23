@@ -29,6 +29,9 @@ public sealed class PeerLeaderboardTests
     [InlineData(2, 0, 100, 1)]
     [InlineData(1, 0, 1, 2)]
     [InlineData(0, 2, 1, 0)]
+    [InlineData(0, 0, int.MinValue, 1)]
+    [InlineData(0, 0, -1, 0)]
+    [InlineData(0, 0, 0, -1)]
     public void GivenTooManyEntriesOrTotalsBelowThem_WhenABoardIsMade_ThenItIsRefused(int entries, int mostClaims, int withClaims, int eligible) =>
         Should.Throw<ArgumentException>(() => new PeerLeaderboard(
             DateTimeOffset.UnixEpoch, withClaims, eligible, Entries(entries), Counts(mostClaims)));

@@ -58,7 +58,7 @@ public sealed record PeerLeaderboard
         }
 
         int eligibleNamed = entries.Select(e => e.AgentId).Union(mostClaims.Where(c => c.Eligible).Select(c => c.AgentId)).Count();
-        if (agentsEligible < eligibleNamed || agentsWithClaims - agentsEligible < mostClaims.Count(c => !c.Eligible))
+        if (agentsEligible < eligibleNamed || agentsWithClaims < agentsEligible || agentsWithClaims - agentsEligible < mostClaims.Count(c => !c.Eligible))
         {
             throw new ArgumentException("The totals count every agent listed.", nameof(agentsEligible));
         }
