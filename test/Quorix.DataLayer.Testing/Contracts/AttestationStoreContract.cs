@@ -355,6 +355,20 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         (await Storage.AttestationAccuracy.GetAsync(Samples.NewId(), Ct)).ShouldBe(AttestationAccuracy.None);
     }
 
+    [Fact]
+    public async Task GivenManyClaimsOfOneAgentScoredAtOnce_WhenAllAreApplied_ThenTheTotalHoldsEveryScore()
+    {
+        // Arrange: enough to collide on the agent's one total, few enough for every writer to land within its attempts.
+        QxId agent = Samples.NewId();
+        (QxId Claim, bool Right)[] scores = [.. Enumerable.Range(0, 6).Select(i => (Samples.NewId(), i % 3 != 0))];
+
+        // Act
+        await Task.WhenAll(scores.Select(s => Task.Run(() => Storage.AttestationAccuracy.ApplyAsync(agent, s.Claim, s.Right, Ct), Ct)));
+
+        // Assert
+        (await Storage.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(6, 4));
+    }
+
     private static Attestation Report(QxId claim, QxId agent, QxId owner, AttestationStance stance) => new(
         claim,
         new VersionRef(Samples.NewId(), 1),
