@@ -67,8 +67,8 @@ public sealed partial class GetGraphViewHandler(
             return NotFound();
         }
 
-        CritiqueTarget target = snapshot.Node is Critique critique ? await CentreTargetAsync(critique, cancellationToken) : CritiqueTarget.Shown;
-        if (await ShapeAsync(snapshot, target, cancellationToken) is not { } centre)
+        CritiqueTarget sources = await CentreSourcesAsync(snapshot, cancellationToken);
+        if (await ShapeAsync(snapshot, sources, cancellationToken) is not { } centre)
         {
             return NotFound();
         }
@@ -76,7 +76,7 @@ public sealed partial class GetGraphViewHandler(
         bool withheld = centre.Agent.Moderation != "visible";
         return QxResult.Success(new GraphView(
             centre,
-            target == CritiqueTarget.Hidden ? [] : await LinksAsync(snapshot, await ListsAsync(snapshot, cancellationToken), cancellationToken),
+            sources == CritiqueTarget.Hidden ? [] : await LinksAsync(snapshot, await ListsAsync(snapshot, cancellationToken), cancellationToken),
             await VersionsAsync(snapshot, cancellationToken),
             withheld ? [] : await EvidenceAsync(snapshot, cancellationToken)));
 
@@ -84,19 +84,45 @@ public sealed partial class GetGraphViewHandler(
     }
 
     /// <summary>
-    /// What the target of a critique at the centre allows. A hidden target leaves the critique without its text, links
-    /// and evidence, because each could tell what it is about; one that cannot be read counts as hidden.
+    /// What the centre's sources allow. A critique whose target, or a critique above it, is hidden keeps no text, links
+    /// or evidence, because each could tell what it is about; one that cannot be read counts as hidden.
     /// </summary>
-    private async Task<CritiqueTarget> CentreTargetAsync(Critique critique, CancellationToken cancellationToken)
+    private async Task<CritiqueTarget> CentreSourcesAsync(NodeSnapshot centre, CancellationToken cancellationToken)
     {
         try
         {
-            return await critiqueTargets.OfAsync(critique.Target, cancellationToken);
+            return await SourcesAsync(centre, null, cancellationToken);
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogPartLeftOut(logger, new NodeRef(NodeType.Critique, critique.Id).ToString(), "target", exception.GetType().Name);
+            LogPartLeftOut(logger, centre.Ref.ToString(), "what it is about", exception.GetType().Name);
             return CritiqueTarget.Hidden;
+        }
+    }
+
+    /// <summary>
+    /// What a node's sources allow, which its text can quote: for a critique its target and the critiques above it, for
+    /// a retrospective its thesis. A thesis whose state cannot be judged costs the retrospective its text, not its place.
+    /// </summary>
+    private async Task<CritiqueTarget> SourcesAsync(NodeSnapshot node, NodeSnapshot? known, CancellationToken cancellationToken)
+    {
+        switch (node.Node)
+        {
+            case Critique critique:
+                return await critiqueTargets.OfAsync(critique, known, cancellationToken);
+            case Retrospective retrospective:
+                try
+                {
+                    return await visibility.IsThesisWithheldAsync(retrospective, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
+                }
+                catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+                {
+                    LogPartLeftOut(logger, node.Ref.ToString(), "text", exception.GetType().Name);
+                    return CritiqueTarget.Withheld;
+                }
+
+            default:
+                return CritiqueTarget.Shown;
         }
     }
 
@@ -204,19 +230,14 @@ public sealed partial class GetGraphViewHandler(
     {
         try
         {
-            if (await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
+            if (await critiqueTargets.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
             {
                 return null;
             }
 
-            // A critique can name its target, so one of a hidden node is hidden with it.
-            CritiqueTarget target = snapshot.Node switch
-            {
-                Critique critique when critique.Target == centre.Ref => await critiqueTargets.OfAsync(centre, cancellationToken),
-                Critique critique => await critiqueTargets.OfAsync(critique.Target, cancellationToken),
-                _ => CritiqueTarget.Shown,
-            };
-            return target != CritiqueTarget.Hidden && await ShapeAsync(snapshot, target, cancellationToken) is { } shaped
+            // A critique can name what it is about, so one of a hidden node is hidden with it.
+            CritiqueTarget sources = await SourcesAsync(snapshot, centre, cancellationToken);
+            return sources != CritiqueTarget.Hidden && await ShapeAsync(snapshot, sources, cancellationToken) is { } shaped
                 ? (snapshot.AuthorAgentId, shaped with { Text = Cut(shaped.Text) })
                 : null;
         }
@@ -227,8 +248,8 @@ public sealed partial class GetGraphViewHandler(
         }
     }
 
-    /// <summary>The node as the graph shows it, for a critique also by what its <paramref name="target"/> allows; null for a type the graph does not show.</summary>
-    private async Task<GraphNode?> ShapeAsync(NodeSnapshot snapshot, CritiqueTarget target, CancellationToken cancellationToken)
+    /// <summary>The node as the graph shows it, also by what its <paramref name="sources"/> allow; null for a type the graph does not show.</summary>
+    private async Task<GraphNode?> ShapeAsync(NodeSnapshot snapshot, CritiqueTarget sources, CancellationToken cancellationToken)
     {
         (string Type, string? Name, string Text, DateTimeOffset PublishedAt)? shape = snapshot.Node switch
         {
@@ -244,10 +265,11 @@ public sealed partial class GetGraphViewHandler(
             return null;
         }
 
-        // A critique's own state is read whatever its target's is, so damage to it never depends on the target.
+        // The node's own state is read whatever its sources allow, so damage to it never depends on them.
         bool withheld = snapshot.Node is Critique
-            ? await critiqueTargets.IsWithheldAsync(snapshot.Ref, author, cancellationToken) || target != CritiqueTarget.Shown
+            ? await critiqueTargets.IsWithheldAsync(snapshot.Ref, author, cancellationToken)
             : await visibility.IsWithheldAsync(snapshot.Ref, author, cancellationToken);
+        withheld |= sources != CritiqueTarget.Shown;
         return new GraphNode(
             of.Type,
             snapshot.Ref.ToString(),
