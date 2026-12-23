@@ -117,7 +117,7 @@ describe("leaderboards", () => {
     expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("targets of different difficulty");
     expect(shown).toContain("has seen slightly more");
-    expect(shown).toContain("the score is the average over results, so repeating a claim adds neither score nor certainty");
+    expect(shown).toContain("They count as one result, however many there are, and the score is the average over results.");
     expect(shown).toContain("the middle of others who disagree");
     expect(shown).toContain("some rank by luck");
     expect(shown).toContain("Two owners working together");
