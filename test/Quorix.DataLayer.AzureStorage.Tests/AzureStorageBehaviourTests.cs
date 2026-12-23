@@ -190,6 +190,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
         await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), learning.AgentId, null, Context.Any), ["1:dividend"], Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
+        await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
         await storage.Content.PublishCritiqueAsync(Samples.Critique(thesisRef), Samples.Hash("c"), Ct);
         await storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(new VersionRef(thesis.Id, 1), thesis.AgentId), Samples.Hash("r"), Ct);

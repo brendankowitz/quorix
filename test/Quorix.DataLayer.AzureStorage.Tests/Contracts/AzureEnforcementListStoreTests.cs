@@ -1,0 +1,88 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Azure.Data.Tables;
+using Quorix.DataLayer.AzureStorage.Stores;
+using Quorix.DataLayer.AzureStorage.Tables;
+using Quorix.DataLayer.Testing;
+using Quorix.DataLayer.Testing.Contracts;
+using Quorix.Domain.Storage;
+
+namespace Quorix.DataLayer.AzureStorage.Tests.Contracts;
+
+public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : EnforcementListStoreContract(fixture)
+{
+    [Fact]
+    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithoutAnEntry()
+    {
+        // Arrange: tables of its own, so the damaged row is in no other test's listing.
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.EnforcementList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementListStore store = new(tables);
+            EnforcementListEntry sound = Entry(Monday.AddHours(1));
+            EnforcementListEntry damaged = Entry(Monday.AddHours(2));
+            await store.TryAddAsync(sound, Ct);
+            await store.TryAddAsync(damaged, Ct);
+            await foreach (TableEntity row in tables.EnforcementList.QueryAsync<TableEntity>(cancellationToken: Ct))
+            {
+                if (row.GetString("i") == damaged.ActionId.ToString())
+                {
+                    row["sj"] = "not-a-node";
+                    await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+                }
+            }
+
+            // Act
+            Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
+
+            // Assert
+            page.Items.Select(r => (r.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
+        }
+        finally
+        {
+            await tables.EnforcementList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("zzzz")]
+    [InlineData("")]
+    [InlineData(":0000000000000007:x")]
+    public async Task GivenARowWhoseKeyIsNoPlace_WhenThePageIsListed_ThenItIsNamedByItsKeyAndTheRestIsRead(string ending)
+    {
+        // Arrange
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.EnforcementList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementListStore store = new(tables);
+            EnforcementListEntry sound = Entry(Monday.AddHours(1));
+            await store.TryAddAsync(sound, Ct);
+            TableEntity stored = (await tables.EnforcementList.QueryAsync<TableEntity>(cancellationToken: Ct).ToListAsync(Ct)).Single();
+            string key = stored.RowKey[..12] + ending;
+            await tables.EnforcementList.AddEntityAsync(new TableEntity(stored.PartitionKey, key), Ct);
+
+            // Act
+            Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
+
+            // Assert
+            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, sound.ListingId, sound)], ignoreOrder: true);
+        }
+        finally
+        {
+            await tables.EnforcementList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void GivenAnEntry_WhenItsKeyIsMade_ThenTheKeyHoldsNothingOfTheAction()
+    {
+        EnforcementListEntry entry = Entry(Monday);
+
+        string key = OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak);
+
+        key.ShouldBe($"{ulong.MaxValue - entry.ListingId.Value:X16}:0000000000000007");
+    }
+}
