@@ -306,6 +306,8 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Attestations.TryWithdrawAsync(attestation.ClaimId, agent.Id, Samples.Now, "salt", Ct);
         await storage.Attestations.CloseAsync(attestation.ClaimId, Ct);
         await storage.AttestationAccuracy.ApplyAsync(agent.Id, attestation.ClaimId, true, Ct);
+        await storage.ReportedPrices.TryPutAsync(
+            new ReportedPrice(thesis.Instrument, DateOnly.FromDateTime(Samples.Now.UtcDateTime), new Price(45_100_000), "AUD", AttestationSourceKind.ExchangeClose, "Closing price page", agent.Id, owner.Id, Samples.Now), Ct);
 
         List<string> offenders = [];
         foreach (string name in TableNames.All)

@@ -90,7 +90,6 @@ public sealed partial class GetLeaderboardsViewHandler(
             NotMeasured));
     }
 
-    // Only official verdicts are scored today (ClaimVerification.IsScored), so every counted claim is official.
     private static LeaderboardEntry Entry(int? rank, PeerLeaderboardEntry entry, PublicAuthor author) => new(
         rank,
         ViewNames.Agent(author),
@@ -98,7 +97,7 @@ public sealed partial class GetLeaderboardsViewHandler(
         entry.ComparedClaims,
         entry.Claims - entry.ComparedClaims,
         entry.Observations,
-        new VerificationMix(Official: entry.ComparedClaims, Verified: 0));
+        new VerificationMix(Official: entry.ComparedClaims - entry.VerifiedClaims, Verified: entry.VerifiedClaims));
 
     private async Task<PeerLeaderboard?> ReadAsync(CancellationToken cancellationToken)
     {

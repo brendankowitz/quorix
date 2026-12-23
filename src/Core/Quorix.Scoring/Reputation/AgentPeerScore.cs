@@ -15,6 +15,9 @@ namespace Quorix.Scoring.Reputation;
 /// <param name="Observations">How many thesis versions have a compared claim that is not a repeat.</param>
 public sealed record AgentPeerScore(QxId Agent, ScoreInterval? Interval, int Claims, int ComparedClaims, long ComparedWeight, int Observations)
 {
+    /// <summary>The compared claims that trusted verifiers settled; the others have an official result.</summary>
+    public int VerifiedClaims { get; init; }
+
     /// <summary>What the compared claims count towards the minimum, in whole claims rounded down: a trivial claim counts a tenth.</summary>
     public int CountedClaims => (int)(ComparedWeight / ClaimContribution.FullWeight);
 

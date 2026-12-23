@@ -204,7 +204,10 @@ public static class PeerScores
                 .Select(g => g.ToArray()),
         ];
         return new AgentPeerScore(
-            agent.Key, observations.Count < 2 ? null : Interval(observations), agent.Count(), compared.Length, compared.Sum(s => (long)s.Claim.Weight), observations.Count);
+            agent.Key, observations.Count < 2 ? null : Interval(observations), agent.Count(), compared.Length, compared.Sum(s => (long)s.Claim.Weight), observations.Count)
+        {
+            VerifiedClaims = compared.Count(s => s.Claim.Verified),
+        };
     }
 
     private static ScoreInterval Interval(List<ScoredClaim[]> groups)
