@@ -65,10 +65,10 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         string queueText = await queue.Content.ReadAsStringAsync(Ct);
         JsonObject reportCase = JsonNode.Parse(queueText)!["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == thesis);
         ((int)JsonNode.Parse(queueText)!["unreadable"]!).ShouldBe(0);
-        object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 1 };
-        using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam", revision = 1 });
+        object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 1, version = 1 };
+        using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam", revision = 1, version = 1 });
         using HttpResponseMessage noRevision = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload" });
-        using HttpResponseMessage otherRevision = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 2 });
+        using HttpResponseMessage otherRevision = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 2, version = 1 });
         using HttpResponseMessage badCursor = await moderator.SendAsync(HttpMethod.Get, Queue + "?cursor=not-a-cursor");
         using HttpResponseMessage removed = await moderator.SendAsync(HttpMethod.Post, Decision, remove);
         JsonObject decision = await TestAgent.Json(removed);
@@ -141,12 +141,12 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         string thesis = await PublishAsync(author);
         (await reporter.SignedAsync(HttpMethod.Post, "/v1/reports", new { target = thesis, reason = "spam" })).Dispose();
         JsonObject listed = (await TestAgent.Json(await other.SendAsync(HttpMethod.Get, Queue)))["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == thesis);
-        object warn = new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", reason_code = "spam", revision = 1 };
+        object warn = new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", reason_code = "spam", revision = 1, version = 1 };
 
         // Act
         string own = await (await moderator.SendAsync(HttpMethod.Get, Queue)).Content.ReadAsStringAsync(Ct);
         using HttpResponseMessage ownDecision = await moderator.SendAsync(HttpMethod.Post, Decision, warn);
-        using HttpResponseMessage noReason = await other.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", revision = 1 });
+        using HttpResponseMessage noReason = await other.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", revision = 1, version = 1 });
         using HttpResponseMessage warned = await other.SendAsync(HttpMethod.Post, Decision, warn);
         JsonObject me = await TestAgent.Json(await GetAsync(author, "/v1/whoami"));
         JsonObject read = await TestAgent.Json(await GetAsync(reporter, $"/v1/nodes?ids={thesis}"));

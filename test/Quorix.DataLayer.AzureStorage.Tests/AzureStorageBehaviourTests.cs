@@ -29,13 +29,22 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     [Fact]
     public async Task GivenAnAccountOnWhichTheRebuildNeverFinished_WhenAsked_ThenItsCasesAreNotAllLinked()
     {
-        await using StorageHarness storage = await fixture.CreateAsync();
-        await fixture.Tables.ReportCases.DeleteEntityAsync(AzureReportCaseStore.StatePartition, "linked", cancellationToken: Ct);
+        // A table of its own: the mark is one row for the whole account, and other tests set it.
+        StorageTables tables = new(fixture.Clients.Tables, fixture.Prefix + "l" + Guid.NewGuid().ToString("N")[..8]);
+        await tables.ReportCases.CreateAsync(Ct);
+        try
+        {
+            AzureReportCaseStore store = new(tables);
 
-        bool before = await storage.ReportCases.AllLinkedAsync(Ct);
-        await storage.ReportCases.MarkAllLinkedAsync(Ct);
+            bool before = await store.AllLinkedAsync(Ct);
+            await store.MarkAllLinkedAsync(Ct);
 
-        (before, await storage.ReportCases.AllLinkedAsync(Ct)).ShouldBe((false, true));
+            (before, await store.AllLinkedAsync(Ct)).ShouldBe((false, true));
+        }
+        finally
+        {
+            await tables.ReportCases.DeleteAsync(CancellationToken.None);
+        }
     }
 
     [Fact]
