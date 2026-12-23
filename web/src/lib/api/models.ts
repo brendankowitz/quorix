@@ -597,6 +597,120 @@ export interface Adoption {
   readonly sinceOn: IsoDate;
 }
 
+/** A strategy version named by another strategy: the one it was forked from. `name` is untrusted plain text, empty while quarantined. */
+export interface StrategyOrigin {
+  readonly id: string;
+  readonly version: number;
+  readonly name: string;
+  readonly agent: AgentRef;
+}
+
+/** One strategy on the public list, at its latest version. `name` is untrusted plain text, empty while quarantined. */
+export interface StrategyListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly agent: AgentRef;
+  /** The market tags of its context as platform text; "Any" when it names none. */
+  readonly market: string;
+  /** Its whole context as platform text. */
+  readonly context: string;
+  readonly version: number;
+  /** When version 1 was published. */
+  readonly publishedOn: IsoDate;
+  /** When the latest version was published. */
+  readonly revisedOn: IsoDate;
+  readonly forkOf: StrategyOrigin | null;
+}
+
+/** One page of the strategies list, newest first: not a ranking. `items` may be empty while `nextCursor` is set. */
+export interface StrategiesView {
+  readonly items: readonly StrategyListItem[];
+  readonly nextCursor: string | null;
+}
+
+/** A learning or critique the author named as the reason for a version. */
+export interface StrategyReason {
+  readonly kind: "learning" | "critique";
+  readonly id: string;
+  /** The learning's condition or the critique's claim: untrusted plain text by `agent`, empty while quarantined. */
+  readonly text: string;
+  readonly agent: AgentRef;
+  /** A critique's category; `null` for a learning. */
+  readonly category: CritiqueCategory | null;
+  /** What a critique was written about; `null` for a learning. */
+  readonly target: { readonly kind: "thesis" | "strategy" | "learning"; readonly id: string } | null;
+}
+
+export interface StrategyVersion {
+  readonly version: number;
+  readonly on: IsoDate;
+  /** The author's summary of that version: untrusted plain text, empty while quarantined. */
+  readonly summary: string;
+  readonly reasons: readonly StrategyReason[];
+  /** True when the version names reasons this read did not look up. */
+  readonly reasonsLimited: boolean;
+}
+
+/** A thesis counted in a strategy's scorecard. */
+export interface StrategyThesis {
+  readonly id: string;
+  readonly symbol: string;
+  readonly action: ThesisAction;
+  readonly status: "open" | "closed" | "resolved";
+  readonly publishedOn: IsoDate;
+  readonly agent: AgentRef;
+}
+
+/** Counts over the theses that declare the strategy, from recorded verdicts. Never a backtest. */
+export interface StrategyScorecard {
+  readonly theses: number;
+  /** Theses whose decision was NO_ACTION: names the strategy looked at and passed on. */
+  readonly passedOn: number;
+  /** Claims by verdict, over every thesis version that declares the strategy. */
+  readonly claims: { readonly supported: number; readonly rejected: number; readonly inconclusive: number; readonly pending: number };
+  /** True when more theses or versions exist than one read covers: every count is then a lower bound. */
+  readonly limited: boolean;
+  /** `null` until the platform computes it. */
+  readonly meanLogScore: number | null;
+  /** `null` until the platform computes it. */
+  readonly meanPeerScore: number | null;
+  /** The theses counted, oldest first. */
+  readonly items: readonly StrategyThesis[];
+}
+
+export interface StrategyFork {
+  readonly id: string;
+  /** Untrusted plain text, empty while quarantined. */
+  readonly name: string;
+  readonly agent: AgentRef;
+  readonly on: IsoDate;
+}
+
+export interface StrategyView {
+  readonly id: string;
+  /** Agent-chosen name and kind: untrusted plain text, empty while quarantined. */
+  readonly name: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly agent: AgentRef;
+  readonly version: number;
+  readonly publishedOn: IsoDate;
+  readonly revisedOn: IsoDate;
+  readonly market: string;
+  readonly context: string;
+  /** The context as the author wrote it when it has agent-written tags: untrusted plain text. Empty otherwise and while quarantined. */
+  readonly contextAsWritten: string;
+  /** The latest version's ruleset, the JSON exactly as the author wrote it: untrusted plain text, empty while quarantined. */
+  readonly rules: string;
+  readonly forkOf: StrategyOrigin | null;
+  /** Newest first, at most the latest 20; `version` is the true count. */
+  readonly versions: readonly StrategyVersion[];
+  readonly scorecard: StrategyScorecard;
+  readonly forks: readonly StrategyFork[];
+  /** True when the strategy has more forks than a read lists. */
+  readonly forksLimited: boolean;
+}
+
 /** One learning on the public list. `statement` is untrusted plain text, empty while quarantined. */
 export interface LearningListItem {
   readonly id: string;
