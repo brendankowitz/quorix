@@ -172,6 +172,8 @@ public sealed class EnforcementListTests
         (await ListedAsync(host)).ShouldHaveSingleItem().OwnerId.ShouldBeNull();
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, 3120));
+        message.ShouldContain(nameof(InvalidDataException));
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold agent text");
         message.ShouldContain(new NodeRef(NodeType.EnforcementAction, action.Id).ToString());
     }
 
@@ -256,23 +258,76 @@ public sealed class EnforcementListTests
     {
         CapturingLogger<RebuildEnforcementListHandler> logger = new();
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildEnforcementListHandler>>());
-        IReadOnlyList<QxId> actions = await RecordAsync(host, 2);
+        EnforcementAction damaged = Recorded(new NodeRef(NodeType.Agent, TestHost.NewId()), rowUnreadable ? host.Time.GetUtcNow() : DateTimeOffset.UnixEpoch.AddDays(-30));
+        await host.Enforcement.AppendAsync(damaged, Ct);
+        QxId sound = (await RecordAsync(host, 1)).Single();
         if (rowUnreadable)
         {
-            host.Enforcement.DamagedAction = actions[0];
-        }
-        else
-        {
-            host.EnforcementList.FailNextAdd = new InvalidOperationException("The action is malformed.");
+            host.Enforcement.DamagedAction = damaged.Id;
         }
 
         JobRun run = (await host.SendAsync(new RebuildEnforcementList())).Value;
 
         run.ShouldBe(new JobRun(2, true));
-        (await ListedAsync(host)).ShouldHaveSingleItem().ActionId.ShouldBe(actions[1]);
+        (await ListedAsync(host)).ShouldHaveSingleItem().ActionId.ShouldBe(sound);
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, 3121));
-        message.ShouldContain(new NodeRef(NodeType.EnforcementAction, actions[0]).ToString());
+        message.ShouldContain(new NodeRef(NodeType.EnforcementAction, damaged.Id).ToString());
+        message.ShouldContain(rowUnreadable ? "unreadable row" : nameof(ArgumentOutOfRangeException));
+        logger.Exceptions.ShouldBeEmpty("an exception's message can hold agent text");
+    }
+
+    [Fact]
+    public async Task GivenAListWriteThatFailsLikeDamagedData_WhenTheRebuildRuns_ThenTheRunStopsAndTheNextOneListsTheAction()
+    {
+        CapturingLogger<RebuildEnforcementListHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildEnforcementListHandler>>());
+        IReadOnlyList<QxId> actions = await RecordAsync(host, 2);
+        host.EnforcementList.FailNextAdd = new InvalidOperationException("The table refused the row.");
+
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new RebuildEnforcementList()));
+        JobRun run = (await host.SendAsync(new RebuildEnforcementList())).Value;
+
+        run.ShouldBe(new JobRun(2, true));
+        (await ListedAsync(host)).Select(e => e.ActionId).ShouldBe(actions, ignoreOrder: true);
+        logger.Entries.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAnotherRunThatMovesThePosition_WhenAPageIsDone_ThenThisRunStopsUnfinishedAndLeavesThatPosition()
+    {
+        // Arrange: pages of 100; the other run saves while this one is on its first page.
+        using TestHost host = new();
+        await RecordAsync(host, 110);
+        host.EnforcementList.BeforeNextAdd = () => host.Checkpoints.SaveAsync(RebuildEnforcementListHandler.Job, "elsewhere", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildEnforcementList())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(100, false));
+        (await ListedAsync(host)).Count.ShouldBe(100);
+        (await host.Checkpoints.GetAsync(RebuildEnforcementListHandler.Job, Ct))!.Value.ShouldBe("elsewhere");
+    }
+
+    [Fact]
+    public async Task GivenTwoPages_WhenTheRebuildReadsTheSecond_ThenThePositionAfterTheFirstIsAlreadySaved()
+    {
+        using TestHost host = new();
+        IReadOnlyList<QxId> actions = await RecordAsync(host, 110);
+        string? saved = null;
+        string? second = null;
+        host.Enforcement.BeforeListAll = async token =>
+        {
+            second = token;
+            saved = (await host.Checkpoints.GetAsync(RebuildEnforcementListHandler.Job, Ct))?.Value;
+        };
+
+        (await host.SendAsync(new RebuildEnforcementList())).Value.ShouldBe(new JobRun(110, true));
+
+        second.ShouldNotBeNull();
+        saved.ShouldBe(second);
+        (await ListedAsync(host)).Select(e => e.ActionId).ShouldBe(actions, ignoreOrder: true);
     }
 
     [Fact]
@@ -314,6 +369,7 @@ public sealed class EnforcementListTests
         host.Enforcement.All.ShouldHaveSingleItem();
         (await ListedAsync(host)).ShouldBeEmpty();
         logger.Entries.Count.ShouldBe(2);
+        logger.Exceptions.ShouldBeEmpty("only the exception's type is logged");
         logger.Entries.ShouldAllBe(e => e.Level == LogLevel.Error && e.EventId.Id == 3122
             && e.Message.Contains(new NodeRef(NodeType.EnforcementAction, fixedAs.ActionId).ToString(), StringComparison.Ordinal)
             && e.Message.Contains(RebuildEnforcementListHandler.Job, StringComparison.Ordinal));

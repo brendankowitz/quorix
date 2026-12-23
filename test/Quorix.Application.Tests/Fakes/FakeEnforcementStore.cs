@@ -105,13 +105,21 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>An action whose row <see cref="ListAllAsync"/> returns as damaged.</summary>
     public QxId? DamagedAction { get; set; }
 
-    public Task<Page<StoredEnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <summary>Runs before each <see cref="ListAllAsync"/> read, with its token.</summary>
+    public Func<string?, Task>? BeforeListAll { get; set; }
+
+    public async Task<Page<StoredEnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ListAllReads++;
+        if (BeforeListAll is { } before)
+        {
+            await before(continuationToken);
+        }
+
         if (EmptyPages > 0 && continuationToken is null or "empty")
         {
             EmptyPages--;
-            return Task.FromResult(new Page<StoredEnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty"));
+            return new Page<StoredEnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty");
         }
 
         string? token = continuationToken == "after-empty" ? null : continuationToken;
@@ -120,7 +128,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         StoredEnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))
             .Select(a => new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a.Id == DamagedAction ? null : a))];
         int next = offset + items.Length;
-        return Task.FromResult(new Page<StoredEnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+        return new Page<StoredEnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null);
     }
 
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>

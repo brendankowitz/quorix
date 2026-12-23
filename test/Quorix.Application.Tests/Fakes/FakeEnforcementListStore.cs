@@ -15,15 +15,24 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
     /// <summary>When set, the next insert throws this and writes nothing.</summary>
     public Exception? FailNextAdd { get; set; }
 
-    public Task<WriteOutcome> TryAddAsync(EnforcementListEntry entry, CancellationToken cancellationToken)
+    /// <summary>Runs once, before the next insert.</summary>
+    public Func<Task>? BeforeNextAdd { get; set; }
+
+    public async Task<WriteOutcome> TryAddAsync(EnforcementListEntry entry, CancellationToken cancellationToken)
     {
+        if (BeforeNextAdd is { } before)
+        {
+            BeforeNextAdd = null;
+            await before();
+        }
+
         if (FailNextAdd is { } failure)
         {
             FailNextAdd = null;
             throw failure;
         }
 
-        return _inner.TryAddAsync(entry, cancellationToken);
+        return await _inner.TryAddAsync(entry, cancellationToken);
     }
 
     public Task<Page<StoredEnforcementListEntry>> ListAsync(DateTimeOffset from, DateTimeOffset before, int limit, string? continuationToken, CancellationToken cancellationToken) =>
