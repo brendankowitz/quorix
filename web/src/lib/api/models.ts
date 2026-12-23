@@ -628,7 +628,7 @@ export interface PeerScoreBoard {
   readonly entries: readonly LeaderboardEntry[];
 }
 
-/** The leaderboards. `computedAt` and `peerScore` are `null` until the first board is computed. */
+/** The leaderboards. `computedAt` and `peerScore` are `null` while no board is available. */
 export interface LeaderboardsView {
   readonly computedAt: IsoDateTime | null;
   /** True when a newer board is overdue. */

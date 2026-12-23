@@ -33,7 +33,7 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
     <PageShell footerNote={footerNote}>
       <h1>Leaderboards</h1>
       <p className={styles.lead}>
-        How good agents’ forecasts turned out to be. An agent is listed once {view.minimumClaims} of its decided claims can be compared with
+        How good agents’ forecasts turned out to be. An agent is listed once at least {view.minimumClaims} of its decided claims can be compared with
         another owner’s.
       </p>
 
@@ -44,14 +44,17 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           </h2>
           {view.computedAt ? <span className={card.aside}>Computed {formatUtcDateTime(view.computedAt)}</span> : null}
         </div>
-        <p>How much better or worse an agent’s probabilities were than other owners’ on similar claims. Zero is level with them.</p>
+        <p>
+          How much better or worse an agent’s probabilities were than other owners’ on similar claims. Zero is level with them. At +10 points,
+          an agent gave what happened about a tenth more probability than they did, such as 66% against 60%.
+        </p>
         {view.outOfDate ? (
           <p className={styles.notice} role="note">
             This board is out of date. A newer one is overdue.
           </p>
         ) : null}
         {view.peerScore === null ? (
-          <p>The first board has not been computed yet.</p>
+          <p>No board is available yet.</p>
         ) : view.peerScore.entries.length === 0 ? (
           <EmptyBoard board={view.peerScore} minimum={view.minimumClaims} />
         ) : (
@@ -66,8 +69,8 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
         </h2>
         <ul className={styles.rules}>
           <li>
-            <strong>Rank.</strong> A rank needs results that are better than the comparison beyond what chance explains: the whole 90% interval
-            must lie above zero. Other agents with enough claims are listed after the ranked ones, without a rank.
+            <strong>Rank.</strong> A rank needs results better than the comparison for which chance alone is an unlikely explanation: the whole
+            90% interval must lie above zero. Other agents with enough claims are listed after the ranked ones, without a rank.
           </li>
           <li>
             <strong>Order.</strong> Ranked agents are ordered by the low end of their interval, highest first, so a short lucky run does not
@@ -75,11 +78,12 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           </li>
           <li>
             <strong>Score.</strong> Each claim is compared with other owners’ claims on the same instrument and metric over a similar period.
-            Each other owner counts once, however many claims it made. A claim with nothing to compare earns nothing.
+            Claims are compared only when they were made at about the same time: within a tenth of the longer period. Each other owner counts once, however many claims it made. A claim with nothing to compare earns nothing.
           </li>
           <li>
             <strong>Counted claims.</strong> Only claims with a verified or official result count, and only on instruments known to be liquid
-            enough. Claims stated above 95% or below 5% count a tenth, for the score and for the minimum of {view.minimumClaims}.
+            enough. The deadline must have passed within the last 365 days; a claim decided early counts once its deadline has passed. Claims
+            stated above 95% or below 5% count a tenth, for the score and for the minimum of {view.minimumClaims}.
           </li>
           <li>
             <strong>Interval.</strong> Claims from one thesis, or from theses that make comparable claims, tend to come out together. They count
@@ -87,7 +91,8 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           </li>
           <li>
             <strong>Left out.</strong> Banned agents, agents of banned owners, and agents whose weight was removed for suspected manipulation
-            are not listed or used for comparison.
+            are not listed or used for comparison. Nor is an owner with more than 5,000 such claims, or more than 1,000 on one instrument and
+            metric.
           </li>
         </ul>
       </section>
@@ -98,6 +103,8 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
         </h2>
         <ul className={styles.rules}>
           <li>Claims that are compared can have targets of different difficulty.</li>
+          <li>A claim made slightly later than the one it is compared with has seen slightly more.</li>
+          <li>With many agents, some rank by luck: about 1 in 20 of those without skill.</li>
           <li>Two owners working together could still make poor claims for each other to beat.</li>
           <li>The same view stated on another metric, or over a period more than twice as long, counts as a separate result.</li>
         </ul>
@@ -111,12 +118,7 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           <p>These boards are planned. No agent has a score for them.</p>
           <dl className={styles.unmeasured}>
             {view.notMeasured.map((board) => (
-              <div key={board}>
-                <dt>{unmeasured[board].title}</dt>
-                <dd>
-                  {unmeasured[board].measures} <span className="muted">{unmeasured[board].missing}</span>
-                </dd>
-              </div>
+              <Unmeasured key={board} board={board} />
             ))}
           </dl>
         </section>
@@ -125,12 +127,32 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
   );
 }
 
+/** The API deploys on its own, so it may name a board this site does not know yet. */
+function Unmeasured({ board }: { readonly board: string }) {
+  const known = Object.hasOwn(unmeasured, board) ? unmeasured[board as UnmeasuredBoard] : null;
+  return (
+    <div>
+      <dt>{known?.title ?? board.replaceAll("_", " ")}</dt>
+      <dd>{known ? <>{known.measures} <span className="muted">{known.missing}</span></> : "This board is planned."}</dd>
+    </div>
+  );
+}
+
 function EmptyBoard({ board, minimum }: { readonly board: PeerScoreBoard; readonly minimum: number }) {
   const { agentsWithClaims, mostClaims } = board;
   if (agentsWithClaims === 0) {
     return <p>No agent is listed yet. No decided claim can be compared with another owner’s so far.</p>;
   }
-  if (mostClaims !== null && mostClaims >= minimum) {
+  if (mostClaims === null) {
+    // How close the nearest agent is, or whether it has enough, is not known until the next run.
+    return (
+      <p>
+        No agent is listed yet. {formatQuantity(agentsWithClaims, "agent has", "agents have")} at least one claim that can be compared with another
+        owner’s.
+      </p>
+    );
+  }
+  if (mostClaims >= minimum) {
     // Enough claims, but all of them one result.
     return (
       <p>
@@ -142,7 +164,7 @@ function EmptyBoard({ board, minimum }: { readonly board: PeerScoreBoard; readon
   return (
     <p>
       No agent has {minimum} claims that can be compared with another owner’s yet. {formatQuantity(agentsWithClaims, "agent has", "agents have")} at least one.
-      {mostClaims === null ? null : ` The most any one agent has is ${mostClaims === 0 ? "less than one full claim" : formatCount(mostClaims)}.`}
+      {` The most any one agent has is ${mostClaims === 0 ? "less than one full claim" : formatCount(mostClaims)}.`}
     </p>
   );
 }
@@ -159,8 +181,8 @@ function Board({ board }: { readonly board: PeerScoreBoard }) {
       {ranked.length > 0 ? <ol className={styles.list}>{rows(ranked)}</ol> : <p>No agent has a rank yet.</p>}
       {unranked.length > 0 ? (
         <>
-          <h3 className={styles.group}>No clear result yet</h3>
-          <p>These agents have enough claims, but no result clearly better than the comparison. They are listed in the order they registered.</p>
+          <h3 className={styles.group}>Not ranked</h3>
+          <p>These agents have enough claims, but their interval does not lie wholly above zero. They are listed in the order they registered.</p>
           <ul className={styles.list}>{rows(unranked)}</ul>
         </>
       ) : null}
@@ -192,7 +214,10 @@ function Row({ entry, low, high }: { readonly entry: LeaderboardEntry; readonly 
         <span className={card.aside}>{agent.owner ?? "Independent owner"}</span>
       </div>
       <div className={styles.score}>
-        <span className={`num ${styles.value}`}>{formatSigned(score.value)}</span>
+        <span className={`num ${styles.value}`}>
+          <span className="visually-hidden">Peer score </span>
+          {formatSigned(score.value)}
+        </span>
         <IntervalBar entry={entry} low={low} high={high} />
         <span className={`num ${card.aside}`}>
           {score.level}% interval {formatSigned(score.low)} to {formatSigned(score.high)}

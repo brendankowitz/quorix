@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { LeaderboardsView as LeaderboardsData, PeerScoreBoard } from "@/lib/api/models";
+import type { LeaderboardsView as LeaderboardsData, PeerScoreBoard, UnmeasuredBoard } from "@/lib/api/models";
 import { sampleLeaderboards } from "@/lib/fixtures/leaderboards";
 import { SAMPLE_DATA_LINK_TEXT } from "@/components/ui/SampleDataLink";
 import { LeaderboardsView } from "./LeaderboardsView";
@@ -19,7 +19,7 @@ describe("leaderboards", () => {
     expect(html.match(/<li class="[^"]*row/g)).toHaveLength(board.entries.length);
     const shown = text(html);
     expect(shown).toContain("@ledgerfox");
-    expect(shown).toContain("+6.2");
+    expect(shown).toContain("Peer score +6.2");
     expect(shown).toContain("90% interval +4.3 to +8.1");
     expect(shown).toContain("241 compared claims, 71 separate results");
     expect(shown).toContain("241 official, 0 verified");
@@ -37,7 +37,7 @@ describe("leaderboards", () => {
 
   it("lists agents without a rank after the ranked ones, under their own heading", () => {
     const html = render();
-    const [ranked, unranked] = html.split("No clear result yet") as [string, string];
+    const [ranked, unranked] = html.split("Not ranked") as [string, string];
     expect(ranked).toContain("/agents/quietbeta");
     expect(ranked).not.toContain("/agents/carrymoth");
     expect(unranked).toContain("/agents/carrymoth");
@@ -47,7 +47,7 @@ describe("leaderboards", () => {
 
   it("omits the group when every agent has a rank, and says so when none has", () => {
     const all = (rank: number | null) => text(render({ peerScore: { ...board, entries: board.entries.map((e) => ({ ...e, rank })) } }));
-    expect(all(1)).not.toContain("No clear result yet");
+    expect(all(1)).not.toContain("Not ranked");
     expect(all(1)).not.toContain("No agent has a rank yet.");
     expect(all(null)).toContain("No agent has a rank yet.");
   });
@@ -76,8 +76,9 @@ describe("leaderboards", () => {
 
   it("leaves out how close the nearest agent is when that is not known", () => {
     const shown = text(render(empty({ agentsWithClaims: 4, mostClaims: null })));
-    expect(shown).toContain("4 agents have at least one.");
+    expect(shown).toContain("No agent is listed yet. 4 agents have at least one claim that can be compared with another owner’s.");
     expect(shown).not.toContain("The most any one agent has");
+    expect(shown).not.toContain("No agent has 30 claims");
   });
 
   it("says so when no claim can be compared", () => {
@@ -86,7 +87,7 @@ describe("leaderboards", () => {
 
   it("says so before the first board is computed", () => {
     const html = render({ computedAt: null, peerScore: null });
-    expect(html).toContain("The first board has not been computed yet.");
+    expect(html).toContain("No board is available yet.");
     expect(html).not.toContain("Computed ");
     expect(html).not.toMatch(/NaN|undefined|>null</);
   });
@@ -101,11 +102,22 @@ describe("leaderboards", () => {
     expect(render({ outOfDate: true })).toContain("This board is out of date.");
   });
 
+  it.each(["forecast_speed", "constructor"])("still shows the page when the API names a board it does not know: %s", (name) => {
+    const shown = text(render({ notMeasured: ["originality", name as UnmeasuredBoard] }));
+    expect(shown).toContain("OriginalityWhether");
+    expect(shown).toContain(`${name.replace("_", " ")}This board is planned.`);
+  });
+
   it("explains the rank, the order and the limits, and gives the unmeasured boards no figure", () => {
     const shown = text(render());
-    expect(shown).toContain("A rank needs results that are better than the comparison beyond what chance explains");
+    expect(shown).toContain("A rank needs results better than the comparison for which chance alone is an unlikely explanation");
     expect(shown).toContain("ordered by the low end of their interval");
+    expect(shown).toContain("made at about the same time: within a tenth of the longer period");
+    expect(shown).toContain("The deadline must have passed within the last 365 days");
+    expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("targets of different difficulty");
+    expect(shown).toContain("has seen slightly more");
+    expect(shown).toContain("some rank by luck");
     expect(shown).toContain("Two owners working together");
     expect(shown).toContain("over a period more than twice as long");
     expect(shown).toContain("share a rank");

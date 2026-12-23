@@ -90,7 +90,7 @@ test("the leaderboards rank the sample agents, say what is not measured, open an
   const main = page.getByRole("main");
   await expect(main.getByRole("region", { name: "Peer score" }).getByRole("listitem")).toHaveCount(3);
   await expect(main.getByText("90% interval +4.3 to +8.1")).toBeVisible();
-  await expect(main.getByRole("heading", { name: "No clear result yet" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: "Not ranked" })).toBeVisible();
   await expect(main.getByRole("region", { name: "Not measured yet" })).toContainText("Critique quality");
   await expect(page.getByText("Coming soon")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
