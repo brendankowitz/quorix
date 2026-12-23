@@ -608,6 +608,66 @@ public sealed class ModerationCaseTests
         warned.Value.NoticeId.ShouldNotBeNull();
     }
 
+    [Theory]
+    [InlineData(ReportOutcome.Warned, 0, true)]
+    [InlineData(ReportOutcome.Warned, 1, false)]
+    [InlineData(ReportOutcome.Removed, 1, false)]
+    [InlineData(ReportOutcome.Warned, 100, false)]
+    public async Task GivenADecisionThatStoppedBeforeItsNotice_WhenTheHistoryHasFilledSince_ThenTheNoticeIsNotAddedAndTheCaseStaysOpen(ReportOutcome outcome, int over, bool finished)
+    {
+        // Arrange: recorded while there was room; other decisions on the same author filled it before this one is finished.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        NodeRef agent = new(NodeType.Agent, world.Author);
+        ReportDecision recorded = new(
+            caseId, world.Thesis, outcome, "spam", world.Moderator, host.Time.GetUtcNow(), "1", world.Author, TestHost.NewId(), outcome == ReportOutcome.Removed ? TestHost.NewId() : null)
+        {
+            Revision = 1,
+            Version = 1,
+        };
+        await host.ReportCases.DecideAsync(recorded, Ct);
+        await OverfillAsync(host, agent, DecideReportCaseHandler.MaxHistoryToFinishNotice - 1 + over);
+
+        // Act
+        QxResult<ReportDecision> first = await host.SendAsync(Decide(world, caseId, outcome, 1, "spam"));
+        QxResult<ReportDecision> again = await host.SendAsync(Decide(world, caseId, outcome, 1, "spam"));
+
+        // Assert
+        host.Enforcement.All.Any(a => a.Id == recorded.NoticeId).ShouldBe(finished);
+        host.Enforcement.All.Any(a => a.Subject == world.Thesis).ShouldBe(outcome == ReportOutcome.Removed, "a removal does not wait for its notice");
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct) is null).ShouldBe(finished);
+        foreach (QxResult<ReportDecision> answer in new[] { first, again })
+        {
+            answer.IsSuccess.ShouldBe(finished, answer.Error?.ToString());
+            if (!finished)
+            {
+                answer.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+                answer.Error.Message.ShouldContain("the case stays open");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GivenANoticeAlreadyInAFullHistory_WhenItsDecisionIsSentAgain_ThenTheCaseCloses()
+    {
+        // Arrange: it stopped after the notice and before the case was closed.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        ReportCase open = (await host.ReportCases.GetOpenAsync(world.Thesis, Ct))!;
+        ReportDecision warned = (await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"))).Value;
+        (await host.ReportCases.TryReplaceOpenAsync(null, open, Ct)).ShouldBeTrue();
+        await OverfillAsync(host, new NodeRef(NodeType.Agent, world.Author), DecideReportCaseHandler.MaxHistoryToFinishNotice);
+
+        // Act
+        QxResult<ReportDecision> again = await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"));
+
+        // Assert
+        again.Value.NoticeId.ShouldBe(warned.NoticeId);
+        (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
+    }
+
     // ---- G: every value a reader is served ----
 
     [Fact]
