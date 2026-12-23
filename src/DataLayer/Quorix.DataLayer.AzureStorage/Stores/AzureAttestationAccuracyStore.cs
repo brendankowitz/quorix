@@ -76,7 +76,7 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
 
     private static string Partition(QxId agentId) => $"aa:{agentId}";
 
-    private static AttestationAccuracy ToAccuracy(TableEntity row) => new(Values.Int(row, "s"), Values.Int(row, "r"));
+    private static AttestationAccuracy ToAccuracy(TableEntity row) => new(Values.Count(row, "s"), Values.Count(row, "r"));
 
     // Null for a contribution that is absent or does not read.
     private static bool? IsRight(TableEntity? contribution) => contribution?["r"] as bool?;

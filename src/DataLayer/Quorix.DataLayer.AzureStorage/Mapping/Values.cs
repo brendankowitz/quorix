@@ -86,6 +86,13 @@ internal static class Values
 
     public static int Int(TableEntity entity, string name) => entity.GetInt32(name) ?? throw Missing(entity, name);
 
+    /// <summary>The most a <see cref="Count"/> can say: two of them, and one more, still fit an <see cref="int"/>.</summary>
+    public const int MaxCount = 1_000_000_000;
+
+    /// <summary>A stored count. One that nothing can have counted is malformed, so what adds or compares counts cannot overflow.</summary>
+    public static int Count(TableEntity entity, string name) =>
+        Int(entity, name) is >= 0 and <= MaxCount and int count ? count : throw Malformed(entity, name);
+
     public static bool Bool(TableEntity entity, string name) => entity.GetBoolean(name) ?? throw Missing(entity, name);
 
     public static double Double(TableEntity entity, string name) => entity.GetDouble(name) ?? throw Missing(entity, name);
