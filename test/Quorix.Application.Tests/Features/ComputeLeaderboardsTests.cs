@@ -262,7 +262,7 @@ public sealed class ComputeLeaderboardsTests
         board.AgentsWithClaims.ShouldBe(2);
         board.Entries.Select(e => e.AgentId).ShouldBe([clear, rival]);
         (LogLevel level, EventId id, string message) = logger.Entries.Single(e => e.Level != LogLevel.Information);
-        (level, id.Id).ShouldBe((LogLevel.Warning, 3137));
+        (level, id.Id).ShouldBe((LogLevel.Warning, 3139));
         message.ShouldContain($"owner {flooder} has 40 claims, 40 of them on one");
     }
 

@@ -257,6 +257,6 @@ public sealed partial class ComputeLeaderboardsHandler(
     [LoggerMessage(EventId = 3136, Level = LogLevel.Information, Message = "Leaderboards: a run that started later has saved its board; this one was dropped.")]
     private static partial void LogNewerKept(ILogger logger);
 
-    [LoggerMessage(EventId = 3137, Level = LogLevel.Warning, Message = "Leaderboards: owner {OwnerId} has {Claims} claims, {Together} of them on one instrument and metric, which is over its share; the owner is left out of this run.")]
+    [LoggerMessage(EventId = 3139, Level = LogLevel.Warning, Message = "Leaderboards: owner {OwnerId} has {Claims} claims, {Together} of them on one instrument and metric, which is over its share; the owner is left out of this run.")]
     private static partial void LogOwnerOverShare(ILogger logger, QxId ownerId, int claims, int together);
 }
