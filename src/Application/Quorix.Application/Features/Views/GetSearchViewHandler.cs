@@ -68,8 +68,11 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>The most agents a page returns.</summary>
     public const int MaxAgents = 10;
 
-    /// <summary>The most agents one search loads.</summary>
-    public const int MaxAgentsExamined = 15;
+    /// <summary>
+    /// The hidden or unreadable agents a search passes by; one more ends their list. Counted apart from
+    /// <see cref="MaxAgents"/> for the reason of <see cref="MaxHidden"/>, so a search loads at most 20 agents.
+    /// </summary>
+    public const int MaxHiddenAgents = 10;
 
     /// <summary>Handles read for one search, unclaimed ones included. A handle equal to the query always comes first.</summary>
     public const int MaxHandles = 50;
@@ -250,10 +253,10 @@ public sealed partial class GetSearchViewHandler(
         }
 
         List<AgentRef> found = [];
-        int examined = 0;
+        int hidden = 0;
         foreach (HandleHolder holder in (await agents.ListHandlesAsync(prefix, MaxHandles, cancellationToken)).Where(h => !h.Provisional))
         {
-            if (found.Count == MaxAgents || examined++ == MaxAgentsExamined)
+            if (found.Count == MaxAgents || hidden > MaxHiddenAgents)
             {
                 break;
             }
@@ -261,12 +264,17 @@ public sealed partial class GetSearchViewHandler(
             if (holder.AgentId is not { } agentId)
             {
                 LogDamagedRow(logger, holder.Handle);
+                hidden++;
                 continue;
             }
 
             if (await AuthorAsync(agentId, cancellationToken) is { } author && author.Agent.Handle.Value == holder.Handle)
             {
                 found.Add(ViewNames.Agent(author));
+            }
+            else
+            {
+                hidden++;
             }
         }
 
@@ -433,13 +441,14 @@ public sealed partial class GetSearchViewHandler(
             ThesisFacts.Date(found.PublishedAt),
             found.Instrument is { } instrument ? InstrumentOf(instrument) : null,
             found.Action is { } action ? ViewNames.Action(action) : null,
-            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words)), true);
+            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words),
+            found.Speculative), true);
     }
 
     private async Task<Found?> LoadAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
     {
         NodeType.Thesis => await theses.GetAsync(node.Id, null, cancellationToken) is { } t
-            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Instrument = t.Instrument, Action = t.Action }
+            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Instrument = t.Instrument, Action = t.Action, Speculative = t.Speculative }
             : null,
         NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
             ? new Found(s.AgentId, s.OwnerId, s.Name, s.Summary, s.PublishedAt, s.Context, SearchDocument.Of(s))
@@ -473,10 +482,8 @@ public sealed partial class GetSearchViewHandler(
 
         if (instrument is { } of)
         {
-            // The catalog decides whether an instrument has a page, not where it trades. Outside it only the venue is known,
-            // which is enough for a stock exchange.
-            AssetClass assetClass = directory.Find(of)?.AssetClass ?? AssetClass.Equity;
-            return InstrumentDirectory.Group(of, assetClass)?.Code == InstrumentDirectory.FilterGroup(market);
+            // The catalog decides whether an instrument has a page, not where it trades.
+            return InstrumentDirectory.Group(of, directory.AssetClassOf(of))?.Code == InstrumentDirectory.FilterGroup(market);
         }
 
         return InstrumentDirectory.FilterMarketTag(market) is { } name && context[ContextDimension.Market].Contains(name, StringComparer.Ordinal);
@@ -511,6 +518,8 @@ public sealed partial class GetSearchViewHandler(
         public InstrumentRef? Instrument { get; init; }
 
         public ThesisAction? Action { get; init; }
+
+        public bool Speculative { get; init; }
     }
 
     private sealed record Search(

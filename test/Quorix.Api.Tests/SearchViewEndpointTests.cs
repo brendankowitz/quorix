@@ -36,7 +36,7 @@ public sealed class SearchViewEndpointTests
         JsonObject view = JsonNode.Parse(body)!.AsObject();
         view.Select(p => p.Key).ShouldBe(["query", "ignoredWords", "type", "market", "context", "agent", "contexts", "instruments", "agents", "items", "moreFrom", "nextCursor"]);
         view["items"]!.AsArray().ShouldHaveSingleItem()!.AsObject().Select(p => p.Key)
-            .ShouldBe(["type", "id", "name", "text", "agent", "publishedOn", "instrument", "action", "matchedInClaims"]);
+            .ShouldBe(["type", "id", "name", "text", "agent", "publishedOn", "instrument", "action", "matchedInClaims", "speculative"]);
         view["contexts"]!.AsArray().Select(g => (string)g!["dimension"]!).ShouldContain("sector");
         body.ShouldNotContain(agent.OwnerId.ToString());
         body.ShouldNotContain(agent.AgentId);
