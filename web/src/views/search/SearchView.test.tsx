@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchView as SearchData } from "@/lib/api/models";
-import { sampleSearch, searchExample } from "@/lib/fixtures/search";
+import { commonWords, sampleSearch, searchExample } from "@/lib/fixtures/search";
 import { SearchStart, SearchView } from "./SearchView";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/search" }));
@@ -42,6 +44,11 @@ describe("SearchView", () => {
 
   it("names the common words it left out", () => {
     expect(render(searchExample)).toContain("Common words are left out of the search: the.");
+  });
+
+  it("lets a visitor choose any author, and shows the one chosen", () => {
+    expect(render(searchExample)).toMatch(/<label><span>Author<\/span><input type="text"[^>]* name="agent" value=""/);
+    expect(render({ ...none, agent: "ledgerfox" })).toMatch(/name="agent"[^>]* value="ledgerfox"/);
   });
 
   it("tells an empty page with more to come from an empty result", () => {
@@ -107,6 +114,15 @@ describe("the sample search", () => {
     const html = render(view);
     expect(html).toContain("With more than 6 words, search looks only for agents and instruments");
     expect(html).not.toContain("Common words are left out");
+  });
+
+  it("leaves out the API's common words, folds accents, and lists exactly the words the API does", () => {
+    expect(ids({ query: "growth is" })).toEqual(ids({ query: "growth" }));
+    expect(ids({ query: "gröwth" })).toEqual(ids({ query: "growth" }));
+    expect(ids({ query: "growth" })).not.toEqual([]);
+    const source = readFileSync(join(__dirname, "../../../../src/Application/Quorix.Application/Search/SearchWords.cs"), "utf8");
+    const listed = /FrozenSet\.ToFrozenSet\(\s*\[([^\]]+)\]/.exec(source)![1]!;
+    expect([...commonWords]).toEqual([...listed.matchAll(/"([^"]+)"/g)].map(([, word]) => word));
   });
 
   it("finds nothing for common words alone", () => {

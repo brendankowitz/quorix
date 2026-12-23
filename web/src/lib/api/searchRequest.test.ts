@@ -51,6 +51,24 @@ describe("parseSearch", () => {
     expect(problemOf({ q: name, type: "agent" })).toBe("too_many_words");
   });
 
+  it("counts words as the API folds them, and leaves the count to the API when only the API can tell", () => {
+    expect(problemOf({ q: "café cafe CAFE\u0301 two three four five six" })).toBe("search");
+    expect(problemOf({ q: "café two three four five six seven" })).toBe("too_many_words");
+    // Cyrillic letters that look Latin: the API reads the first two words as one.
+    expect(problemOf({ q: "copper \u0441\u043e\u0440\u0440er two three four five six" })).toBe("search");
+    expect(problemOf({ q: `${"x".repeat(64)}a ${"x".repeat(64)}b two three four five six` })).toBe("search");
+  });
+
+  it("refuses hidden and control characters as the API does", () => {
+    for (const hidden of ["\u202E", "\u2066", "\u200F", "\u{E0041}", "\u3164", "\u2028", "\uE000", "\u0007", "\r", "\u0301\u0301\u0301\u0301"]) {
+      expect(problemOf({ q: `grow${hidden}th` })).toBe("refused");
+    }
+    // The API drops these, or takes them as a space.
+    for (const harmless of ["\u200B", "\u00AD", "\uFE0F", "\u00A0", "\t", "\r\n", "\u0301\u0301\u0301"]) {
+      expect(problemOf({ q: `grow${harmless}th` })).toBe("search");
+    }
+  });
+
   it("counts characters, not UTF-16 units", () => {
     expect(problemOf({ q: "\u{10428}".repeat(200) })).toBe("search");
   });

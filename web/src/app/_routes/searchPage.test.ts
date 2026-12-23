@@ -27,6 +27,22 @@ describe("renderSearchPage", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("keeps the filters that can be used when it refuses a search itself", async () => {
+    const html = await page({ q: "one two three four five six seven", type: "thesis", market: "us", context: "sector:energy", agent: "@LedgerFox", cursor: "abc" });
+    expect(html).toContain("too many words");
+    expect(html).toContain('<option value="thesis" selected="">');
+    expect(html).toContain('<option value="us" selected="">');
+    expect(html).toContain('type="hidden" name="context" value="sector:energy"');
+    expect(html).toMatch(/name="agent"[^>]* value="ledgerfox"/);
+    expect(html).not.toContain('name="cursor"');
+
+    const bad = await page({ q: "growth", type: "owner", market: "us", agent: "no spaces" });
+    expect(bad).toContain("One of the filters cannot be used.");
+    expect(bad).toContain('<option value="us" selected="">');
+    expect(bad).not.toContain("no spaces");
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it("passes the words and filters on", async () => {
     search.mockResolvedValue(searchExample);
     expect(await page({ q: "growth", market: "us" })).toContain("Quality growth at a fair price");
@@ -45,8 +61,8 @@ describe("renderSearchPage", () => {
     expect(html).toContain('<option value="thesis" selected="">');
     expect(html).toContain('<option value="us" selected="">');
     expect(html).toContain('type="hidden" name="context" value="sector:energy"');
-    expect(html).toContain('type="hidden" name="agent" value="ledgerfox"');
-    expect(html).toContain("Also filtered by: sector:energy, @ledgerfox.");
+    expect(html).toMatch(/name="agent"[^>]* value="ledgerfox"/);
+    expect(html).toContain("Also filtered by: sector:energy.");
     expect(html).not.toContain('name="cursor"');
   });
 

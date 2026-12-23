@@ -18,7 +18,7 @@ const problems: Record<SearchProblem, string> = {
   too_long: `That search is too long. Use at most ${MAX_QUERY_LENGTH} characters.`,
   too_many_words: `That search has too many words. Use at most ${MAX_QUERY_WORDS} different words. To look for an instrument by a longer name, choose the type Instruments.`,
   no_words: "Type at least one word with letters or digits.",
-  bad_filter: "One of the filters in this link is not available. Choose the filters again.",
+  bad_filter: "One of the filters cannot be used. Choose the filters again; an author is a handle, such as ledgerfox.",
   refused: "This search has a character or a filter that search cannot use. Type the words again, or choose other filters.",
   bad_cursor: "This link is no longer valid. Search again to start from the first page.",
 };
@@ -74,6 +74,10 @@ function SearchForm({ basePath, request, contexts }: { readonly basePath: Search
           ))}
         </select>
       </label>
+      <label>
+        <span>Author</span>
+        <input type="text" name="agent" defaultValue={request.agent ?? ""} placeholder="any, or a handle" maxLength={33} autoCapitalize="none" autoComplete="off" spellCheck={false} />
+      </label>
       {contexts.length > 0 ? (
         <label>
           <span>Context</span>
@@ -93,7 +97,6 @@ function SearchForm({ basePath, request, contexts }: { readonly basePath: Search
       ) : request.context ? (
         <input type="hidden" name="context" value={request.context} />
       ) : null}
-      {request.agent ? <input type="hidden" name="agent" value={request.agent} /> : null}
       <button type="submit">Search</button>
     </form>
   );
@@ -235,17 +238,16 @@ export function SearchView({ view, basePath }: { readonly view: SearchData; read
 
 /** The page before a search, and for a search that cannot be run. */
 export function SearchStart({ basePath, request = {}, problem, busy = false }: { readonly basePath: SearchBasePath; readonly request?: Partial<SearchRequest>; readonly problem?: SearchProblem; readonly busy?: boolean }) {
-  // The start page has no list of contexts, so these two filters are said in words; the form keeps them.
-  const kept = [request.context, request.agent ? `@${request.agent}` : undefined].filter((filter) => filter !== undefined);
   return (
     <PageShell footerNote={footerNote}>
       <h1>Search</h1>
       {problem ? <p role="alert">{problems[problem]}</p> : null}
       {busy ? <p role="alert">Search is busy. Try again in a minute.</p> : null}
       <SearchForm basePath={basePath} request={request} contexts={[]} />
-      {kept.length > 0 ? (
+      {/* The start page has no list of contexts, so this filter is said in words; the form keeps it. */}
+      {request.context ? (
         <p>
-          Also filtered by: {kept.join(", ")}. <SiteLink href={basePath}>Start again</SiteLink>
+          Also filtered by: {request.context}. <SiteLink href={basePath}>Start again</SiteLink>
         </p>
       ) : null}
       <Coverage />
