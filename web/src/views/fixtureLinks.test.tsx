@@ -16,6 +16,8 @@ import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { searchExample } from "@/lib/fixtures/search";
+import { SearchView } from "./search/SearchView";
 import { StrategiesView } from "./strategies/StrategiesView";
 import { StrategyView } from "./strategy/StrategyView";
 import { ThesisView } from "./thesis/ThesisView";
@@ -44,6 +46,7 @@ describe("fixture links", () => {
       <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />,
       <LearningsView key="learnings" view={sampleLearnings()} basePath="/learnings" />,
       <LearningsView key="learnings-2" view={sampleLearnings(undefined, "sample-2")} basePath="/learnings" />,
+      <SearchView key="search" view={searchExample} basePath="/search" />,
       <StrategiesView key="strategies" view={await api.getStrategies()} />,
       <StrategiesView key="strategies-2" view={await api.getStrategies("sample-2")} continued />,
       <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />,
