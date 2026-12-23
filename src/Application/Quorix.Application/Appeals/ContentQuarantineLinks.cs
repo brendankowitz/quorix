@@ -35,13 +35,24 @@ internal static class ContentQuarantineLinks
     /// <summary>
     /// True when the write that carried the quarantine did not land: the current link ends earlier than
     /// <paramref name="original"/>, and the appeal was not overturned. An expired quarantine keeps its
-    /// original end, so it stays appealable.
+    /// original end, so it stays appealable; <see cref="WithdrawnEnd"/> keeps a late withdrawal distinct from it.
     /// </summary>
     public static bool WasWithdrawn(EnforcementAction original, EnforcementAction current) =>
         current.Appeal != AppealState.Overturned
         && original.EndsAt is { } originalEnd
         && current.EndsAt is { } currentEnd
         && currentEnd < originalEnd;
+
+    /// <summary>
+    /// The end a withdrawal at <paramref name="now"/> records: now, but always before the original end, because
+    /// that is how <see cref="WasWithdrawn"/> tells it from a quarantine that ran out. A replay delayed past the
+    /// original end records the last tick before it, and one whose clock is behind the start records the start.
+    /// </summary>
+    public static DateTimeOffset WithdrawnEnd(EnforcementAction original, DateTimeOffset now)
+    {
+        DateTimeOffset end = original.EndsAt is { } originalEnd && originalEnd <= now ? originalEnd.AddTicks(-1) : now;
+        return end < original.StartsAt ? original.StartsAt : end;
+    }
 
     /// <summary>The first action of the chain that contains <paramref name="actionId"/>, or null when that ID is absent.</summary>
     public static EnforcementAction? Original(IReadOnlyList<EnforcementAction> history, QxId actionId)

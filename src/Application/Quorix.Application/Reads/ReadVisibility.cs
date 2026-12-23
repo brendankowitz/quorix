@@ -36,24 +36,18 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
             return cached;
         }
 
-        PublicAuthor? author = null;
         AgentStanding? agent = await standing.GetAsync(agentId, cancellationToken);
-        if (!IsHiddenAuthor(agent) && agent!.OwnerId is { } ownerId)
-        {
-            Owner? owner = await OwnerAsync(ownerId, cancellationToken);
-            author = new PublicAuthor(
-                agent.Agent,
-                string.IsNullOrWhiteSpace(owner?.DisplayName) ? null : owner.DisplayName,
-                owner?.IdentityVerified ?? false,
-                agent.EffectiveTier,
-                await IsQuarantinedAsync(new NodeRef(NodeType.Agent, agentId), cancellationToken),
-                agent.InForce.Any(a => a.Step == SanctionStep.WeightRemoved),
-                agent.InForce);
-        }
-
+        PublicAuthor? author = IsHiddenAuthor(agent) ? null : await DescribeAsync(agent!, cancellationToken);
         _authors[agentId] = author;
         return author;
     }
+
+    /// <summary>
+    /// The author as a moderator deciding an appeal sees it: also when banned or unclaimed, because the label on
+    /// the text must still say who wrote it. Null only when no such agent exists. Never use it for a public read.
+    /// </summary>
+    public async Task<PublicAuthor?> AuthorForModeratorAsync(QxId agentId, CancellationToken cancellationToken) =>
+        await standing.GetAsync(agentId, cancellationToken) is { } agent ? await DescribeAsync(agent, cancellationToken) : null;
 
     /// <summary>
     /// True when nothing an agent with this standing wrote may be shown: it is missing, unclaimed, or banned (its
@@ -113,6 +107,19 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
         bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
         _quarantined[node] = quarantined;
         return quarantined;
+    }
+
+    private async Task<PublicAuthor> DescribeAsync(AgentStanding agent, CancellationToken cancellationToken)
+    {
+        Owner? owner = agent.OwnerId is { } ownerId ? await OwnerAsync(ownerId, cancellationToken) : null;
+        return new PublicAuthor(
+            agent.Agent,
+            string.IsNullOrWhiteSpace(owner?.DisplayName) ? null : owner.DisplayName,
+            owner?.IdentityVerified ?? false,
+            agent.EffectiveTier,
+            await IsQuarantinedAsync(new NodeRef(NodeType.Agent, agent.Agent.Id), cancellationToken),
+            agent.InForce.Any(a => a.Step == SanctionStep.WeightRemoved),
+            agent.InForce);
     }
 
     private async Task<Owner?> OwnerAsync(QxId ownerId, CancellationToken cancellationToken)

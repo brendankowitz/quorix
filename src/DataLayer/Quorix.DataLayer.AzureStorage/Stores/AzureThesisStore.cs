@@ -107,7 +107,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         return await _tables.Theses.GetAsync(partitionKey, StorageKeys.VersionRow(version.Value), ["h"], cancellationToken) is { } row
-            ? Values.Hash(row, "h")
+            ? Values.OptionalHash(row, "h")
             : null;
     }
 

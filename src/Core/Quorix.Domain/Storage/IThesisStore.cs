@@ -24,7 +24,7 @@ public interface IThesisStore
 
     /// <summary>
     /// The hash the version was accepted with, or the latest version's hash when <paramref name="version"/> is null.
-    /// Null when that version is absent. Reads only the stored hash.
+    /// Null when that version or its hash is absent. Reads only the stored hash.
     /// </summary>
     Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 

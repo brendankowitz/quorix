@@ -59,7 +59,7 @@ public sealed class AzureStrategyStore(StorageTables tables) : IStrategyStore
         }
 
         return await _tables.Strategies.GetAsync(partitionKey, StorageKeys.VersionRow(version.Value), ["h"], cancellationToken) is { } row
-            ? Values.Hash(row, "h")
+            ? Values.OptionalHash(row, "h")
             : null;
     }
 

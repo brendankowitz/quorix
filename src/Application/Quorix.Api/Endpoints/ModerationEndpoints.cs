@@ -49,6 +49,7 @@ internal static class ModerationEndpoints
                     Response(content.Action),
                     content.Version,
                     content.AllVersions,
+                    content.Agent,
                     [.. content.Texts.Select(text => new UntrustedTextDto(text.Field, text.Text.Text, text.Text.Provenance, text.Text.Trust, text.Text.TierName))]),
                 cancellationToken);
     }

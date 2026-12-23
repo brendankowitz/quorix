@@ -407,31 +407,38 @@ public sealed class EnforcementService(
         && (action.Appeal == AppealState.Overturned) == overturn;
 
     /// <summary>
-    /// Ends an automated action early because the write it was applied with did not land (it lost a
-    /// version race or never reached storage), by appending a link that supersedes it and ends now.
-    /// Idempotent: an unknown action or one no longer in force is left alone. If another link superseded
-    /// the action first (an appeal request), the withdrawal is applied to that link instead.
+    /// Ends an automated content quarantine because the write it was applied with did not land (it lost a
+    /// version race or never reached storage), by appending a link that supersedes it with an earlier end.
+    /// It is recorded even when the quarantine has already run out: otherwise the owner could appeal an
+    /// action whose write no moderator can ever read. Idempotent: an unknown, withdrawn or overturned
+    /// action is left alone. If another link superseded the action first (an appeal request), the
+    /// withdrawal is applied to that link instead.
     /// </summary>
     public async Task WithdrawAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
     {
         for (int attempt = 0; attempt < MaxUpdateAttempts; attempt++)
         {
-            DateTimeOffset now = timeProvider.GetUtcNow();
-            EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
-            if (current is null || !current.IsInForceAt(now))
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+            if (ContentQuarantineLinks.Original(history, actionId) is not { } original
+                || ContentQuarantineLinks.Current(history, actionId) is not { } current
+                || IsSettled(original, current))
             {
                 return;
             }
 
-            QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { EndsAt = now, DecidedBy = DecisionMaker.Automated }, cancellationToken);
+            DateTimeOffset end = ContentQuarantineLinks.WithdrawnEnd(original, timeProvider.GetUtcNow());
+            QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { EndsAt = end, DecidedBy = DecisionMaker.Automated }, cancellationToken);
             EnforcementAction recorded = superseded.IsSuccess ? superseded.Value : throw new InvalidOperationException(superseded.Error!.Message);
-            if (!recorded.IsInForceAt(now))
+            if (IsSettled(original, recorded))
             {
                 return;
             }
         }
 
         throw new InvalidOperationException($"Could not withdraw enforcement action {actionId} after {MaxUpdateAttempts} attempts; it kept being superseded.");
+
+        static bool IsSettled(EnforcementAction original, EnforcementAction link) =>
+            link.Appeal == AppealState.Overturned || ContentQuarantineLinks.WasWithdrawn(original, link);
     }
 
     // An overturned ban gives each agent back the tier recorded on the ban (Probation when none was).
@@ -587,7 +594,7 @@ public sealed class EnforcementService(
             : QxResult.Success(appended.Winner);
     }
 
-    // A hash is recorded before the home write. Until that write lands, or after it loses, the stored
+    // The quarantine is recorded before the home write. Until that write lands, or after it loses, the stored
     // text is not the quarantined write, so a decision must not be recorded against it.
     private async Task<bool> UnstoredWriteAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)
     {
@@ -608,7 +615,7 @@ public sealed class EnforcementService(
             }
         }
 
-        return hash is { } recorded && !await authors.HoldsWriteAsync(subject, version, recorded, cancellationToken);
+        return !await authors.IsStoredAsync(subject, version, hash, cancellationToken);
     }
 
     private async Task<bool> WithdrawnAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)

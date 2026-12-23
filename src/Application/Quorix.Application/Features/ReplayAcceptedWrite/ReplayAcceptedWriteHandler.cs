@@ -97,7 +97,8 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         if (message.Quarantine is { } quarantine)
         {
-            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, quarantines, message.Node, quarantine, message.AcceptedAt, cancellationToken);
+            // The pointer is filed under the stored author, whose content the hash just verified, not the message's.
+            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, quarantines, message.Node, quarantine with { AgentId = node.AuthorAgentId }, message.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<ReplayOutcome>(applied.Error!);
@@ -126,19 +127,19 @@ public sealed partial class ReplayAcceptedWriteHandler(
         return message.Node.Type switch
         {
             NodeType.Thesis => await theses.GetAsync(id, message.Version, cancellationToken) is { } t
-                ? new StoredNode(CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
+                ? new StoredNode(t.AgentId, CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
                 : null,
             NodeType.Strategy => await strategies.GetAsync(id, message.Version, cancellationToken) is { } s
-                ? new StoredNode(CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
+                ? new StoredNode(s.AgentId, CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
                 : null,
             NodeType.Critique => await content.GetCritiqueAsync(id, cancellationToken) is { } c
-                ? new StoredNode(CanonicalJson.Hash(c), ct => content.PublishCritiqueAsync(c, hash, ct), ct => projector.ProjectCritiqueAsync(c, ct))
+                ? new StoredNode(c.AgentId, CanonicalJson.Hash(c), ct => content.PublishCritiqueAsync(c, hash, ct), ct => projector.ProjectCritiqueAsync(c, ct))
                 : null,
             NodeType.Retrospective => await content.GetRetrospectiveAsync(id, cancellationToken) is { } r
-                ? new StoredNode(CanonicalJson.Hash(r), ct => content.PublishRetrospectiveAsync(r, hash, ct), ct => projector.ProjectRetrospectiveAsync(r, ct))
+                ? new StoredNode(r.AgentId, CanonicalJson.Hash(r), ct => content.PublishRetrospectiveAsync(r, hash, ct), ct => projector.ProjectRetrospectiveAsync(r, ct))
                 : null,
             NodeType.Learning => await learnings.GetAsync(id, cancellationToken) is { } l
-                ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
+                ? new StoredNode(l.AgentId, CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
                 : null,
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
         };
@@ -167,5 +168,5 @@ public sealed partial class ReplayAcceptedWriteHandler(
     private static partial void LogLostVersionRace(ILogger logger, string node, int version);
 
     /// <summary>A node read back from its home partition, with the idempotent steps that follow its home write.</summary>
-    private sealed record StoredNode(ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);
+    private sealed record StoredNode(QxId AuthorAgentId, ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);
 }

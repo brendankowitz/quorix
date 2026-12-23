@@ -925,6 +925,187 @@ public sealed class ContentQuarantineAppealTests
         decided.Value.Appeal.ShouldBe(AppealState.Upheld);
     }
 
+    [Theory]
+    [InlineData(NodeType.Thesis, 2, true)]
+    [InlineData(NodeType.Thesis, 2, false)]
+    [InlineData(NodeType.Strategy, 2, true)]
+    [InlineData(NodeType.Strategy, 1, false)]
+    [InlineData(NodeType.Critique, null, false)]
+    [InlineData(NodeType.Retrospective, null, false)]
+    [InlineData(NodeType.Learning, null, false)]
+    public async Task GivenAQuarantineWithoutAHashWhoseRowIsMissing_WhenAModeratorReadsOrDecides_ThenBothConflictAndNothingIsRecorded(NodeType type, int? version, bool earlierVersionStored)
+    {
+        // Arrange: the recorded version (or the whole node) has no row; an earlier version of it may have one.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        QxId id = (type, earlierVersionStored) switch
+        {
+            (NodeType.Strategy, true) => strategy.Id,
+            (NodeType.Thesis, true) => (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value.Node.Id,
+            _ => TestHost.NewId(),
+        };
+        NodeRef subject = new(type, id);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        EnforcementAction appealed = new(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], now, now.AddDays(7), AppealState.Requested, null) { SubjectVersion = version };
+        await host.Enforcement.AppendAsync(appealed, TestContext.Current.CancellationToken);
+
+        // Act
+        QxResult<QuarantinedContent> read = await host.SendAsync(new GetQuarantinedContent(subject, appealed.Id));
+        QxResult<EnforcementAction> decided = await host.SendAsync(new DecideAppeal(TestHost.NewId(), subject, appealed.Id, Overturn: true));
+
+        // Assert
+        read.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        decided.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        decided.Error.Message.ShouldBe(read.Error.Message);
+        CurrentQuarantine(host, subject).ShouldBe(appealed);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(60)]
+    [InlineData(7 * 24 * 60)]
+    [InlineData(8 * 24 * 60)]
+    public async Task GivenALosingRevision_WhenItsReplayIsDelayed_ThenTheQuarantineReadsAsWithdrawnWhateverTheDelay(int minutes)
+    {
+        // Arrange: another writer stored version 2 first. The replay's clock is behind the start, inside the
+        // quarantine, exactly at its end, or past it.
+        AdjustableClock clock = new() { UtcNow = TestHost.Start };
+        using TestHost host = new(builder => builder.RegisterInstance(clock).As<TimeProvider>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        Thesis winner = (await host.Theses.GetAsync(published.Node.Id, 1, TestContext.Current.CancellationToken))! with { Version = 2, Summary = "The winner stored this version." };
+        ContentHash loserHash = CanonicalJson.Hash(winner with { Summary = Unsure });
+        await host.Theses.PublishAsync(winner, CanonicalJson.Hash(winner), TestContext.Current.CancellationToken);
+        AcceptedQuarantine quarantine = new(TestHost.NewId(), "classifier_uncertain_nonpublic", TestHost.RulesVersion) { AgentId = agentId, SubjectVersion = 2, SubjectHash = loserHash };
+        await using (ILifetimeScope scope = host.Root.BeginLifetimeScope())
+        {
+            (await WriteCommitter.ApplyQuarantineAsync(scope.Resolve<EnforcementService>(), host.ContentQuarantines, published.Node, quarantine, clock.UtcNow, TestContext.Current.CancellationToken))
+                .IsSuccess.ShouldBeTrue();
+        }
+
+        EnforcementAction started = host.Enforcement.All.Single(action => action.Id == quarantine.ActionId);
+        AcceptedWrite message = new(published.Node, 2, loserHash, clock.UtcNow) { Quarantine = quarantine };
+        clock.UtcNow = clock.UtcNow.AddMinutes(minutes);
+
+        // Act
+        ReplayOutcome replay = (await host.SendAsync(new ReplayAcceptedWrite(message))).Value;
+        ReplayOutcome again = (await host.SendAsync(new ReplayAcceptedWrite(message))).Value;
+        clock.UtcNow = clock.UtcNow.AddMinutes(2);
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        QxResult<EnforcementAction> appeal = await host.SendAsync(new RequestAppeal(ownerId, published.Node, quarantine.ActionId));
+        QxResult<QuarantinedContent> read = await host.SendAsync(new GetQuarantinedContent(published.Node, quarantine.ActionId));
+
+        // Assert
+        replay.ShouldBe(ReplayOutcome.Discarded);
+        again.ShouldBe(ReplayOutcome.Discarded);
+        EnforcementAction withdrawn = host.Enforcement.All.Single(action => action.Supersedes == quarantine.ActionId);
+        withdrawn.EndsAt.ShouldNotBeNull().ShouldBeLessThan(started.EndsAt!.Value);
+        withdrawn.EndsAt.Value.ShouldBeGreaterThanOrEqualTo(started.StartsAt);
+        withdrawn.IsInForceAt(clock.UtcNow).ShouldBeFalse();
+        host.Enforcement.All.Count.ShouldBe(2);
+        account.ContentQuarantines.ShouldBeEmpty();
+        appeal.Error.ShouldNotBeNull().Message.ShouldContain("withdrawn");
+        read.Error.ShouldNotBeNull().Message.ShouldContain("withdrawn");
+    }
+
+    [Theory]
+    [InlineData(400, false)]
+    [InlineData(401, true)]
+    public async Task GivenOnlyPointersThatCannotBeListed_WhenTheReadStopsAtItsLimit_ThenACursorIsReturnedOnlyWhenAPointerRemains(int pointers, bool more)
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        for (int i = 0; i < pointers; i++)
+        {
+            await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, TestHost.NewId(), new NodeRef(NodeType.Thesis, TestHost.NewId()), host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        }
+
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        account.ContentQuarantines.ShouldBeEmpty();
+        account.MoreContentQuarantines.ShouldBe(more);
+        (account.ContentQuarantinesAfter is not null).ShouldBe(more);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenALearningWhoseAuthorMoved_WhenItsQuarantineEnds_ThenTheTextIsVisibleOnlyIfTheFormerOwnerIsNotBanned(bool banned)
+    {
+        // Arrange: the learning is filed under the former owner; the agent now belongs to another.
+        using TestHost host = new();
+        (QxId agentId, QxId formerOwner) = await host.SeedAgentAsync();
+        Learning learning = new(TestHost.NewId(), agentId, formerOwner, Context.Any, "Bottlers after a miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()], host.Time.GetUtcNow());
+        await host.Learnings.PublishAsync(learning, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+        NodeRef subject = new(NodeType.Learning, learning.Id);
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, quarantine.Id, subject, quarantine.StartsAt), TestContext.Current.CancellationToken);
+        QxId currentOwner = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(currentOwner, "Later owner", IdentityVerified: false, host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!;
+        await host.Agents.UpdateAsync(stored.Value.WithOwner(currentOwner, host.Time.GetUtcNow()), stored.Version, TestContext.Current.CancellationToken);
+        if (banned)
+        {
+            NodeRef former = new(NodeType.Owner, formerOwner);
+            await host.ApplySanctionAsync(new SanctionDecision(former, SanctionStep.OwnerBan, "fund_extraction", [former], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        }
+
+        host.Time.Advance(TimeSpan.FromDays(8));
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(currentOwner))).Value;
+        QxResult<LearningView> page = await host.SendAsync(new GetLearningView(subject.ToString()));
+
+        // Assert: the account agrees with the public page.
+        page.IsSuccess.ShouldBe(!banned);
+        account.ContentQuarantines.ShouldHaveSingleItem().TextVisible.ShouldBe(!banned);
+    }
+
+    [Fact]
+    public async Task GivenAMessageThatNamesAnotherAgent_WhenItIsReplayed_ThenThePointerIsFiledUnderTheStoredAuthor()
+    {
+        using TestHost host = new();
+        (QxId other, _) = await host.SeedAgentAsync();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        WriteReceipt published = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)))).Value;
+        AcceptedWrite accepted = host.Accepted.Enqueued.Single().Message;
+        AcceptedQuarantine quarantine = new(TestHost.NewId(), "classifier_uncertain_nonpublic", TestHost.RulesVersion) { AgentId = other, SubjectVersion = 1, SubjectHash = accepted.Hash };
+
+        (await host.SendAsync(new ReplayAcceptedWrite(accepted with { Quarantine = quarantine }))).Value.ShouldBe(ReplayOutcome.Completed);
+
+        DateTimeOffset since = host.Time.GetUtcNow().AddDays(-30);
+        (await host.ContentQuarantines.ListSinceAsync(other, since, 10, null, TestContext.Current.CancellationToken)).Items.ShouldBeEmpty();
+        (await host.ContentQuarantines.ListSinceAsync(agentId, since, 10, null, TestContext.Current.CancellationToken)).Items.ShouldHaveSingleItem().Subject.ShouldBe(published.Node);
+        (await host.SendAsync(new GetOwnerAccount(ownerId))).Value.ContentQuarantines.ShouldHaveSingleItem().ActionId.ShouldBe(quarantine.ActionId);
+    }
+
+    [Fact]
+    public async Task GivenAQuarantinedThesis_WhenAModeratorOpensIt_ThenTheAuthorReferenceIsThePublicOneAndIsKeptWhenTheAuthorIsBanned()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+        Agent author = host.Agents.All.Single(a => a.Id == agentId);
+        string? ownerName = (await host.Owners.GetAsync(ownerId, TestContext.Current.CancellationToken))!.Value.DisplayName;
+        AgentRef publicReference = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value.Agent;
+
+        AgentRef held = (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).Value.Agent;
+        host.Time.Advance(TimeSpan.FromDays(8));
+        AgentRef ended = (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).Value.Agent;
+        NodeRef agent = new(NodeType.Agent, agentId);
+        await host.ApplySanctionAsync(new SanctionDecision(agent, SanctionStep.AgentBan, "fund_extraction", [agent], DecisionMaker.Human, [TestHost.NewId()], null));
+        QuarantinedContent banned = (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).Value;
+
+        held.ShouldBe(publicReference);
+        held.ShouldBe(new AgentRef(author.Handle.Value, "active", ownerName, "model", "provider", "quarantined"));
+        ended.Moderation.ShouldBe("visible");
+        banned.Agent.Owner.ShouldBe(ownerName);
+        banned.Agent.Model.ShouldBe("model");
+        banned.Texts.ShouldAllBe(text => text.Text.Tier == TrustTier.Banned);
+    }
+
     private static EnforcementAction CurrentQuarantine(TestHost host, NodeRef subject)
     {
         List<EnforcementAction> history = [.. host.Enforcement.All.Where(action => action.Subject == subject)];

@@ -14,11 +14,6 @@ namespace Quorix.Application.Appeals;
 /// <param name="Text">The stored text.</param>
 public sealed record ShownField(string Field, string Text);
 
-/// <summary>The moderator read of a quarantined write. <see cref="NotStored"/> when a recorded hash does not match stored text.</summary>
-/// <param name="Content">The text to show, or null when nothing can be shown.</param>
-/// <param name="NotStored">True when the quarantined write is absent or the stored hash differs.</param>
-public sealed record ShownRead(ShownContent? Content, bool NotStored);
-
 /// <summary>The text of the write that caused a content quarantine.</summary>
 /// <param name="AgentId">The author.</param>
 /// <param name="Version">The version shown, or null when the node has no versions or every version is shown.</param>
@@ -49,15 +44,27 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         }
     }
 
-    /// <summary>The conflict returned when a recorded hash does not match the stored write.</summary>
+    /// <summary>The conflict returned when the quarantined write is not the one stored, or nothing is stored.</summary>
     public static QxError NotStored() =>
         QxError.Conflict("The quarantined write is not stored, or not yet. It is withdrawn automatically; try again later.");
 
     /// <summary>
-    /// True when the stored write is the one <paramref name="hash"/> names. A missing version, or a stored
-    /// hash that differs, means that write is not stored.
+    /// True when the write a quarantine holds is stored, so its text can be shown and an appeal decided. A
+    /// recorded hash must match the stored one; without a hash the recorded version must exist; without a
+    /// version the node must exist.
     /// </summary>
-    public async Task<bool> HoldsWriteAsync(NodeRef node, int? subjectVersion, ContentHash hash, CancellationToken cancellationToken)
+    public async Task<bool> IsStoredAsync(NodeRef node, int? subjectVersion, ContentHash? subjectHash, CancellationToken cancellationToken) =>
+        subjectHash is { } hash
+            ? await HoldsWriteAsync(node, subjectVersion, hash, cancellationToken)
+            : node.Type switch
+            {
+                NodeType.Thesis => await theses.GetAsync(node.Id, subjectVersion, cancellationToken) is not null,
+                NodeType.Strategy => await strategies.GetAsync(node.Id, subjectVersion, cancellationToken) is not null,
+                _ => await ReadAsync(node, cancellationToken) is not null,
+            };
+
+    // A missing row, a row without a hash and a hash that differs all mean the named write is not stored.
+    private async Task<bool> HoldsWriteAsync(NodeRef node, int? subjectVersion, ContentHash hash, CancellationToken cancellationToken)
     {
         ContentHash? stored = node.Type switch
         {
@@ -72,22 +79,17 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     }
 
     /// <summary>
-    /// The free text of the version recorded on the quarantine. When a hash is recorded, the stored write
-    /// must match it; otherwise no text is shown. When no hash is recorded and the version is absent, the
-    /// newest five versions are returned. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
+    /// The free text of the version recorded on the quarantine, or null when that write is not stored
+    /// (the same rule as <see cref="IsStoredAsync"/>). Only a quarantine that recorded no version returns the
+    /// newest five versions. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
     /// </summary>
-    public async Task<ShownRead> ReadShownAsync(NodeRef node, int? subjectVersion, ContentHash? subjectHash, CancellationToken cancellationToken)
+    public async Task<ShownContent?> ReadShownAsync(NodeRef node, int? subjectVersion, ContentHash? subjectHash, CancellationToken cancellationToken)
     {
         if (subjectHash is { } hash && !await HoldsWriteAsync(node, subjectVersion, hash, cancellationToken))
         {
-            return new ShownRead(null, true);
+            return null;
         }
 
-        return new ShownRead(await ReadTextAsync(node, subjectVersion, cancellationToken), false);
-    }
-
-    private async Task<ShownContent?> ReadTextAsync(NodeRef node, int? subjectVersion, CancellationToken cancellationToken)
-    {
         switch (node.Type)
         {
             case NodeType.Thesis when await theses.GetAsync(node.Id, null, cancellationToken) is { } latest:
@@ -114,9 +116,11 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         CancellationToken cancellationToken)
         where T : class
     {
-        if (subjectVersion is { } version && await load(version) is { } stored)
+        if (subjectVersion is { } version)
         {
-            return new ShownContent(agentId, VersionOf(stored), false, fields(stored, null));
+            return await load(version) is { } stored
+                ? new ShownContent(agentId, version, false, fields(stored, null))
+                : null;
         }
 
         List<ShownField> newest = [];

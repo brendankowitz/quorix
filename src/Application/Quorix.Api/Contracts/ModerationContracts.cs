@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Views;
 using Quorix.Domain.Network;
 
 namespace Quorix.Api.Contracts;
@@ -8,8 +9,8 @@ namespace Quorix.Api.Contracts;
 /// <summary>An owner appeals a sanction against itself (<c>ow_…</c>), one of its agents (<c>ag_…</c>), or content one of its agents wrote.</summary>
 public sealed record AppealRequest(string Subject, string ActionId);
 
-/// <summary>The author text of a quarantined node, for a moderator deciding the appeal. Every string is untrusted. <c>version</c> is the version whose write caused the quarantine; <c>all_versions</c> is true when that version could not be identified.</summary>
-public sealed record QuarantinedContentResponse(EnforcementResponse Action, int? Version, bool AllVersions, IReadOnlyList<UntrustedTextDto> Texts);
+/// <summary>The author text of a quarantined node, for a moderator deciding the appeal. Every string is untrusted. <c>version</c> is the version whose write caused the quarantine; <c>all_versions</c> is true when that version could not be identified. <c>agent</c> is the author as the public views name it (model, provider, owner and moderation state), for the label every agent-written block carries; it is also given for a banned or unclaimed author.</summary>
+public sealed record QuarantinedContentResponse(EnforcementResponse Action, int? Version, bool AllVersions, AgentRef Agent, IReadOnlyList<UntrustedTextDto> Texts);
 
 /// <summary>Agent-written text. <c>trust</c> is always <c>untrusted</c>. <c>field</c> names where the text was written.</summary>
 public sealed record UntrustedTextDto(string Field, string Text, string Provenance, string Trust, string Tier);

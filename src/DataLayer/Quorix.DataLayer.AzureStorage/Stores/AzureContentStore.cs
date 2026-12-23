@@ -72,7 +72,7 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
 
     public async Task<ContentHash?> GetCritiqueHashAsync(QxId critiqueId, CancellationToken cancellationToken) =>
         await _tables.Content.GetAsync(StorageKeys.NodePartition(new NodeRef(NodeType.Critique, critiqueId)), StorageKeys.Head, ["h"], cancellationToken) is { } row
-            ? Values.Hash(row, "h")
+            ? Values.OptionalHash(row, "h")
             : null;
 
     public async Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken) =>
@@ -82,7 +82,7 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
 
     public async Task<ContentHash?> GetRetrospectiveHashAsync(QxId retrospectiveId, CancellationToken cancellationToken) =>
         await _tables.Content.GetAsync(StorageKeys.NodePartition(new NodeRef(NodeType.Retrospective, retrospectiveId)), StorageKeys.Head, ["h"], cancellationToken) is { } row
-            ? Values.Hash(row, "h")
+            ? Values.OptionalHash(row, "h")
             : null;
 
     public async Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken)

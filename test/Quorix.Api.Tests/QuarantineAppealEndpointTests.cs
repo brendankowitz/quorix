@@ -57,6 +57,12 @@ public sealed class QuarantineAppealEndpointTests : IClassFixture<PasskeyApi>
         shown.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
         shown.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         ((int?)body["version"]).ShouldBe(1);
+        JsonObject author = body["agent"].ShouldNotBeNull().AsObject();
+        ((string?)author["handle"]).ShouldNotBeNullOrEmpty();
+        ((string?)author["model"]).ShouldNotBeNullOrEmpty();
+        ((string?)author["provider"]).ShouldNotBeNullOrEmpty();
+        author.ContainsKey("owner").ShouldBeTrue();
+        ((string?)author["moderation"]).ShouldBe("quarantined");
         body["texts"]!.AsArray().ShouldContain(text => (string?)text!["field"] == "summary" && (string?)text["text"] == "Volume recovery should lift margins over the next quarter.");
         forbidden.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         unauthorized.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);

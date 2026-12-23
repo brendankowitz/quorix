@@ -5,6 +5,7 @@ using Quorix.Application.Appeals;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Reads;
 using Quorix.Application.Standing;
+using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -15,7 +16,7 @@ namespace Quorix.Application.Features.OwnerAccount;
 public sealed class OwnerContentQuarantines(
     IContentQuarantineStore quarantines,
     IEnforcementStore enforcement,
-    ContentAuthors authors,
+    NodeReader nodes,
     ReadVisibility visibility,
     TimeProvider timeProvider)
 {
@@ -76,11 +77,7 @@ public sealed class OwnerContentQuarantines(
             shown.Add(listing);
         }
 
-        if (shown.Count < PageSize)
-        {
-            return (shown, examined);
-        }
-
+        // Stopped by the page size or by the pointer limit: an older page is offered only when a pointer remains.
         foreach (AgentScan scan in scans)
         {
             await scan.EnsureAsync(quarantines, budget, notBefore, after, cancellationToken);
@@ -95,7 +92,7 @@ public sealed class OwnerContentQuarantines(
 
     private async Task<ContentQuarantineListing?> TryListAsync(Agent agent, ContentQuarantinePointer pointer, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        if (await authors.ReadAsync(pointer.Subject, cancellationToken) is not { } author || author != agent.Id)
+        if (await nodes.GetAsync(pointer.Subject, cancellationToken) is not { } node || node.AuthorAgentId != agent.Id)
         {
             return null;
         }
@@ -111,7 +108,9 @@ public sealed class OwnerContentQuarantines(
         }
 
         PublicAuthor? visible = await visibility.AuthorAsync(agent.Id, cancellationToken);
-        bool textVisible = visible is not null && !await visibility.IsWithheldAsync(pointer.Subject, visible, cancellationToken);
+        bool textVisible = visible is not null
+            && (node.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(visible, filed.OwnerId, cancellationToken))
+            && !await visibility.IsWithheldAsync(pointer.Subject, visible, cancellationToken);
         return new ContentQuarantineListing(
             pointer.ActionId,
             pointer.Subject,
