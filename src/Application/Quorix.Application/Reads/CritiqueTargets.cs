@@ -25,7 +25,8 @@ public enum CritiqueTarget
 /// <summary>
 /// The one rule for critiques, beside <see cref="ReadVisibility"/>: a critique can quote or name what it is about, so
 /// it never shows more than its target does. Every read that serves a critique applies it as well as the critique's
-/// own visibility.
+/// own visibility. A target whose own row or moderation does not read fails as damaged data, and the caller treats it as
+/// hidden. Damage elsewhere, such as in a thesis's verdicts, does not count: it says nothing about what may be quoted.
 /// </summary>
 public sealed class CritiqueTargets(NodeReader reader, ReadVisibility visibility)
 {
@@ -37,8 +38,13 @@ public sealed class CritiqueTargets(NodeReader reader, ReadVisibility visibility
     public async Task<CritiqueTarget> OfAsync(NodeSnapshot target, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
-        return await reader.VisibleAuthorAsync(target, cancellationToken) is not { } author ? CritiqueTarget.Hidden
-            : await visibility.IsWithheldAsync(target.Ref, author, cancellationToken) ? CritiqueTarget.Withheld
-            : CritiqueTarget.Shown;
+        if (await reader.VisibleAuthorAsync(target, cancellationToken) is not { } author)
+        {
+            return CritiqueTarget.Hidden;
+        }
+
+        // Read even when the author's quarantine already withholds the text, so a history that does not read is found.
+        bool quarantined = await visibility.IsQuarantinedAsync(target.Ref, cancellationToken);
+        return quarantined || author.Quarantined ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
     }
 }

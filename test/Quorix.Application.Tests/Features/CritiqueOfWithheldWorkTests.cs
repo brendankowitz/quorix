@@ -3,9 +3,13 @@
 
 using System.Text.Json;
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Views;
+using Quorix.Application.Reads;
+using Quorix.Application.Standing;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Tests.Features.Views;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
@@ -133,7 +137,30 @@ public sealed class CritiqueOfWithheldWorkTests
             (node.Id, node.Quarantined, node.UntrustedText, node.Facts["target"]).ShouldBe((critique.ToString(), true, null, null));
         }
 
+        own.Nodes.Count.ShouldBe(1, "a walk from the critique does not show what names it");
+        own.Edges.ShouldBeEmpty();
         JsonSerializer.Serialize(own).ShouldNotContain(target.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAThesisByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenItsCritiqueIsRead_ThenItCountsAsUnreadableAndThatIsLogged()
+    {
+        // Arrange: the author's quarantine alone would only withhold the text.
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AgentNodes>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(author), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        AgentNode fetched = await FetchAsync(host, critic, critique);
+
+        // Assert
+        (fetched.Quarantined, fetched.UntrustedText, fetched.Facts["target"]).ShouldBe((true, null, null));
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3114);
     }
 
     [Fact]
