@@ -159,6 +159,17 @@ public interface IThesisStore
     Task<string?> GetIssuerAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Keeps the final verdict chosen for a claim before anything acts on it, so that a run that stops before
+    /// <see cref="TryRecordResolutionAsync"/> can be finished without asking a source again. Insert-if-absent: returns the
+    /// one kept, which may be an earlier one. It is not the claim's verdict: no other read returns it.
+    /// </summary>
+    /// <exception cref="ArgumentException">The verdict is <see cref="Verdict.Pending"/>.</exception>
+    Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken);
+
+    /// <summary>The verdict kept by <see cref="ChooseResolutionAsync"/>, or null when none was.</summary>
+    Task<ClaimResolution?> GetChosenResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records a final verdict for a claim. Insert-if-absent: returns true when recorded now, false
     /// when the claim already has a verdict (which is kept). Pending verdicts are not recorded.
     /// </summary>

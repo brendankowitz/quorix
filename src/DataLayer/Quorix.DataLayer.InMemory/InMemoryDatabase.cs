@@ -109,6 +109,8 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
 
+    internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> ChosenResolutions { get; } = [];
+
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> ClaimChecks { get; } = [];
 
     /// <summary>When each verdict was first recorded, by <see cref="Clock"/>; a replay never moves it.</summary>
