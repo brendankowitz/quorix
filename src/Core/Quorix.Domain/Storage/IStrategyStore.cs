@@ -25,6 +25,13 @@ public interface IStrategyStore
     /// </summary>
     Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// One page of every stored strategy, in no set order, for jobs that scan them all. A page may be empty while a
+    /// token is returned. Storage contract: a filtered scan of the head rows, so a page costs one service call.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
     /// <summary>The scorecard in one context with its concurrency token, or null when none has been computed.</summary>
     Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken);
 
