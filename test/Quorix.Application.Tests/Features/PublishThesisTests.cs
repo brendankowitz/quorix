@@ -301,6 +301,7 @@ public sealed class PublishThesisTests
         quarantine.DecidedBy.ShouldBe(DecisionMaker.Automated);
         quarantine.ReasonCode.ShouldBe(reason);
         quarantine.RulesVersion.ShouldBe(TestHost.RulesVersion);
+        quarantine.SubjectVersion.ShouldBe(1);
         (quarantine.EndsAt - quarantine.StartsAt).ShouldBe(TimeSpan.FromDays(7));
     }
 

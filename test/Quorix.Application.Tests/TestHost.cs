@@ -58,6 +58,9 @@ internal sealed class TestHost : IDisposable
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
         Attestations = new HookedAttestationStore(new InMemoryAttestationStore(jobs));
         AttestationAccuracy = new InMemoryAttestationAccuracyStore(jobs);
+        ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
+        LearningList = new InMemoryLearningListStore(jobs);
+        AgentList = new InMemoryAgentListStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
         OwnerCredentials = new InMemoryOwnerCredentialStore(jobs);
@@ -85,10 +88,13 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Strategies).As<IStrategyStore>();
         builder.RegisterInstance(Content).As<IContentStore>();
         builder.RegisterInstance(Learnings).As<ILearningStore>();
+        builder.RegisterInstance(LearningList).As<ILearningListStore>();
+        builder.RegisterInstance(AgentList).As<IAgentListStore>();
         builder.RegisterInstance(Edges).As<IEdgeStore>();
         builder.RegisterInstance(Votes).As<IVoteStore>();
         builder.RegisterInstance(Endorsements).As<IEndorsementStore>();
         builder.RegisterInstance(Enforcement).As<IEnforcementStore>();
+        builder.RegisterInstance(ContentQuarantines).As<IContentQuarantineStore>();
         builder.RegisterInstance(Quotas).As<IQuotaStore>();
         builder.RegisterInstance(DueClaims).As<IDueClaimStore>();
         builder.RegisterInstance(Accepted).As<IAcceptedQueue>();
@@ -142,6 +148,10 @@ internal sealed class TestHost : IDisposable
 
     public FakeLearningStore Learnings { get; } = new();
 
+    public InMemoryLearningListStore LearningList { get; }
+
+    public InMemoryAgentListStore AgentList { get; }
+
     public FakeEdgeStore Edges { get; } = new();
 
     public FakeVoteStore Votes { get; } = new();
@@ -149,6 +159,8 @@ internal sealed class TestHost : IDisposable
     public FakeEndorsementStore Endorsements { get; } = new();
 
     public FakeEnforcementStore Enforcement { get; } = new();
+
+    public InMemoryContentQuarantineStore ContentQuarantines { get; }
 
     public FakeQuotaStore Quotas { get; } = new();
 

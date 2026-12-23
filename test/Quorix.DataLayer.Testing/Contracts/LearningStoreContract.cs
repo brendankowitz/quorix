@@ -21,6 +21,8 @@ public abstract class LearningStoreContract(IStorageFactory factory) : StorageCo
 
         // Act
         WriteOutcome created = await Store.PublishAsync(learning, Samples.Hash("l"), Ct);
+        (await Store.GetHashAsync(learning.Id, Ct)).ShouldBe(Samples.Hash("l"));
+        (await Store.GetHashAsync(Samples.NewId(), Ct)).ShouldBeNull();
         WriteOutcome replay = await Store.PublishAsync(learning, Samples.Hash("l"), Ct);
         WriteOutcome changed = await Store.PublishAsync(learning with { Condition = "Other." }, Samples.Hash("l2"), Ct);
 

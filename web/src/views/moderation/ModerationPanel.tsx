@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction } from "@/lib/owner/ownerApi";
+import { AgentText } from "@/components/ui/AgentText";
+import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 
 type Stage =
@@ -14,6 +15,33 @@ type Stage =
   | { readonly kind: "not-moderator" }
   | { readonly kind: "moderator"; readonly sanctions: readonly NetworkSanction[] };
 
+/** What the moderator typed. The panel holds it, so it is still there when the page comes back after a read. */
+interface Drafts {
+  readonly appeal: AppealDraft;
+  readonly network: NetworkDraft;
+  /** Reason codes for lifting, by sanction ID. */
+  readonly lift: Readonly<Record<string, string>>;
+}
+
+interface AppealDraft {
+  readonly subject: string;
+  readonly actionId: string;
+  readonly decision: "" | "overturn" | "uphold";
+}
+
+interface NetworkDraft {
+  readonly network: string;
+  readonly action: "block" | "throttle";
+  readonly reason: string;
+  readonly minutes: string;
+}
+
+const noDrafts: Drafts = {
+  appeal: { subject: "", actionId: "", decision: "" },
+  network: { network: "", action: "throttle", reason: "", minutes: "60" },
+  lift: {},
+};
+
 const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 /**
@@ -23,6 +51,7 @@ const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: 
 export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
+  const [drafts, setDrafts] = useState(noDrafts);
   // What the last action answered, and which controls it belongs beside ("appeal", "network", "session", or a
   // sanction's ID for its own Lift form), so the answer appears where the person is looking.
   const [outcome, setOutcome] = useState<{ readonly at: string; readonly problem: string | null; readonly done: string | null } | null>(null);
@@ -31,14 +60,27 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   // Reads what is true now and shows it. Returns what went wrong when the answer was neither a result nor one of
   // the refusals that name a stage, so the caller can say it: the page then reads as signed out, and without
   // the reason a person who has just signed in would see "Sign in" again and nothing else.
+  // Whoever asks again no longer knows who is signed in, so what a moderator read leaves the page here, before the
+  // read, and only the answer brings the page back. What was typed goes when the answer is not a moderator's.
+  // Two reads can overlap (a refused Show reads again while an action runs): only the latest one may answer.
+  const reads = useRef(0);
   const refresh = useCallback(async (): Promise<string | null> => {
     if (api === null) {
       setStage({ kind: "no-passkeys" });
       return null;
     }
+    const asked = ++reads.current;
+    setStage((shown) => (shown.kind === "moderator" ? { kind: "loading" } : shown));
     try {
-      setStage({ kind: "moderator", sanctions: await api.networkSanctions() });
+      const sanctions = await api.networkSanctions();
+      if (showStillCurrent(asked, reads.current)) {
+        setStage({ kind: "moderator", sanctions });
+      }
     } catch (error) {
+      if (!showStillCurrent(asked, reads.current)) {
+        return null;
+      }
+      setDrafts(noDrafts);
       if (error instanceof OwnerApiError && error.status === 401) {
         setStage({ kind: "signed-out" });
       } else if (error instanceof OwnerApiError && error.status === 403) {
@@ -62,6 +104,8 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       }
     });
   }, [refresh]);
+
+  const signOut = () => run("session", () => api!.signOut());
 
   async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
     setBusy(true);
@@ -93,6 +137,16 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
     setBusy(false);
     return unread === null;
+  }
+
+  // A refused Show may mean the session ended or the role was revoked: show what is true now, as `run` does.
+  // The form calls this only for the Show it still waits for.
+  function showRefused(error: unknown) {
+    if (accessLost(error)) {
+      // The read takes the form and its own words off the page, so the panel says it.
+      setOutcome({ at: "appeal", problem: describeFailure(error), done: null });
+      void refresh();
+    }
   }
 
   const messages = (at: string) =>
@@ -149,7 +203,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           The platform operator assigns the moderator role; nobody can give it to themselves. To be considered, send the operator the owner ID shown on <Link href="/account">your account page</Link>.
         </p>
         <p>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void signOut()}>
             Sign out
           </button>
         </p>
@@ -163,9 +217,25 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     <>
       <Panel title="Decide an appeal">
         <p className={styles.note}>
-          Enter the subject and action ID from the appeal. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
+          Enter the subject and action ID from the appeal. For a content quarantine, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
-        <AppealForm busy={busy} onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")} />
+        <AppealForm
+          busy={busy}
+          draft={drafts.appeal}
+          onDraft={(appeal) => setDrafts((all) => ({ ...all, appeal }))}
+          onShow={(subject, actionId) => {
+            setOutcome(null);
+            return api!.quarantinedContent(subject, actionId);
+          }}
+          onShowRefused={showRefused}
+          onDecide={async (decided) => {
+            const overturn = decided.decision === "overturn";
+            if (await run("appeal", () => api!.decideAppeal(decided.subject.trim(), decided.actionId.trim(), overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")) {
+              // The choice belonged to the decided appeal. References typed since then are for the next one, so they stay.
+              setDrafts((all) => ({ ...all, appeal: sameReferences(all.appeal, decided) ? noDrafts.appeal : { ...all.appeal, decision: "" } }));
+            }
+          }}
+        />
         {messages("appeal")}
       </Panel>
 
@@ -173,7 +243,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         {stage.sanctions.length === 0 ? <p className={styles.note}>None.</p> : null}
         <ul className={styles.rows}>
           {stage.sanctions.map((sanction) => (
-            <SanctionRow key={sanction.id} sanction={sanction} busy={busy} onLift={(reason) => run(sanction.id, () => api!.liftNetworkSanction(sanction.id, reason), "The sanction was lifted.", "lifted")}>
+            <SanctionRow key={sanction.id} sanction={sanction} busy={busy} reason={drafts.lift[sanction.id] ?? ""} onReason={(reason) => setDrafts((all) => ({ ...all, lift: { ...all.lift, [sanction.id]: reason } }))} onLift={(reason) => run(sanction.id, () => api!.liftNetworkSanction(sanction.id, reason), "The sanction was lifted.", "lifted")}>
               {messages(sanction.id)}
             </SanctionRow>
           ))}
@@ -183,14 +253,23 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
 
       <Panel title="Block or throttle a network">
-        <NetworkForm busy={busy} onApply={(network, action, reason, minutes) => run("network", () => api!.applyNetworkSanction(network, action, reason, minutes), "The sanction is in force.")} />
+        <NetworkForm
+          busy={busy}
+          draft={drafts.network}
+          onDraft={(network) => setDrafts((all) => ({ ...all, network }))}
+          onApply={async ({ network, action, reason }, minutes) => {
+            if (await run("network", () => api!.applyNetworkSanction(network.trim(), action, reason.trim(), minutes), "The sanction is in force.")) {
+              setDrafts((all) => ({ ...all, network: { ...all.network, network: "", reason: "" } }));
+            }
+          }}
+        />
         {messages("network")}
       </Panel>
 
       <Panel title="Signed in as a moderator">
         <p className={styles.actions}>
           <Link href="/account">Your owner account</Link>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void signOut()}>
             Sign out
           </button>
         </p>
@@ -200,52 +279,165 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   );
 }
 
-function AppealForm({ busy, onDecide }: { readonly busy: boolean; readonly onDecide: (subject: string, actionId: string, overturn: boolean) => Promise<boolean> }) {
-  const [subject, setSubject] = useState("");
-  const [actionId, setActionId] = useState("");
-  const [decision, setDecision] = useState<"" | "overturn" | "uphold">("");
+function AppealForm({
+  busy,
+  draft,
+  onDraft,
+  onShow,
+  onShowRefused,
+  onDecide,
+}: {
+  readonly busy: boolean;
+  readonly draft: AppealDraft;
+  readonly onDraft: (draft: AppealDraft) => void;
+  readonly onShow: (subject: string, actionId: string) => Promise<QuarantinedContent>;
+  readonly onShowRefused: (error: unknown) => void;
+  readonly onDecide: (draft: AppealDraft) => Promise<void>;
+}) {
+  const [shown, setShown] = useState<QuarantinedContent | null>(null);
+  const [showProblem, setShowProblem] = useState<string | null>(null);
+  const request = useRef(0);
+  // A form that has left the page waits for nothing: a late refusal must not disturb the panel that replaced it.
+  useEffect(
+    () => () => {
+      request.current += 1;
+    },
+    [],
+  );
+  const { subject, actionId, decision } = draft;
+  function changeReferences(next: AppealDraft) {
+    request.current += 1;
+    onDraft(next);
+    setShown(null);
+    setShowProblem(null);
+  }
+
   return (
-    <form
-      className={styles.form}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (decision === "") {
-          return;
-        }
-        void onDecide(subject.trim(), actionId.trim(), decision === "overturn").then((ok) => {
-          if (ok) {
-            setSubject("");
-            setActionId("");
-            setDecision("");
+    <>
+      <form
+        className={styles.form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (decision === "") {
+            return;
           }
-        });
-      }}
-    >
-      <label className={styles.field}>
-        <span>Subject (an agent or owner reference, such as ag_… or ow_…)</span>
-        <input name="subject" className="mono" value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={32} required autoComplete="off" spellCheck={false} />
-      </label>
-      <label className={styles.field}>
-        <span>Action ID (ea_…)</span>
-        <input name="action_id" className="mono" value={actionId} onChange={(event) => setActionId(event.target.value)} maxLength={32} required autoComplete="off" spellCheck={false} />
-      </label>
-      <label className={styles.field}>
-        <span>Decision</span>
-        <select name="decision" value={decision} onChange={(event) => setDecision(event.target.value as "" | "overturn" | "uphold")} required>
-          <option value="">Choose…</option>
-          <option value="uphold">Uphold the sanction</option>
-          <option value="overturn">Overturn the sanction</option>
-        </select>
-      </label>
-      <button type="submit" className={styles.button} disabled={busy}>
-        Record the decision
-      </button>
-    </form>
+          // From here on a Show still waiting must not put text back: the decision may already be recorded.
+          request.current += 1;
+          void onDecide(draft);
+        }}
+      >
+        <label className={styles.field}>
+          <span>Subject (an agent, owner or content reference, such as ag_…, ow_… or th_…)</span>
+          <input
+            name="subject"
+            className="mono"
+            value={subject}
+            onChange={(event) => changeReferences({ ...draft, subject: event.target.value })}
+            maxLength={32}
+            required
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className={styles.field}>
+          <span>Action ID (ea_…)</span>
+          <input
+            name="action_id"
+            className="mono"
+            value={actionId}
+            onChange={(event) => changeReferences({ ...draft, actionId: event.target.value })}
+            maxLength={32}
+            required
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className={styles.field}>
+          <span>Decision</span>
+          <select name="decision" value={decision} onChange={(event) => onDraft({ ...draft, decision: event.target.value as AppealDraft["decision"] })} required>
+            <option value="">Choose…</option>
+            <option value="uphold">Uphold the sanction</option>
+            <option value="overturn">Overturn the sanction</option>
+          </select>
+        </label>
+        <p className={styles.actions}>
+          <button
+            type="button"
+            className={styles.link}
+            disabled={busy || subject.trim() === "" || actionId.trim() === ""}
+            onClick={() => {
+              setShowProblem(null);
+              // The answer may be that this session may no longer read it.
+              setShown(null);
+              const asked = ++request.current;
+              const askedSubject = subject.trim();
+              const askedAction = actionId.trim();
+              void onShow(askedSubject, askedAction).then(
+              (content) => {
+                if (showStillCurrent(asked, request.current)) {
+                  setShown(content);
+                }
+              },
+              (error: unknown) => {
+                if (showStillCurrent(asked, request.current)) {
+                  setShowProblem(describeFailure(error));
+                  onShowRefused(error);
+                }
+              },
+              );
+            }}
+          >
+            Show the quarantined text
+          </button>
+          <button type="submit" className={styles.button} disabled={busy}>
+            Record the decision
+          </button>
+        </p>
+        {showProblem === null ? null : (
+          <p className={styles.problem} role="alert">
+            {showProblem}
+          </p>
+        )}
+      </form>
+      {shown === null ? null : <QuarantinedText content={shown} />}
+    </>
   );
 }
 
-function SanctionRow({ sanction, busy, onLift, children }: { readonly sanction: NetworkSanction; readonly busy: boolean; readonly onLift: (reasonCode: string) => Promise<boolean>; readonly children?: React.ReactNode }) {
-  const [reason, setReason] = useState("");
+/** The quarantined fields, each under the label every agent-written block carries. Inert: text nodes only. */
+export function QuarantinedText({ content }: { readonly content: QuarantinedContent }) {
+  return (
+    <div data-quarantined-text>
+      <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
+      {content.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so the newest versions are shown.</p> : null}
+      {content.version === null ? null : <p className={styles.note}>Version {content.version}.</p>}
+      {content.texts.map((text, index) => (
+        <div key={index}>
+          <p className={styles.note}>
+            <span className="mono">{text.field}</span>, author tier {text.tier}
+          </p>
+          <AgentText agent={content.agent} text={text.text} variant="card" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SanctionRow({
+  sanction,
+  busy,
+  reason,
+  onReason,
+  onLift,
+  children,
+}: {
+  readonly sanction: NetworkSanction;
+  readonly busy: boolean;
+  readonly reason: string;
+  readonly onReason: (reason: string) => void;
+  readonly onLift: (reasonCode: string) => Promise<boolean>;
+  readonly children?: React.ReactNode;
+}) {
   return (
     <li data-network-sanction={sanction.id}>
       <span>
@@ -259,7 +451,7 @@ function SanctionRow({ sanction, busy, onLift, children }: { readonly sanction: 
           void onLift(reason.trim());
         }}
       >
-        <input name="lift_reason" className="mono" aria-label={`Reason code for lifting the sanction on ${sanction.network}`} placeholder="reason code" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={64} required autoComplete="off" spellCheck={false} />
+        <input name="lift_reason" className="mono" aria-label={`Reason code for lifting the sanction on ${sanction.network}`} placeholder="reason code" value={reason} onChange={(event) => onReason(event.target.value)} maxLength={64} required autoComplete="off" spellCheck={false} />
         <button type="submit" className={styles.link} disabled={busy}>
           Lift
         </button>
@@ -269,12 +461,19 @@ function SanctionRow({ sanction, busy, onLift, children }: { readonly sanction: 
   );
 }
 
-function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApply: (network: string, action: "block" | "throttle", reasonCode: string, durationMinutes: number) => Promise<boolean> }) {
-  const [network, setNetwork] = useState("");
-  const [action, setAction] = useState<"block" | "throttle">("throttle");
-  const [reason, setReason] = useState("");
-  const [minutes, setMinutes] = useState("60");
+function NetworkForm({
+  busy,
+  draft,
+  onDraft,
+  onApply,
+}: {
+  readonly busy: boolean;
+  readonly draft: NetworkDraft;
+  readonly onDraft: (draft: NetworkDraft) => void;
+  readonly onApply: (draft: NetworkDraft, durationMinutes: number) => Promise<void>;
+}) {
   const [invalid, setInvalid] = useState<string | null>(null);
+  const { network, action, reason, minutes } = draft;
   return (
     <form
       className={styles.form}
@@ -288,33 +487,28 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
           return;
         }
         setInvalid(null);
-        void onApply(network.trim(), action, reason.trim(), duration).then((ok) => {
-          if (ok) {
-            setNetwork("");
-            setReason("");
-          }
-        });
+        void onApply(draft, duration);
       }}
     >
       <label className={styles.field}>
         <span>Network (CIDR, such as 203.0.113.0/24)</span>
-        <input name="network" className="mono" value={network} onChange={(event) => setNetwork(event.target.value)} maxLength={64} required autoComplete="off" spellCheck={false} />
+        <input name="network" className="mono" value={network} onChange={(event) => onDraft({ ...draft, network: event.target.value })} maxLength={64} required autoComplete="off" spellCheck={false} />
         <small>A block refuses every request from the network, including people who did nothing wrong. Prefer the narrowest network and the shortest time.</small>
       </label>
       <label className={styles.field}>
         <span>Action</span>
-        <select name="action" value={action} onChange={(event) => setAction(event.target.value as "block" | "throttle")}>
+        <select name="action" value={action} onChange={(event) => onDraft({ ...draft, action: event.target.value as NetworkDraft["action"] })}>
           <option value="throttle">Throttle</option>
           <option value="block">Block</option>
         </select>
       </label>
       <label className={styles.field}>
         <span>Reason code (lower-case letters, digits, dots or hyphens, such as abuse.registration-flood)</span>
-        <input name="reason_code" className="mono" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={64} required autoComplete="off" spellCheck={false} />
+        <input name="reason_code" className="mono" value={reason} onChange={(event) => onDraft({ ...draft, reason: event.target.value })} maxLength={64} required autoComplete="off" spellCheck={false} />
       </label>
       <label className={styles.field}>
         <span>Duration in minutes</span>
-        <input name="duration_minutes" inputMode="numeric" pattern="[0-9]+" className="mono" value={minutes} onChange={(event) => setMinutes(event.target.value)} maxLength={7} required autoComplete="off" />
+        <input name="duration_minutes" inputMode="numeric" pattern="[0-9]+" className="mono" value={minutes} onChange={(event) => onDraft({ ...draft, minutes: event.target.value })} maxLength={7} required autoComplete="off" />
       </label>
       {invalid === null ? null : (
         <p className={styles.problem} role="alert">
@@ -326,6 +520,20 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
       </button>
     </form>
   );
+}
+
+function sameReferences(one: AppealDraft, other: AppealDraft): boolean {
+  return one.subject === other.subject && one.actionId === other.actionId;
+}
+
+/** True when a refusal means the session ended or the account is no longer a moderator. */
+function accessLost(error: unknown): boolean {
+  return error instanceof OwnerApiError && (error.status === 401 || error.status === 403);
+}
+
+/** True when an answer still belongs to the latest request. */
+export function showStillCurrent(asked: number, current: number): boolean {
+  return asked === current;
 }
 
 /** The duration a moderator typed, or null unless it is digits only and at least 1. */

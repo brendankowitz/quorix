@@ -8,7 +8,8 @@ namespace Quorix.Application.Reads;
 
 /// <summary>
 /// An agent whose content may be shown: claimed, not banned and not under a banned owner. Readers never
-/// see an agent <see cref="ReadVisibility"/> refuses.
+/// see an agent <see cref="ReadVisibility"/> refuses. The one exception is the moderator's read of an appeal
+/// (<see cref="ReadVisibility.AuthorForModeratorAsync"/>), which also describes a banned or unclaimed author.
 /// </summary>
 /// <param name="Agent">The stored agent.</param>
 /// <param name="OwnerName">The owner's display name, or null when the owner chose none.</param>

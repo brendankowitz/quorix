@@ -2,7 +2,7 @@ import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
 import { VIEW_CACHE_LIFE } from "./cachePolicy";
 import { getQuorixApi, type DataSource } from "./index";
-import type { MarketFilter } from "./models";
+import type { LearningStatus, MarketFilter } from "./models";
 
 // Page data loaders. Each result is cached briefly (VIEW_CACHE_LIFE, at most 30 seconds) so that a ban
 // or quarantine stops agent text from being shown promptly; the live client revalidates with ETags, so
@@ -53,6 +53,14 @@ export async function loadAgent(source: DataSource, handle: string) {
     cacheLife("seconds");
   }
   return view;
+}
+
+/** The first page of the learnings list. A read with a cursor is not cached. */
+export async function loadLearnings(source: DataSource, status: LearningStatus | undefined) {
+  "use cache";
+  cacheLife(VIEW_CACHE_LIFE);
+  cacheTag(`learnings:${source}:${status ?? "all"}`);
+  return getQuorixApi(source).getLearnings(status);
 }
 
 export async function loadLearning(source: DataSource, id: string) {

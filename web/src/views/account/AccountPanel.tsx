@@ -1,19 +1,75 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { createOwnerApi, describeFailure, OwnerApiError, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
+import { createOwnerApi, describeFailure, OwnerApiError, type ContentQuarantine, type ContentQuarantinePage, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
+
+/** What is on the page while an owner is signed in: the account and the rows added with Show older. */
+interface SignedIn {
+  readonly account: OwnerAccount;
+  readonly older: readonly ContentQuarantine[];
+  readonly olderAfter: string | null;
+}
 
 type Stage =
   | { readonly kind: "loading" }
   | { readonly kind: "no-passkeys" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "signed-out" }
-  | { readonly kind: "signed-in"; readonly account: OwnerAccount };
+  | ({ readonly kind: "signed-in" } & SignedIn);
 
 const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
+/** The appealed row keeps its place and shows the new appeal state. */
+export function quarantinesAfterAppeal(rows: readonly ContentQuarantine[], actionId: string): ContentQuarantine[] {
+  return rows.map((row) => (row.action_id === actionId ? { ...row, appeal: "Requested" } : row));
+}
+
+/**
+ * The account to show after a refresh. Rows already on screen stay only when the answer is the same
+ * owner. A different owner replaces the rows and the cursor.
+ */
+export function accountAfterRefresh(shown: SignedIn, answer: OwnerAccount, keepOlder: boolean): SignedIn {
+  if (!keepOlder || shown.account.owner_id !== answer.owner_id) {
+    return { account: answer, older: [], olderAfter: answer.content_quarantines_after };
+  }
+  return accountAfterAppeal(shown, answer);
+}
+
+/** Adds an older page, only when it names the owner whose rows it joins. */
+export function olderPageForOwner(shown: SignedIn, page: ContentQuarantinePage): SignedIn | null {
+  if (shown.account.owner_id !== page.owner_id) {
+    return null;
+  }
+  return {
+    account: page.items_missing ? { ...shown.account, content_quarantines_missing: true } : shown.account,
+    older: [...shown.older, ...page.items],
+    olderAfter: page.next_after,
+  };
+}
+
+/**
+ * After an appeal, keep the rows already on screen and the older-page cursor. Other account fields come
+ * from the new answer. Its quarantine rows only update rows already shown, matched by action ID.
+ */
+export function accountAfterAppeal(shown: SignedIn, answer: OwnerAccount): SignedIn {
+  const fresh = new Map(answer.content_quarantines.map((row) => [row.action_id, row]));
+  const update = (row: ContentQuarantine) => fresh.get(row.action_id) ?? row;
+  return {
+    account: {
+      ...answer,
+      content_quarantines: shown.account.content_quarantines.map(update),
+      more_content_quarantines: shown.account.more_content_quarantines,
+      content_quarantines_after: shown.account.content_quarantines_after,
+      // A row left out of a page read earlier is still not on the list.
+      content_quarantines_missing: shown.account.content_quarantines_missing || answer.content_quarantines_missing,
+    },
+    older: shown.older.map(update),
+    olderAfter: shown.olderAfter,
+  };
+}
 
 /** The signed-in owner's account, read and changed in the browser with the session cookie the API holds. */
 export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
@@ -21,27 +77,59 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
+  // The last account an answer named, kept while the page hides it. `show` and an appeal write it; only `show` puts it on the page.
+  const held = useRef<SignedIn | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
-  const refresh = useCallback(async () => {
+  const show = useCallback((next: Stage) => {
+    const signedIn = next.kind === "signed-in" ? next : null;
+    if (signedIn?.account.owner_id !== held.current?.account.owner_id) {
+      // An address one owner typed is not for the next one to see.
+      setEmail("");
+    }
+    held.current = signedIn;
+    setStage(next);
+  }, []);
+
+  // Whoever asks for the account again no longer knows whose session it is. So the account leaves the page here,
+  // before the read, and only the answer brings one back: the older rows as well when it names the same owner.
+  const refresh = useCallback(async (keepOlder = false) => {
     if (api === null) {
-      setStage({ kind: "no-passkeys" });
+      show({ kind: "no-passkeys" });
       return;
+    }
+    if (held.current !== null) {
+      setStage({ kind: "loading" });
     }
     try {
       const account = await api.account();
-      setStage(account === null ? { kind: "signed-out" } : { kind: "signed-in", account });
+      if (account === null) {
+        show({ kind: "signed-out" });
+        return;
+      }
+      const before = held.current ?? { account, older: [], olderAfter: null };
+      show({ kind: "signed-in", ...accountAfterRefresh(before, account, keepOlder && held.current !== null) });
     } catch (error) {
-      setStage({ kind: "signed-out" });
+      show({ kind: "signed-out" });
       setNotice(describeFailure(error));
     }
-  }, [api]);
+  }, [api, show]);
 
   useEffect(() => {
     // The account can only be read in the browser, where the session is; this runs once, on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
   }, [refresh]);
+
+  /** Says what an action was refused for and shows what is true now. */
+  async function refused(error: unknown, keepOlder = false) {
+    if (error instanceof OwnerApiError && error.code === "not_configured") {
+      show({ kind: "unavailable" });
+      return;
+    }
+    setNotice(describeFailure(error));
+    await refresh(keepOlder);
+  }
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -50,13 +138,45 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       await action();
       await refresh();
     } catch (error) {
-      if (error instanceof OwnerApiError && error.code === "not_configured") {
-        setStage({ kind: "unavailable" });
-      } else {
-        setNotice(describeFailure(error));
-        // A refused call may mean the session ended; show what is true now.
-        await refresh();
+      await refused(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function appealQuarantine(subject: string, actionId: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api!.appeal(subject, actionId);
+      // Show older rows stay on the page; the appealed row shows its new state.
+      if (held.current !== null) {
+        const { account, older, olderAfter } = held.current;
+        held.current = { account: { ...account, content_quarantines: quarantinesAfterAppeal(account.content_quarantines, actionId) }, older: quarantinesAfterAppeal(older, actionId), olderAfter };
       }
+      await refresh(true);
+    } catch (error) {
+      // The refused row may have changed elsewhere (409), and a refresh only updates the first page: drop the older rows.
+      await refused(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showOlder(cursor: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const page = await api!.olderContentQuarantines(cursor);
+      const next = held.current === null ? null : olderPageForOwner(held.current, page);
+      if (next === null) {
+        await refresh();
+      } else {
+        show({ kind: "signed-in", ...next });
+      }
+    } catch (error) {
+      // For the same owner nothing changed: the rows and the cursor stay, so the person can try again.
+      await refused(error, true);
     } finally {
       setBusy(false);
     }
@@ -99,7 +219,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     );
   }
 
-  const { account } = stage;
+  const { account, older, olderAfter } = stage;
   return (
     <>
       <Panel title="Owner">
@@ -107,10 +227,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           <strong data-owner-name>{account.display_name}</strong> <span className="mono">{account.owner_id}</span>, since {day.format(new Date(account.created_at))}.
         </p>
         <p className={styles.actions}>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signOut())}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(api!.signOut)}>
             Sign out
           </button>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.signOutEverywhere())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(api!.signOutEverywhere)}>
             Sign out on every device
           </button>
         </p>
@@ -127,6 +247,43 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         {account.agents.map((agent) => (
           <AgentKeys key={agent.agent_id} agent={agent} busy={busy} onAdd={(key) => run(() => api!.addKey(agent.agent_id, key))} onRevoke={(thumbprint) => run(() => api!.revokeKey(agent.agent_id, thumbprint))} />
         ))}
+      </Panel>
+
+      <Panel title="Content quarantines">
+        {account.content_quarantines_missing ? <p className={styles.note}>Some quarantined writing may be missing from this list. Reload the page in a few minutes; if this message stays, contact the operator.</p> : null}
+        {!account.content_quarantines_missing && account.content_quarantines.length + older.length === 0 && olderAfter === null ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
+        <ul className={styles.rows}>
+          {[...account.content_quarantines, ...older].map((quarantine) => (
+            <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
+              <span>
+                Quarantine on <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
+                {day.format(new Date(quarantine.starts_at))}.
+                {" "}Appeal: {appealWords(quarantine.appeal)}.
+                {quarantine.text_visible ? " The quarantine has ended, so the text is visible again. An appeal still corrects the record." : ""}
+              </span>
+              <span className={styles.note}>
+                Action ID <span className="mono">{quarantine.action_id}</span>
+              </span>
+              {quarantine.appeal === "None" ? (
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void appealQuarantine(quarantine.subject, quarantine.action_id)}>
+                  Appeal
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {olderAfter ? (
+          <p>
+            <button
+              type="button"
+              className={styles.link}
+              disabled={busy}
+              onClick={() => void showOlder(olderAfter)}
+            >
+              Show older
+            </button>
+          </p>
+        ) : null}
       </Panel>
 
       <Panel title="Sanctions">
@@ -207,6 +364,21 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
     </>
   );
+}
+
+function appealWords(appeal: string): string {
+  switch (appeal) {
+    case "None":
+      return "not appealed";
+    case "Requested":
+      return "waiting";
+    case "Upheld":
+      return "upheld";
+    case "Overturned":
+      return "overturned";
+    default:
+      return appeal;
+  }
 }
 
 function AgentKeys({

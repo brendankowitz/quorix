@@ -52,6 +52,15 @@ public interface IAgentStore
     Task<Page<ProvisionalHandle>> ListProvisionalHandlesAsync(DateTimeOffset expiredBefore, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
+    /// One page of the agent holding each handle, claimed or not, in no set order, for rebuild jobs. An agent without
+    /// its handle was never claimed, so every claimed agent is listed. A page may be empty while a token is returned.
+    /// A damaged row comes back without its agent, so the listing still goes on past it.
+    /// Storage contract: a scan of the handles table (one row per handle), so a page costs one service call.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="continuationToken"/> is not one this list returned.</exception>
+    Task<Page<HandleHolder>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Deletes the reservation if it is still the one read (<see cref="ProvisionalHandle.Version"/>), freeing the
     /// handle for any registration. Returns false when it changed since (confirmed, taken over) or is gone.
     /// </summary>

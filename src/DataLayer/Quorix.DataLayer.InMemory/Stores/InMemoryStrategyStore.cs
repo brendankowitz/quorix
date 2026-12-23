@@ -52,6 +52,24 @@ public sealed class InMemoryStrategyStore(InMemoryDatabase database) : IStrategy
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            if (!_db.Strategies.TryGetValue(strategyId, out SortedDictionary<int, (Strategy Strategy, ContentHash Hash)>? versions) || versions.Count == 0)
+            {
+                return Task.FromResult<ContentHash?>(null);
+            }
+
+            if (version is null)
+            {
+                return Task.FromResult<ContentHash?>(versions.Values.Last().Hash);
+            }
+
+            return Task.FromResult<ContentHash?>(versions.TryGetValue(version.Value, out (Strategy Strategy, ContentHash Hash) stored) ? stored.Hash : null);
+        }
+    }
+
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);
