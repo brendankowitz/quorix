@@ -42,6 +42,7 @@ public sealed class RemovedSymbolTests
         // Act
         EnforcementAction removal = await world.RemoveAsync(world.Thesis);
         IReadOnlyList<string> removed = await world.EveryReadAsync();
+        IReadOnlyList<string> elsewhere = await world.ReadsThatNeverServeAnUnlistedSymbolAsync();
         GetNodesResult nodes = (await host.SendAsync(new GetNodes(world.Reader, [world.Thesis.ToString(), world.Retrospective.ToString()]))).Value;
         (await host.SendAsync(new RequestAppeal(world.Owner, world.Thesis, removal.Id))).IsSuccess.ShouldBeTrue();
         (await host.SendAsync(new DecideAppeal(TestHost.NewId(), world.Thesis, removal.Id, Overturn: true))).IsSuccess.ShouldBeTrue();
@@ -50,9 +51,31 @@ public sealed class RemovedSymbolTests
         // Assert: each read served the symbol before, serves it nowhere while removed, and serves it again after.
         before.ShouldAllBe(read => read.Contains(Symbol, StringComparison.Ordinal));
         removed.ShouldAllBe(read => !read.Contains(Symbol, StringComparison.OrdinalIgnoreCase));
+        elsewhere.ShouldAllBe(read => !read.Contains(Symbol, StringComparison.OrdinalIgnoreCase));
         nodes.Nodes.ShouldBeEmpty("the thesis and the retrospective that repeats its symbol read as absent");
         nodes.NotFound.Count.ShouldBe(2);
         restored.ShouldAllBe(read => read.Contains(Symbol, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GivenAnotherAgentWithAThesisOnTheSameSymbol_WhenItsDigestIsRead_ThenTheRemovedThesisIsNotListedInIt()
+    {
+        // Arrange: a digest lists what others wrote on the instruments of the caller's own theses.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        QxId readerOwner = (await host.Agents.GetAsync(world.Reader, Ct))!.Value.OwnerId!.Value;
+        VersionRef strategy = await host.SeedStrategyAsync(world.Reader, readerOwner);
+        (await host.SendAsync(new PublishThesis(world.Reader, MadeUp, host.Thesis(strategy)))).IsSuccess.ShouldBeTrue();
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        string before = JsonSerializer.Serialize((await host.SendAsync(new GetDigest(world.Reader, null, 20))).Value);
+
+        // Act
+        await world.RemoveAsync(world.Thesis);
+        string after = JsonSerializer.Serialize((await host.SendAsync(new GetDigest(world.Reader, null, 20))).Value);
+
+        // Assert
+        before.ShouldContain(world.Thesis.ToString());
+        after.ShouldNotContain(world.Thesis.ToString());
     }
 
     [Fact]
@@ -166,6 +189,16 @@ public sealed class RemovedSymbolTests
                 Text(await Host.SendAsync(new GetLearningView(Learning.ToString()))),
             ];
         }
+
+        // The instrument page, the market map, consensus and prior art are built from the catalog, so a symbol it does
+        // not list has no page and no tile to begin with; this pins that they do not start serving a removed one.
+        public async Task<IReadOnlyList<string>> ReadsThatNeverServeAnUnlistedSymbolAsync() =>
+        [
+            Text(await Host.SendAsync(new GetInstrumentView($"NYSE:{Symbol}"))),
+            Text(await Host.SendAsync(new GetMarketMapView("all"))),
+            Text(await Host.SendAsync(new GetInstrumentConsensus(Reader, $"NYSE:{Symbol}", 90))),
+            Text(await Host.SendAsync(new GetPriorArt(Reader, $"NYSE:{Symbol}", null, 5))),
+        ];
 
         private static string Text<T>(QxResult<T> result) =>
             result.IsSuccess ? JsonSerializer.Serialize(result.Value) : result.Error!.ToString() + string.Join(' ', result.Error.Details.Select(d => d.Message));
