@@ -1,0 +1,220 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Collections.Concurrent;
+using Medino;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
+using Quorix.Scoring.Claims;
+using Quorix.Scoring.Reputation;
+
+namespace Quorix.Application.Features.Jobs;
+
+/// <summary>
+/// Runs <see cref="ComputeLeaderboards"/>. Every resolved claim's contribution is read from the instruments' track
+/// records, which hold only verdicts at a scored verification level. Agents readers may not see, and agents whose weight
+/// was removed, are left out before anything is scored, so they are neither ranked, compared with, nor counted.
+/// </summary>
+/// <remarks>
+/// The aggregates rebuild clears the track records and counts them again, so a board computed meanwhile would miss
+/// claims. The run saves nothing unless that job's checkpoint says no rebuild is under way and is the same at the end as
+/// at the start. It does not take the maintenance lease, so it never delays resolution or a rebuild.
+/// </remarks>
+public sealed partial class ComputeLeaderboardsHandler(
+    InstrumentDirectory instruments,
+    ITrackRecordStore trackRecords,
+    IThesisStore theses,
+    IAgentStore agents,
+    IEnforcementStore enforcement,
+    ILeaderboardStore leaderboards,
+    IJobCheckpointStore checkpoints,
+    TimeProvider timeProvider,
+    ILogger<ComputeLeaderboardsHandler> logger,
+    LeaderboardLimits? limits = null)
+    : IRequestHandler<ComputeLeaderboards, QxResult<JobRun>>
+{
+    /// <summary>Agents or theses read at the same time.</summary>
+    public const int Parallelism = 8;
+
+    /// <summary>The refusal when there is more to read than one run may.</summary>
+    public static QxError OverBound { get; } = QxError.Conflict(
+        "There are more instruments or claims than one leaderboards run reads. The stored board was kept; raise the bounds in LeaderboardLimits and the job's timeout.");
+
+    private readonly LeaderboardLimits _limits = limits ?? LeaderboardLimits.Default;
+
+    public async Task<QxResult<JobRun>> HandleAsync(ComputeLeaderboards request, CancellationToken cancellationToken)
+    {
+        DateTimeOffset startedAt = timeProvider.GetUtcNow();
+        Versioned<string?>? before = await checkpoints.GetAsync(RebuildAggregatesHandler.Job, cancellationToken);
+        if (before is { Value: not null })
+        {
+            LogRebuilding(logger);
+            return QxResult.Success(new JobRun(0, Finished: false));
+        }
+
+        if (await ReadClaimsAsync(cancellationToken) is not { } claims)
+        {
+            return QxResult.Failure<JobRun>(OverBound);
+        }
+
+        IReadOnlySet<QxId> shown = await ShownAsync(claims.Select(c => c.Row.AgentId).Distinct(), cancellationToken);
+        IReadOnlyCollection<PeerClaim> scored = await DescribeAsync(claims.Where(c => shown.Contains(c.Row.AgentId)), cancellationToken);
+        IReadOnlyList<AgentPeerScore> scores = PeerScores.Compute(scored);
+        IReadOnlyList<AgentPeerScore> order = Leaderboard.Order(scores);
+        PeerLeaderboard board = new(
+            startedAt,
+            scores.Count,
+            order.Count,
+            [.. order.Take(PeerLeaderboard.MaxEntries).Select(s => new PeerLeaderboardEntry(s.Agent, s.Interval!.Score, s.Interval.Low, s.Interval.High, s.Claims, s.ComparedClaims, s.Theses))],
+            [.. scores.OrderByDescending(s => s.Claims).ThenBy(s => s.Agent).Take(PeerLeaderboard.MaxMostClaims).Select(s => new AgentClaimCount(s.Agent, s.Claims))]);
+
+        Versioned<string?>? after = await checkpoints.GetAsync(RebuildAggregatesHandler.Job, cancellationToken);
+        if (after is { Value: not null } || after?.Version != before?.Version)
+        {
+            LogRebuilding(logger);
+            return QxResult.Success(new JobRun(claims.Count, Finished: false));
+        }
+
+        if (!await leaderboards.TrySavePeerAsync(board, cancellationToken))
+        {
+            LogNewerKept(logger);
+            return QxResult.Success(new JobRun(claims.Count, Finished: false));
+        }
+
+        LogComputed(logger, scored.Count, board.AgentsWithClaims, board.AgentsEligible);
+        return QxResult.Success(new JobRun(claims.Count, Finished: true));
+    }
+
+    // Every contribution on the instruments known to be above the liquidity floor; null when there are too many.
+    private async Task<List<(InstrumentRef Instrument, InstrumentContribution Row)>?> ReadClaimsAsync(CancellationToken cancellationToken)
+    {
+        InstrumentRef[] liquid = [.. instruments.Instruments.Where(i => i.AboveLiquidityFloor).Select(i => i.Ref).Distinct()];
+        if (liquid.Length > _limits.MaxInstruments)
+        {
+            LogOverBound(logger, "instruments", _limits.MaxInstruments);
+            return null;
+        }
+
+        List<(InstrumentRef, InstrumentContribution)> claims = [];
+        int pages = 0;
+        foreach (InstrumentRef instrument in liquid)
+        {
+            string? token = null;
+            do
+            {
+                if (pages++ == _limits.MaxPages)
+                {
+                    LogOverBound(logger, "listing pages", _limits.MaxPages);
+                    return null;
+                }
+
+                InstrumentContributionPage page = await trackRecords.ListInstrumentContributionsAsync(instrument, _limits.PageSize, token, cancellationToken);
+                foreach (string key in page.Damaged)
+                {
+                    LogRowDamaged(logger, instrument, key);
+                }
+
+                claims.AddRange(page.Items.Select(row => (instrument, row)));
+                if (claims.Count > _limits.MaxClaims)
+                {
+                    LogOverBound(logger, "claims", _limits.MaxClaims);
+                    return null;
+                }
+
+                token = page.ContinuationToken;
+            }
+            while (token is not null);
+        }
+
+        return claims;
+    }
+
+    private async Task<IReadOnlySet<QxId>> ShownAsync(IEnumerable<QxId> agentIds, CancellationToken cancellationToken)
+    {
+        ConcurrentBag<QxId> shown = [];
+        await Parallel.ForEachAsync(agentIds, Options(cancellationToken), async (agentId, token) =>
+        {
+            try
+            {
+                // A reader of its own for each agent: the scoped one is not thread-safe.
+                AgentStanding? standing = await new StandingReader(agents, new EnforcementHistoryReader(enforcement), timeProvider).GetAsync(agentId, token);
+                if (!ReadVisibility.IsHiddenAuthor(standing) && !standing!.InForce.Any(a => a.Step == SanctionStep.WeightRemoved))
+                {
+                    shown.Add(agentId);
+                }
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, token))
+            {
+                // Whether it may be shown cannot be told, so it is left out.
+                LogAgentFailed(logger, agentId, exception);
+            }
+        });
+        return shown.ToHashSet();
+    }
+
+    // A contribution says how a claim came out; its thesis version says what it was about, when, and under which owner.
+    private async Task<IReadOnlyCollection<PeerClaim>> DescribeAsync(
+        IEnumerable<(InstrumentRef Instrument, InstrumentContribution Row)> claims, CancellationToken cancellationToken)
+    {
+        ConcurrentBag<PeerClaim> described = [];
+        await Parallel.ForEachAsync(claims.GroupBy(c => c.Row.Thesis), Options(cancellationToken), async (rows, token) =>
+        {
+            try
+            {
+                Thesis thesis = await theses.GetAsync(rows.Key.Id, rows.Key.Version, token)
+                    ?? throw new InvalidDataException("A resolved claim's thesis version is not stored.");
+                List<PeerClaim> found = [];
+                foreach ((InstrumentRef instrument, InstrumentContribution row) in rows)
+                {
+                    Claim? claim = thesis.Claims.FirstOrDefault(c => c.Id == row.ClaimId);
+                    if (claim is null || thesis.AgentId != row.AgentId || thesis.Instrument != instrument)
+                    {
+                        throw new InvalidDataException("A resolved claim does not match its thesis version.");
+                    }
+
+                    if (ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
+                    {
+                        ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
+                        found.Add(new PeerClaim(row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, row.Contribution.Probability, outcome, row.Contribution.Weight));
+                    }
+                }
+
+                found.ForEach(described.Add);
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, token))
+            {
+                LogThesisFailed(logger, rows.Key.Id, rows.Key.Version, exception);
+            }
+        });
+        return described;
+    }
+
+    private static ParallelOptions Options(CancellationToken cancellationToken) =>
+        new() { MaxDegreeOfParallelism = Parallelism, CancellationToken = cancellationToken };
+
+    [LoggerMessage(EventId = 3130, Level = LogLevel.Error, Message = "Leaderboards: there are more {What} than the {Limit} one run reads; nothing was saved and the stored board stays.")]
+    private static partial void LogOverBound(ILogger logger, string what, int limit);
+
+    [LoggerMessage(EventId = 3131, Level = LogLevel.Warning, Message = "Leaderboards: an aggregates rebuild is unfinished or ran meanwhile; nothing was saved and the stored board stays.")]
+    private static partial void LogRebuilding(ILogger logger);
+
+    [LoggerMessage(EventId = 3132, Level = LogLevel.Error, Message = "Leaderboards: the resolved claim {Key} on {Instrument} cannot be read; it is left out.")]
+    private static partial void LogRowDamaged(ILogger logger, InstrumentRef instrument, string key);
+
+    [LoggerMessage(EventId = 3133, Level = LogLevel.Error, Message = "Leaderboards: thesis {ThesisId} version {Version} failed on its own data; its claims are left out.")]
+    private static partial void LogThesisFailed(ILogger logger, QxId thesisId, int version, Exception exception);
+
+    [LoggerMessage(EventId = 3134, Level = LogLevel.Error, Message = "Leaderboards: the standing of agent {AgentId} failed on its own data; the agent is left out.")]
+    private static partial void LogAgentFailed(ILogger logger, QxId agentId, Exception exception);
+
+    [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims of {Agents} agents; {Eligible} have enough.")]
+    private static partial void LogComputed(ILogger logger, int claims, int agents, int eligible);
+
+    [LoggerMessage(EventId = 3136, Level = LogLevel.Information, Message = "Leaderboards: a run that started later has saved its board; this one was dropped.")]
+    private static partial void LogNewerKept(ILogger logger);
+}

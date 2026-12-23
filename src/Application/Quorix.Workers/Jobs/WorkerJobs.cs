@@ -60,9 +60,12 @@ public static class WorkerJobs
     /// <summary>Inserts missing content-quarantine pointers for the last 30 days (operator). Safe while publishing continues.</summary>
     public const string QuarantinePointerRebuild = "quarantine-pointer-rebuild";
 
+    /// <summary>Computes the peer-score leaderboard and replaces the stored one (scheduled; see <see cref="ComputeLeaderboards"/>).</summary>
+    public const string Leaderboards = "leaderboards";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator, QuarantinePointerRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator, QuarantinePointerRebuild, Leaderboards];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -84,6 +87,7 @@ public static class WorkerJobs
             (LearningListRebuild, []) => new RebuildLearningList(),
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (AgentListRebuild, []) => new RebuildAgentList(),
+            (Leaderboards, []) => new ComputeLeaderboards(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,
