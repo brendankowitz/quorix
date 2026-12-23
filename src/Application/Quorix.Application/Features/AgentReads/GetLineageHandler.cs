@@ -39,6 +39,12 @@ public sealed class GetLineageHandler(AgentNodes nodes, IEdgeStore edges) : IReq
             return QxResult.Failure<LineageResult>(QxError.NotFound("No visible node has that ID; check it with qx_get."));
         }
 
+        if (await nodes.GetAsync(root, cancellationToken) is null)
+        {
+            // Served only because it was asked for by its own ID. Nothing names such a node, so its edges are not shown.
+            return QxResult.Success(new LineageResult(root.ToString(), [rootNode], [], Truncated: false));
+        }
+
         Dictionary<NodeRef, AgentNode> reached = new() { [root] = rootNode };
         HashSet<(EdgeType, NodeRef, NodeRef)> seen = [];
         List<LineageEdge> found = [];

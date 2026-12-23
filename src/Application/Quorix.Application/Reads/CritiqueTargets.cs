@@ -27,7 +27,9 @@ public enum CritiqueTarget
 /// <summary>
 /// The one rule for critiques, beside <see cref="ReadVisibility"/>: a critique can quote or name what it is about, so
 /// it never shows more than its target does, and a reply never shows more than the critiques it answers. Every read that
-/// serves a critique applies it as well as the critique's own visibility. Scoped; not thread-safe.
+/// serves a critique applies it as well as the critique's own visibility. A target, or a critique above, whose own row
+/// or moderation does not read fails as damaged data, and the caller treats it as hidden. Damage elsewhere, such as in a
+/// thesis's verdicts, does not count: it says nothing about what may be quoted. Scoped; not thread-safe.
 /// </summary>
 public sealed class CritiqueTargets(NodeReader reader, IContentStore content, ReadVisibility visibility)
 {
@@ -98,7 +100,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
                 return CritiqueTarget.Hidden;
             }
 
-            if (await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, id), author, cancellationToken))
+            if (await IsWithheldAsync(new NodeRef(NodeType.Critique, id), author, cancellationToken))
             {
                 found = CritiqueTarget.Withheld;
             }
@@ -117,8 +119,15 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     public async Task<CritiqueTarget> OfAsync(NodeSnapshot target, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
-        return await reader.VisibleAuthorAsync(target, cancellationToken) is not { } author ? CritiqueTarget.Hidden
-            : await visibility.IsWithheldAsync(target.Ref, author, cancellationToken) ? CritiqueTarget.Withheld
-            : CritiqueTarget.Shown;
+        if (await reader.VisibleAuthorAsync(target, cancellationToken) is not { } author)
+        {
+            return CritiqueTarget.Hidden;
+        }
+
+        return await IsWithheldAsync(target.Ref, author, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
     }
+
+    // Reads the node's own history even when its author's quarantine already withholds the text, so one that does not read is found.
+    private async Task<bool> IsWithheldAsync(NodeRef node, PublicAuthor author, CancellationToken cancellationToken) =>
+        await visibility.IsQuarantinedAsync(node, cancellationToken) || author.Quarantined;
 }

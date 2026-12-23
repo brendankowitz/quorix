@@ -206,6 +206,42 @@ public sealed class QuotedWorkTests
     }
 
     [Fact]
+    public async Task GivenAWalkFromAReplyToAHiddenCritique_WhenItIsRead_ThenNoEdgeIsFollowed()
+    {
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        LineageResult before = await WalkAsync();
+
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(thread.Critic), SanctionStep.AgentBan);
+        LineageResult after = await WalkAsync();
+
+        before.Edges.ShouldNotBeEmpty();
+        after.Nodes.ShouldHaveSingleItem().Id.ShouldBe(thread.Reply.ToString());
+        after.Edges.ShouldBeEmpty();
+
+        async Task<LineageResult> WalkAsync() => (await host.SendAsync(new GetLineage(thread.Author, thread.Reply.ToString(), LineageDirection.Both, [], 1))).Value;
+    }
+
+    [Fact]
+    public async Task GivenACritiqueByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenAReplyToItIsReached_ThenItIsLeftOutAndLogged()
+    {
+        // Arrange: the author's quarantine alone would only withhold the text.
+        CapturingLogger<AgentNodes> logger = new();
+        using TestHost host = Host(logger);
+        Thread thread = await ThreadAsync(host);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(thread.Critic), SanctionStep.ContentQuarantine);
+        await StrategySeeds.SanctionAsync(host, thread.Parent, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        string walk = await ReadAsync(host, Read.Lineage, thread);
+
+        // Assert
+        walk.ShouldNotContain(thread.Reply.ToString());
+        logger.Entries.ShouldNotBeEmpty();
+        logger.Entries.ShouldAllBe(e => e.EventId.Id == 3114);
+    }
+
+    [Fact]
     public async Task GivenAReplyToAHiddenCritiqueAsAReason_WhenTheStrategyIsFetched_ThenItIsNotNamed()
     {
         using TestHost host = Host();
