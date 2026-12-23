@@ -428,6 +428,29 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Theory]
+    [InlineData(false, 1, 1, false)]
+    [InlineData(false, 1, 1, true)]
+    [InlineData(true, 1, 0, true)]
+    [InlineData(true, 1, 0, false)]
+    [InlineData(true, 0, 0, false)]
+    [InlineData(false, 0, 0, true)]
+    public async Task GivenATotalThatCannotHoldAStoredScore_WhenThatScoreIsAppliedAgain_ThenTheTotalIsAddedUpFromTheScores(bool stored, int scored, int right, bool applied)
+    {
+        // Arrange: the total says something the stored score rules out.
+        AzureAttestationAccuracyStore store = new(fixture.Tables);
+        QxId agent = Samples.NewId();
+        QxId claim = Samples.NewId();
+        await store.ApplyAsync(agent, claim, stored, Ct);
+        await fixture.Tables.Aggregates.UpsertEntityAsync(new TableEntity($"aa:{agent}", "t") { ["s"] = scored, ["r"] = right }, TableUpdateMode.Replace, Ct);
+
+        // Act: a replay of the score, or its replacement.
+        await store.ApplyAsync(agent, claim, applied, Ct);
+
+        // Assert
+        (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, applied ? 1 : 0));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task GivenAnAgentsTotalLost_WhenAScoreIsApplied_ThenTheTotalIsAddedUpFromItsScores(bool same)
