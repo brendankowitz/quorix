@@ -141,16 +141,114 @@ public sealed class PeerScoresTests
     }
 
     [Theory]
-    [InlineData(10, "price", 1)] // the middle claim is comparable with both ends, which are not comparable with each other
+    [InlineData(10, "price", 2)] // the middle claim is comparable with both ends: a repeat of the first, so the last is not one of it
     [InlineData(10, "revenue", 3)]
     [InlineData(500, "price", 3)]
-    public void GivenThesesJoinedThroughAThird_WhenScored_ThenTheyAreOneObservation(int middleStart, string middleMetric, int expected) =>
+    public void GivenAClaimBetweenTwoThatAreNotComparable_WhenScored_ThenARepeatJoinsNothing(int middleStart, string middleMetric, int expected) =>
         Of(1, Compared(
         [
             Claim(1, 11, 1, 6_000, true, start: 0, days: 20),
             Claim(1, 12, 2, 6_000, true, start: middleStart, days: 20, metric: middleMetric),
             Claim(1, 13, 3, 6_000, true, start: 20, days: 20),
         ])).Observations.ShouldBe(expected);
+
+    [Theory]
+    [InlineData(12, 1, true)]
+    [InlineData(12, 1, false)]
+    [InlineData(11, 2, true)] // a revision of the same thesis
+    [InlineData(11, 2, false)]
+    public void GivenAChangedViewOnAComparableWindow_WhenScored_ThenItDoesNotCountBetterOrWorse(int thesis, int version, bool better)
+    {
+        // Arrange: the change comes a third of the way through the first window.
+        PeerClaim[] claims = [Claim(1, 11, 1, 7_000, !better), Alone(1, 50, 7_000, true)];
+        PeerClaim changed = Claim(1, thesis, 2, 9_000, better, version: version, start: 10);
+
+        // Act
+        AgentPeerScore before = Of(1, Compared(claims));
+        AgentPeerScore after = Of(1, Compared([.. claims, changed]));
+
+        // Assert: it is only counted, for the minimum.
+        after.ShouldBe(before with { Claims = 3, ComparedClaims = 3, ComparedWeight = 3_000 });
+    }
+
+    [Fact]
+    public void GivenAnEarlierClaimWithoutAComparison_WhenALaterOneIsComparable_ThenTheLaterOneIsStillARepeat()
+    {
+        // Arrange: the other owner of the first window is there, or was banned since.
+        PeerClaim first = Claim(1, 11, 1, 6_000, false);
+        PeerClaim[] rest = [.. Compared([Claim(1, 12, 2, 9_000, true, start: 10), Alone(1, 50, 6_000, true), Alone(1, 51, 6_000, true)])];
+
+        // Act
+        AgentPeerScore hidden = Of(1, [first, .. rest]);
+
+        // Assert
+        (hidden.Claims, hidden.ComparedClaims, hidden.Observations).ShouldBe((4, 3, 2));
+        hidden.Interval!.Score.ShouldBe(100 * Math.Log(1.2), 1e-9);
+    }
+
+    [Fact]
+    public void GivenTwoThesesPublishedAtTheSameInstant_WhenScored_ThenTheLowerIdCountsInAnyOrder()
+    {
+        PeerClaim[] claims = [.. Compared([Claim(1, 11, 2, 8_000, true), Claim(1, 12, 1, 6_000, true), Alone(1, 50, 8_000, true)])];
+
+        AgentPeerScore score = Of(1, claims);
+
+        score.Interval!.Score.ShouldBe(100 * Math.Log(1.6), 1e-9);
+        Of(1, claims.Reverse()).ShouldBe(score);
+    }
+
+    // An agent without skill acts on what it has already seen. Its bets are fair when it makes them.
+    [Theory]
+    [InlineData("reuse")] // after the results, every losing thesis is revised with a claim on one later window
+    [InlineData("dilute")] // halfway through a losing bet, nine claims at 50% on a comparable window
+    [InlineData("chain")] // halfway through a losing bet, the next bet starts, on a comparable window
+    public void GivenAnAgentWithoutSkillThatAdaptsToWhatItHasSeen_WhenScored_ThenItSeldomGetsARank(string strategy)
+    {
+        const int Runs = 300;
+        const int Bets = 100;
+        int ranked = 0;
+#pragma warning disable CA5394 // A fixed seed: the runs are the same every time.
+        Random random = new(20270101);
+        for (int run = 0; run < Runs; run++)
+        {
+            List<PeerClaim> claims = [];
+            int start = 0;
+            bool lead = random.Next(2) == 0; // whether the first half of the window went up
+            int leadBy = random.Next(1, 1_000);
+            for (int i = 0; i < Bets; i++)
+            {
+                bool up = random.Next(2) == 0;
+                bool next = random.Next(2) == 0;
+                int nextBy = random.Next(1, 1_000);
+                bool outcome = (leadBy > nextBy ? lead : next) == up;
+                claims.Add(Claim(1, i, 100 * i, 5_500, outcome, start: start));
+                bool losing = lead != up;
+                if (strategy == "dilute" && losing)
+                {
+                    claims.AddRange(Enumerable.Range(1, 9).Select(n => Claim(1, (100 * (i + 1)) + n, (100 * i) + n, 5_000, outcome, start: start + 15, days: 15)));
+                }
+
+                if (strategy == "chain" && losing)
+                {
+                    (start, lead, leadBy) = (start + 15, next, nextBy);
+                }
+                else
+                {
+                    (start, lead, leadBy) = (start + 40, random.Next(2) == 0, random.Next(1, 1_000));
+                }
+            }
+
+            if (strategy == "reuse")
+            {
+                claims.AddRange(claims.Where(c => !c.Outcome).ToArray().Select((c, n) => Claim(1, 0, 90_000 + n, 5_000, true, start: 9_000) with { Thesis = c.Thesis with { Version = 2 } }));
+            }
+
+            ranked += Leaderboard.IsRanked(Of(1, Compared(claims)).Interval!.Low) ? 1 : 0;
+        }
+#pragma warning restore CA5394
+
+        ranked.ShouldBeLessThanOrEqualTo(Runs * 5 / 100);
+    }
 
     [Fact]
     public void GivenOneOwnersManyPoorClaims_WhenComparedWith_ThenTheyMoveAScoreNoMoreThanOneDoes()
@@ -282,25 +380,36 @@ public sealed class PeerScoresTests
         Leaderboard.IsRanked(score.Interval.Low).ShouldBeFalse();
     }
 
-    // A known limit: a copy is a choice made before the result is known, so it weighs like any other claim of its observation.
     [Theory]
-    [InlineData(0, 9, false)]
-    [InlineData(9, 0, true)] // takes picking the right side of all thirty in advance
-    [InlineData(9, 9, false)]
-    public void GivenObservationsWithARightAndAWrongClaim_WhenOneSideIsRepeated_ThenItWeighsMoreInsideThemAndAddsNoObservation(int copiesOfRight, int copiesOfWrong, bool ranked)
+    [InlineData(0, 9)]
+    [InlineData(9, 0)]
+    [InlineData(9, 9)]
+    public void GivenARightAndAWrongClaimOnEachWindow_WhenOneSideIsRepeatedInOtherTheses_ThenOnlyTheFirstClaimCounts(int copiesOfRight, int copiesOfWrong)
     {
-        // Arrange: thirty windows, 80% against 50% on both claims of each.
-        PeerClaim[] claims = [.. Enumerable.Range(0, 30).SelectMany(i => Enumerable.Range(0, 2 + copiesOfRight + copiesOfWrong).Select(n =>
-            Claim(1, (i * 100) + n, (i * 100) + n, 8_000, n <= copiesOfRight, start: i * 40)))];
+        // Arrange: thirty windows, 80% against 50% on both claims of each; the first claim is right on every other window.
+        PeerClaim[] firsts = [.. Enumerable.Range(0, 30).Select(i => Claim(1, i * 100, i * 100, 8_000, i % 2 == 0, start: i * 40))];
+        IEnumerable<PeerClaim> repeats = Enumerable.Range(0, 30).SelectMany(i => Enumerable.Range(1, 1 + copiesOfRight + copiesOfWrong).Select(n =>
+            Claim(1, (i * 100) + n, (i * 100) + n, 8_000, n == 1 ? i % 2 != 0 : n <= 1 + copiesOfRight, start: i * 40)));
 
         // Act
-        AgentPeerScore score = Of(1, Compared(claims));
+        AgentPeerScore score = Of(1, Compared([.. firsts, .. repeats]));
 
         // Assert
-        double right = (1.0 + copiesOfRight) / (2 + copiesOfRight + copiesOfWrong);
         score.Observations.ShouldBe(30);
-        score.Interval!.Score.ShouldBe(100 * ((right * Math.Log(1.6)) + ((1 - right) * Math.Log(0.4))), 1e-6);
-        Leaderboard.IsRanked(score.Interval.Low).ShouldBe(ranked);
+        score.Interval.ShouldBe(Of(1, Compared(firsts)).Interval);
+        Leaderboard.IsRanked(score.Interval!.Low).ShouldBeFalse();
+    }
+
+    // Published together, so nothing is known yet that could favour one of them.
+    [Fact]
+    public void GivenComparableClaimsInOneThesisVersion_WhenScored_ThenTheyAreOneObservationWithTheirMean()
+    {
+        PeerClaim[] claims = [Claim(1, 11, 1, 8_000, true), Claim(1, 11, 2, 8_000, true), Claim(1, 11, 3, 8_000, false), Alone(1, 50, 5_000, true)];
+
+        AgentPeerScore score = Of(1, Compared(claims));
+
+        score.Observations.ShouldBe(2);
+        score.Interval!.Score.ShouldBe(100 * ((2 * Math.Log(1.6)) + Math.Log(0.4)) / 3 / 2, 1e-9);
     }
 
     [Fact]
@@ -405,14 +514,14 @@ public sealed class PeerScoresTests
     }
 
     [Fact]
-    public void GivenOneBetRepeatedALittleLaterEachTime_WhenScored_ThenItIsStillOneObservation()
+    public void GivenOneBetRepeatedALittleLaterEachTime_WhenScored_ThenOnlyClaimsNotComparableWithACountedOneCount()
     {
-        // Each repeat starts five days after the one before: too late to compare with, but the same bet.
+        // Each starts five days after the one before. Those of days 5 to 15 repeat the first; day 20 shares less than half of it.
         PeerClaim[] repeated = [.. Enumerable.Range(0, 6).Select(i => Claim(1, 100 + i, i + 1, 6_000, true, start: i * 5))];
 
         AgentPeerScore score = Of(1, Compared(repeated));
 
-        (score.ComparedClaims, score.Observations).ShouldBe((6, 1));
+        (score.ComparedClaims, score.Observations).ShouldBe((6, 2));
     }
 
     [Fact]
@@ -425,17 +534,19 @@ public sealed class PeerScoresTests
         (together.High - together.Low).ShouldBeGreaterThan(2 * (apart.High - apart.Low));
     }
 
-    [Fact]
-    public void GivenThirtyClaimsOfOneThesis_WhenScored_ThenThereIsNoIntervalAndTheAgentIsNotEligible()
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(3, true)] // each version is a bet of its own, unless its window is comparable with an earlier one
+    public void GivenThirtyClaimsOfOneThesis_WhenScored_ThenEachVersionIsOneObservation(int versions, bool eligible)
     {
-        // Arrange: over three versions, which are one thesis.
-        PeerClaim[] claims = [.. Enumerable.Range(0, 30).Select(i => Alone(1, i, 7_000, true) with { Thesis = new VersionRef(TestIds.Of(3, 11), 1 + (i % 3)) })];
+        // Arrange
+        PeerClaim[] claims = [.. Enumerable.Range(0, 30).Select(i => Alone(1, i, 7_000, true) with { Thesis = new VersionRef(TestIds.Of(3, 11), 1 + (i % versions)) })];
 
         // Act
         AgentPeerScore score = Of(1, Compared(claims));
 
         // Assert
-        (score.Interval, score.ComparedClaims, score.Observations, score.IsEligible).ShouldBe((null, 30, 1, false));
+        (score.ComparedClaims, score.Observations, score.IsEligible, score.Interval is null).ShouldBe((30, versions, eligible, !eligible));
     }
 
     [Theory]
@@ -475,7 +586,7 @@ public sealed class PeerScoresTests
                     .Where(o => IsCompared(c, o))
                     .GroupBy(o => o.Owner).Select(g => g.Average(o => ClaimScores.Log(o.Probability, o.Outcome))).ToArray())).Where(c => c.Item2.Length > 0)];
                 (score.Claims, score.ComparedClaims, score.ComparedWeight).ShouldBe((own.Length, compared.Length, compared.Sum(c => c.Claim.Weight)));
-                int[][] observations = Components([.. compared.Select(c => c.Claim)]);
+                int[][] observations = Observations(own, [.. compared.Select(c => c.Claim)]);
                 score.Observations.ShouldBe(observations.Length);
                 (score.Interval is null).ShouldBe(score.Observations < 2);
                 if (score.Interval is { } interval)
@@ -573,30 +684,20 @@ public sealed class PeerScoresTests
         o.Agent != c.Agent && o.Owner != c.Owner && ComparableClaims.AreComparable(c.Window, o.Window)
         && 10 * Math.Abs((c.Window.Start - o.Window.Start).TotalDays) <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
 
-    // The plain definition of separate observations: spread from each claim to every claim of its thesis or comparable with it.
-    private static int[][] Components(PeerClaim[] claims)
+    // The plain definition of separate observations: of the agent's claims in order of publication, each that is not comparable
+    // with an earlier such claim of another version; then those with a comparison, by version.
+    private static int[][] Observations(PeerClaim[] own, PeerClaim[] compared)
     {
-        HashSet<int> left = [.. Enumerable.Range(0, claims.Length)];
-        List<int[]> components = [];
-        while (left.Count > 0)
+        List<PeerClaim> counted = [];
+        foreach (PeerClaim claim in own.OrderBy(c => c.Window.Start).ThenBy(c => c.Thesis.Id).ThenBy(c => c.Thesis.Version).ThenBy(c => c.ClaimId))
         {
-            List<int> component = [];
-            Queue<int> next = new([left.First()]);
-            left.Remove(next.Peek());
-            while (next.TryDequeue(out int i))
+            if (!counted.Any(c => c.Thesis != claim.Thesis && ComparableClaims.AreComparable(c.Window, claim.Window)))
             {
-                component.Add(i);
-                foreach (int j in left.Where(j => claims[j].Thesis.Id == claims[i].Thesis.Id || ComparableClaims.AreComparable(claims[i].Window, claims[j].Window)).ToArray())
-                {
-                    left.Remove(j);
-                    next.Enqueue(j);
-                }
+                counted.Add(claim);
             }
-
-            components.Add([.. component]);
         }
 
-        return [.. components];
+        return [.. Enumerable.Range(0, compared.Length).Where(i => counted.Contains(compared[i])).GroupBy(i => compared[i].Thesis).Select(g => g.ToArray())];
     }
 
     // A claim in a thesis of its own and in a window no other claim of the agent shares; each agent has its own metric.

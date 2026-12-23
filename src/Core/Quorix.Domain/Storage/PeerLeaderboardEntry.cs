@@ -48,6 +48,6 @@ public sealed record PeerLeaderboardEntry
     /// <summary>Those of them comparable with another owner's claim: the only ones the score and interval use.</summary>
     public int ComparedClaims { get; }
 
-    /// <summary>The separate observations the compared claims make: claims that come out together are one.</summary>
+    /// <summary>The thesis versions with a compared claim that repeats no earlier claim of the agent; each is one observation.</summary>
     public int Observations { get; }
 }
