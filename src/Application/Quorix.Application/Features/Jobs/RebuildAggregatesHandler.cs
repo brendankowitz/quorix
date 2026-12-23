@@ -250,10 +250,9 @@ public sealed partial class RebuildAggregatesHandler(
     // when the reconciliation did not settle), or null when the run stopped inside it (saved).
     private async Task<Position?> RebuildThesisAsync(Run run, QxId thesisId, Position at, CancellationToken cancellationToken)
     {
-        if (await theses.GetAsync(thesisId, null, cancellationToken) is not { } latest)
-        {
-            return at;
-        }
+        // Listed by its head, so its latest version must be there: which others it has is not known without it.
+        Thesis latest = await theses.GetAsync(thesisId, null, cancellationToken)
+            ?? throw new InvalidDataException("The thesis is listed, but its latest version is not stored.");
 
         for (int v = Math.Max(at.Index, 1); v <= latest.Version; v++)
         {
@@ -307,8 +306,22 @@ public sealed partial class RebuildAggregatesHandler(
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
     {
         QxId thesisId = QxId.Parse(at.Item!, null);
-        Thesis? version = await theses.GetAsync(thesisId, at.Index, cancellationToken);
-        ImmutableArray<Claim> claims = version?.Claims ?? [];
+        Position nextVersion = at with { Step = VerdictsStep, InnerSkip = 0, Inner = null };
+        Thesis version;
+        try
+        {
+            version = await theses.GetAsync(thesisId, at.Index, cancellationToken)
+                ?? throw new InvalidDataException("The thesis has later versions, but this one is not stored.");
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            // Contained to this version: its claims are not known, so their derived rows stay as they were and the
+            // scores of their attesters stay cleared until a rebuild reads it.
+            LogVersionFailed(logger, at.Index, thesisId, exception);
+            return nextVersion with { Bad = true };
+        }
+
+        ImmutableArray<Claim> claims = version.Claims;
         DateTimeOffset now = timeProvider.GetUtcNow();
         while (at.InnerSkip < claims.Length)
         {
@@ -344,7 +357,7 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token, bool settled) = await attestations.RebuildAsync(version!, claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(version, claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
                     at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }
@@ -362,7 +375,7 @@ public sealed partial class RebuildAggregatesHandler(
             }
         }
 
-        return at with { Step = VerdictsStep, InnerSkip = 0, Inner = null };
+        return nextVersion with { Bad = at.Bad };
     }
 
     // The learning's linked retrospectives (those it was proposed from, then its supporting and contradicting edges, a
@@ -711,6 +724,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data; skipped, the rebuild goes on.")]
     private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, Exception exception);
+
+    [LoggerMessage(EventId = 3098, Level = LogLevel.Error, Message = "Aggregates rebuild: version {Version} of thesis {ThesisId} is not stored or does not read, so the attestations to its claims are not repaired; skipped, the rebuild goes on.")]
+    private static partial void LogVersionFailed(ILogger logger, int version, QxId thesisId, Exception exception);
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);

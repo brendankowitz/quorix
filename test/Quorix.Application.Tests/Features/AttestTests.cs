@@ -1725,6 +1725,56 @@ public sealed class AttestTests
         logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnEarlierVersionThatIsLostOrDoesNotRead_WhenTheAggregatesAreRebuilt_ThenItIsReportedAndTheOtherVersionsAreRebuilt(bool lost)
+    {
+        // Arrange: a report on a claim of version 1, which has no verdict, and a decided claim of version 2.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        await s.AttesterAsync();
+        Claim claim = s.Claim with { Id = TestHost.NewId() };
+        Thesis second = s.Thesis with { Version = 2, Claims = [claim] };
+        await host.Theses.PublishAsync(second, ContentHash.Of("{}"u8), Ct);
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { Thesis = second.Ref, ClaimId = claim.Id }, Ct);
+        ResolutionTally tally = await host.TrackRecords.GetAgentAsync(second.AgentId, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        bool First(VersionRef v) => v == s.Thesis.Ref;
+        host.Theses.VersionLost = lost ? First : null;
+        host.Theses.FailReadingVersion = lost ? null : First;
+
+        // Act
+        QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        result.Value.Finished.ShouldBeTrue();
+        tally.Supported.ShouldBe(1);
+        (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).ShouldBe(tally, "the version after it was rebuilt");
+        logger.Entries.Single(e => e.EventId.Id == 3098).Message.ShouldContain($"version 1 of thesis {second.Id}");
+        logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
+    }
+
+    [Fact]
+    public async Task GivenAListedThesisWhoseLatestVersionIsLost_WhenTheAggregatesAreRebuilt_ThenItIsReportedAsNotSettled()
+    {
+        // Arrange
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        host.Theses.HeadLost = _ => true;
+
+        // Act
+        QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        result.Value.Finished.ShouldBeTrue();
+        logger.Entries.Single(e => e.EventId.Id == 3023).Message.ShouldContain(s.Thesis.Id.ToString());
+        logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
     [Fact]
     public async Task GivenAnAgentLeavesABannedOwnerDuringItsAttest_WhenAWalkDecidesForTheNewOwnerFirst_ThenTheReportDoesNotCount()
     {
