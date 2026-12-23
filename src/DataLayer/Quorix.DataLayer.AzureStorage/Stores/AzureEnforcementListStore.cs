@@ -46,24 +46,25 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
         return new Page<StoredEnforcementListEntry>([.. page.Items.Select(Read)], page.ContinuationToken);
     }
 
-    // The place comes from the key, so it holds for a row whose properties are damaged too.
+    // The place comes from the key, and the time from the service when "lt" is damaged, so both hold for a damaged row too.
     private static StoredEnforcementListEntry Read(TableEntity row)
     {
+        DateTimeOffset? listedAt = Values.TryRead(row, Values.ListedAt, out DateTimeOffset time) ? time : row.Timestamp;
         if (row.RowKey.Length != (2 * HexLength) + 1 || row.RowKey[HexLength] != ':'
             || !TryHex(row.RowKey.AsSpan(0, HexLength), out ulong reversed) || !TryHex(row.RowKey.AsSpan(HexLength + 1), out ulong tiebreak))
         {
-            return new(row.RowKey, null, null);
+            return new(row.RowKey, null, null, listedAt);
         }
 
         EnforcementListPlace place = new(new QxId(ulong.MaxValue - reversed), tiebreak);
         try
         {
             return new(row.RowKey, place, new EnforcementListEntry(
-                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)));
+                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)), listedAt);
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
         {
-            return new(row.RowKey, place, null);
+            return new(row.RowKey, place, null, listedAt);
         }
     }
 

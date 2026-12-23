@@ -12,8 +12,10 @@ namespace Quorix.DataLayer.AzureStorage.Tests.Contracts;
 
 public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : EnforcementListStoreContract(fixture)
 {
-    [Fact]
-    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithoutAnEntry()
+    [Theory]
+    [InlineData("sj")]
+    [InlineData("lt")]
+    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithItsTimeAndWithoutAnEntry(string property)
     {
         // Arrange: tables of its own, so the damaged row is in no other test's listing.
         StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
@@ -29,7 +31,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             {
                 if (row.GetString("i") == damaged.ActionId.ToString())
                 {
-                    row["sj"] = "not-a-node";
+                    row[property] = "damaged";
                     await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
                 }
             }
@@ -38,7 +40,9 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.Select(r => (r.Place?.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
+            DateTimeOffset? stored = (await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, page.Items[0].Row, cancellationToken: Ct)).Value.Timestamp;
+            page.Items.Select(r => (r.Place?.ListingId, r.Entry, r.ListedAt)).ShouldBe(
+                [(damaged.ListingId, null, property == "lt" ? stored : damaged.ListedAt), (sound.ListingId, sound, sound.ListedAt)]);
         }
         finally
         {
@@ -68,7 +72,8 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound)], ignoreOrder: true);
+            DateTimeOffset? added = (await tables.EnforcementList.GetEntityAsync<TableEntity>(stored.PartitionKey, key, cancellationToken: Ct)).Value.Timestamp;
+            page.Items.ShouldBe([new(key, null, null, added), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound, sound.ListedAt)], ignoreOrder: true);
         }
         finally
         {

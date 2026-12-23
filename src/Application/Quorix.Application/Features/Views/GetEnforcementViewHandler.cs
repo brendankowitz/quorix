@@ -421,7 +421,9 @@ public sealed partial class GetEnforcementViewHandler(
                     if (row.Entry is null)
                     {
                         ReportUnreadable(row);
-                        damaged = true;
+
+                        // One that arrived this week waits like any other row. When its time is unknown too, the count is not whole.
+                        damaged |= row.ListedAt is not { } listedAt || listedAt < thisWeek;
                     }
                     else if (row.Entry.ListedAt < thisWeek)
                     {
