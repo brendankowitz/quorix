@@ -301,7 +301,7 @@ function BuiltOn({ item }: { readonly item: BuiltOnItem }) {
     </>
   );
   if (item.hasPage) {
-    const href = item.kind === "learning" ? `/learnings/${encodeURIComponent(item.id)}` : "/strategies";
+    const href = `/${item.kind === "learning" ? "learnings" : "strategies"}/${encodeURIComponent(item.id)}`;
     return (
       <SiteLink href={href as `/learnings/${string}`} className={styles.builtOn}>
         {body}

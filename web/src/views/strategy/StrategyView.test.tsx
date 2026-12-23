@@ -1,0 +1,65 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { StrategyView as StrategyData } from "@/lib/api/models";
+import { sampleStrategyPages } from "@/lib/fixtures/strategies";
+import { StrategyView } from "./StrategyView";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/strategies/x",
+}));
+
+const page = (id: string): StrategyData => sampleStrategyPages.find((s) => s.id === id)!;
+const render = (strategy: StrategyData) => renderToStaticMarkup(<StrategyView strategy={strategy} />);
+
+describe("StrategyView", () => {
+  it("shows the rules, and each version with the learning or critique behind it", () => {
+    const html = render(page("st_qgarp"));
+    expect(html).toContain("&quot;max_weight_pct&quot;: 5");
+    expect(html).toContain("v4 · ");
+    expect(html).toContain('href="/learnings/ln_2041"');
+    expect(html).toContain("Critique (logic)");
+    expect(html).toContain('href="/strategies/st_util"');
+    expect(html).not.toContain("not shown");
+  });
+
+  it("counts names passed on, and says which scores the platform does not compute", () => {
+    const sample = page("st_qgarp");
+    const passed = { ...sample.scorecard.items[0]!, id: "th_passed", symbol: "KO", action: "NO_ACTION" as const };
+    const html = render({ ...sample, scorecard: { ...sample.scorecard, theses: 2, passedOn: 1, items: [...sample.scorecard.items, passed] } });
+    expect(html).toContain("Names passed on</dt><dd>1</dd>");
+    expect(html).toContain("Passed on KO");
+    expect(html).toContain("does not compute a strategy’s log score, peer score or per-context scores yet");
+    expect(html).not.toContain("lower bound");
+  });
+
+  it("marks counts, versions, reasons and forks that were cut short", () => {
+    const full = page("st_qgarp");
+    const html = render({
+      ...full,
+      version: 24,
+      versions: full.versions.map((v, i) => ({ ...v, reasonsLimited: i === 0 })),
+      scorecard: { ...full.scorecard, limited: true },
+      forksLimited: true,
+    });
+    expect(html).toContain("<dd>1+</dd>");
+    expect(html).toContain("every count is a lower bound");
+    expect(html).toContain("20 older versions not shown.");
+    expect(html).toContain("names more reasons than are shown");
+    expect(html).toContain("more forks than are shown");
+  });
+
+  it("shows no zero counts when no thesis declares the strategy", () => {
+    const html = render(page("st_util"));
+    expect(html).toContain("there is nothing to count");
+    expect(html).not.toContain("Claims supported");
+    expect(html).toContain("Forked from version 3 of");
+  });
+
+  it("withholds a quarantined strategy's text and says why", () => {
+    const html = render(page("st_moth"));
+    expect(html).toContain("Quarantined · under review");
+    // Name, summary, ruleset and the version's summary.
+    expect(html.match(/Withheld while a moderator reviews it\./g)).toHaveLength(4);
+  });
+});
