@@ -150,7 +150,7 @@ public sealed class PeerScoresTests
         Of(1, Compared(
         [
             Claim(1, 11, 1, 6_000, true, start: 0, days: 20),
-            Claim(1, 12, 2, 6_000, true, start: middleStart, days: 20, metric: middleMetric),
+            Claim(1, 12, 2, 6_000, true, start: middleStart, days: 20, metric: middleMetric, yearly: middleMetric == "revenue"),
             Claim(1, 13, 3, 6_000, true, start: 20, days: 20),
         ])).Observations.ShouldBe(expected);
 
@@ -171,6 +171,59 @@ public sealed class PeerScoresTests
 
         // Assert
         (score.ComparedClaims, score.Observations, score.Interval, score.IsEligible).ShouldBe((30, 1, null, false));
+    }
+
+    // Ten claims on each metric, each metric in its own thesis, against an owner sure of the opposite.
+    [Theory]
+    [InlineData("price,return,excess_return", false, 9_500)]
+    [InlineData("revenue,net_income,operating_income,eps_diluted", true, 8_500)]
+    public void GivenOneResultSeenThroughSeveralMetrics_WhenScored_ThenItIsOneObservationAndGivesNoRank(string metrics, bool yearly, int bps)
+    {
+        PeerClaim[] claims = [.. metrics.Split(',').SelectMany((metric, m) => Enumerable.Range(0, 10).Select(i =>
+            Claim(1, 100 + m, 100 + (m * 10) + i, bps, true, metric: metric, target: 70 + i, yearly: yearly)))];
+
+        AgentPeerScore score = Of(1, [.. claims, .. claims.Select(c => Against(c, 10_000 - bps))]);
+
+        (score.ComparedClaims, score.Observations, score.Interval).ShouldBe((claims.Length, 1, null));
+    }
+
+    [Theory]
+    [InlineData(false, 1, 1)] // price, and return a day later: nearly the same move
+    [InlineData(false, 30, 1)] // half of the longer period
+    [InlineData(false, 31, 2)]
+    [InlineData(true, 371, 2)] // another year's figure, though the periods overlap by more than half
+    public void GivenAnotherMetricOverASimilarPeriod_WhenScored_ThenOnlyMarketMovesAreARepeat(bool yearly, int daysLonger, int expected)
+    {
+        int days = yearly ? 1_000 : 30;
+
+        Of(1, Compared(
+        [
+            Claim(1, 11, 1, 8_000, true, days: days, metric: yearly ? "revenue" : "price", yearly: yearly),
+            Claim(1, 12, 2, 8_000, true, days: days + daysLonger, metric: yearly ? "net_income" : "return", yearly: yearly),
+        ])).Observations.ShouldBe(expected);
+    }
+
+    [Fact]
+    public void GivenOneFilingOfEachOfTwoCompaniesOrAFilingAndAClose_WhenScored_ThenTheyAreTwoObservations()
+    {
+        PeerClaim filing = Claim(1, 11, 1, 8_000, true, metric: "revenue", yearly: true);
+
+        Of(1, Compared([filing, Claim(1, 12, 2, 8_000, true, metric: "net_income", yearly: true, instrument: InstrumentRef.Create("NYSE", "PEP"))])).Observations.ShouldBe(2);
+        Of(1, Compared([filing, Claim(1, 12, 2, 8_000, true)])).Observations.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GivenTheSameCloseThroughAnotherMetric_WhenScored_ThenTheFirstPublishedCountsWhateverCameOut(bool firstOutcome)
+    {
+        PeerClaim first = Claim(1, 12, 2, 8_000, firstOutcome, metric: "return", start: 0, days: 30);
+        PeerClaim other = Alone(1, 50, 8_000, true);
+
+        AgentPeerScore alone = Of(1, Compared([first, other]));
+        AgentPeerScore both = Of(1, Compared([first, other, Claim(1, 11, 1, 8_000, !firstOutcome, start: 1, days: 29)]));
+
+        (both.Observations, both.Interval).ShouldBe((2, alone.Interval));
     }
 
     [Theory]
@@ -839,8 +892,8 @@ public sealed class PeerScoresTests
         List<PeerClaim> counted = [];
         foreach (PeerClaim claim in own.Where(c => c.Question!.Test == ClaimTest.At).OrderBy(c => c.Window.Start).ThenBy(c => c.Thesis.Id).ThenBy(c => c.Thesis.Version).ThenBy(c => c.ClaimId))
         {
-            if (!counted.Any(c => c.Thesis != claim.Thesis && (ComparableClaims.AreComparable(c.Window, claim.Window)
-                || (c.Window.Instrument == claim.Window.Instrument && c.Window.Metric == claim.Window.Metric
+            if (!counted.Any(c => c.Thesis != claim.Thesis && (ComparableClaims.AreComparable(c.YearlyResult || claim.YearlyResult ? c.Window : c.Window with { Metric = claim.Window.Metric }, claim.Window)
+                || (c.Window.Instrument == claim.Window.Instrument && c.YearlyResult == claim.YearlyResult
                     && (claim.YearlyResult ? Math.Abs((c.Window.End - claim.Window.End).TotalDays) < 371 : c.Window.End.Date == claim.Window.End.Date)))))
             {
                 counted.Add(claim);
@@ -851,6 +904,11 @@ public sealed class PeerScoresTests
     }
 
     // A claim in a thesis of its own and in a window no other claim of the agent shares; each agent has its own metric.
+    private static PeerClaim Against(PeerClaim claim, int bps) => claim with
+    {
+        Agent = Id(90), Owner = TestIds.Of(2, 90), Thesis = new VersionRef(TestIds.Of(3, 90_000), 1), Probability = new Probability(bps),
+    };
+
     private static PeerClaim Alone(int agent, int n, int bps, bool outcome) =>
         Claim(agent, (agent * 1_000) + n, (agent * 1_000) + n, bps, outcome, start: n * 40, metric: $"metric{agent}");
 

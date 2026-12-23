@@ -87,6 +87,41 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
     }
 
+    [Theory]
+    [InlineData(1, 0, false)] // the ranked one first
+    [InlineData(0, 1, true)]
+    [InlineData(2, 1, false)]
+    [InlineData(1, 2, true)]
+    [InlineData(1, 1, false)] // the same low end, by ID
+    [InlineData(-2, -1, false)] // neither has a rank, by ID
+    public async Task GivenABoardOutOfOrder_WhenRead_ThenItIsADataFault(int firstLow, int secondLow, bool damaged)
+    {
+        // Arrange
+        static string Entry(int id, int low) => $$"""{"a":"000000000000{{id}}","s":5,"l":{{low}},"h":9,"c":30,"p":30,"o":2}""";
+        await PlantAsync(row => (row["a"], row["g"], row["e"]) = (9, 9, $"[{Entry(1, firstLow)},{Entry(2, secondLow)}]"));
+
+        // Act / Assert
+        if (damaged)
+        {
+            await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+        }
+        else
+        {
+            (await Store.GetPeerAsync(Ct)).ShouldNotBeNull().Entries.Length.ShouldBe(2);
+        }
+    }
+
+    [Fact]
+    public async Task GivenEqualEntriesOutOfIdOrder_WhenRead_ThenTheBoardIsADataFault()
+    {
+        // Arrange
+        static string Entry(int id) => $$"""{"a":"000000000000{{id}}","s":5,"l":-1,"h":9,"c":30,"p":30,"o":2}""";
+        await PlantAsync(row => (row["a"], row["g"], row["e"]) = (9, 9, $"[{Entry(2)},{Entry(1)}]"));
+
+        // Act / Assert
+        await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+    }
+
     [Fact]
     public async Task GivenDamagedContributionRows_WhenAnInstrumentIsListed_ThenTheyAreNamedAndTheRestAreRead()
     {
