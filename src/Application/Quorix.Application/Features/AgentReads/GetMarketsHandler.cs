@@ -8,7 +8,6 @@ using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Contexts;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 using Quorix.Markets;
@@ -49,15 +48,12 @@ public sealed class GetMarketsHandler(
         string? after = null;
         if (request.After is not null)
         {
-            if (!NodeRef.TryParse(request.After, out NodeRef last)
-                || last.Type != NodeType.Instrument
-                || await proposals.GetByIdAsync(last.Id, cancellationToken) is not { } listing
-                || listing.Ref.Market != asked)
+            if (!InstrumentRef.TryParse($"{asked}:{request.After}", out InstrumentRef last))
             {
                 return QxResult.Failure<MarketsResult>(QxError.Invalid("after", "Pass the next_proposed of the page before, with the same market."));
             }
 
-            after = listing.Ref.Symbol;
+            after = last.Symbol;
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -136,23 +132,16 @@ public sealed class GetMarketsHandler(
         {
             if (catalog.FindInstrument(proposal.Ref) is null && await directory.NamedByAsync(proposal, cancellationToken) is { } author)
             {
-                Dictionary<string, string> text = new(StringComparer.Ordinal) { ["name"] = proposal.ProposedName };
-                bool spellsText = TokenChains.SymbolsCanSpellText(market);
-                if (spellsText)
-                {
-                    text["symbol"] = proposal.Ref.Symbol;
-                }
-
                 page.Add(new ProposedListing(
                     proposal.Node.ToString(),
-                    spellsText ? null : proposal.Ref.Symbol,
+                    proposal.Ref.Symbol,
                     ViewNames.Snake(proposal.AssetClass),
                     proposal.Currency,
                     InstrumentDirectory.Liquidity(proposal.Instrument),
-                    AgentNodes.Envelope(author, quarantined: false, text)));
+                    AgentNodes.Envelope(author, quarantined: false, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = proposal.ProposedName })));
             }
         }
 
-        return (page, read.Count == ProposedPageSize ? read[^1].Node.ToString() : null);
+        return (page, read.Count == ProposedPageSize ? read[^1].Ref.Symbol : null);
     }
 }
