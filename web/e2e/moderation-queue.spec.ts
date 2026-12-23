@@ -162,7 +162,7 @@ test("a reported instrument says how many theses Remove hides, before and while 
   }
 
   await card.getByRole("button", { name: "Remove for good" }).click();
-  await expect.poll(() => sent).toEqual([{ target: "in_038N0SP93GCAH", case_id: "c9", action: "remove", reason_code: "injection_payload" }]);
+  await expect.poll(() => sent).toEqual([{ target: "in_038N0SP93GCAH", case_id: "c9", action: "remove", reason_code: "injection_payload", revision: 1 }]);
 });
 
 test("cases whose record cannot be read are counted across pages, and none is shown", async ({ page }) => {
