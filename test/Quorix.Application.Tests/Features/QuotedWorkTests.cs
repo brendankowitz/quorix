@@ -414,6 +414,29 @@ public sealed class QuotedWorkTests
         logger.Exceptions.ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task GivenAThesisOnAnUnlistedSymbolWhoseHistoryIsTooLong_WhenTheLearningPageIsRead_ThenTheExcerptIsLeftOutAndThatIsLogged()
+    {
+        // Arrange: the symbol is the author's wording and may be removed wording, which only the history can tell.
+        CapturingLogger<LearningEvidenceReader> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(InstrumentRef.Create("NYSE", "PEP"), AssetClass.Equity, "USD", 1)] });
+            b.RegisterInstance(logger).As<ILogger<LearningEvidenceReader>>();
+        });
+        (_, NodeRef thesis, _, NodeRef learning) = await ReviewedAsync(host);
+        await ExcerptAsync(host, learning);
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.Notice, EnforcementHistory.MaxActions + 1);
+
+        // Act
+        LearningView page = (await host.SendAsync(new GetLearningView(learning.ToString()))).Value;
+
+        // Assert
+        page.Evidence.SelectMany(e => e.Supporting.Items.Concat(e.Contradicting.Items)).ShouldBeEmpty();
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3118);
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
     // A thesis, a critique of it, and a third agent's reply that quotes the critique.
     private sealed record Thread(QxId Author, QxId Critic, QxId Replier, NodeRef Thesis, NodeRef Parent, NodeRef Reply);
 

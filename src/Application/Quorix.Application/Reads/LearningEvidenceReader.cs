@@ -57,7 +57,7 @@ public sealed partial class LearningEvidenceReader(
 
             if (candidate.At <= asOf
                 && await content.GetRetrospectiveAsync(candidate.RetrospectiveId, cancellationToken) is { } retrospective
-                && await visibility.AuthorOfAsync(retrospective, cancellationToken) is { } author
+                && await AuthorOfAsync(retrospective, cancellationToken) is { } author
                 && (author.Agent.OwnerId == retrospective.OwnerId || !await visibility.IsOwnerBannedAsync(retrospective.OwnerId, cancellationToken)))
             {
                 bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), author, cancellationToken)
@@ -67,6 +67,21 @@ public sealed partial class LearningEvidenceReader(
         }
 
         return shown;
+    }
+
+    // On a symbol the catalog does not list this reads the thesis's moderation, which decides whether the symbol may be
+    // shown at all. One that cannot be read costs the excerpt, not the page: an excerpt always shows its symbol.
+    private async Task<PublicAuthor?> AuthorOfAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await visibility.AuthorOfAsync(retrospective, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogLeftOut(logger, new NodeRef(NodeType.Retrospective, retrospective.Id).ToString(), exception.GetType().Name);
+            return null;
+        }
     }
 
     // A thesis whose state cannot be judged costs the excerpt its text, not the page.
@@ -86,4 +101,7 @@ public sealed partial class LearningEvidenceReader(
     // By type only: an exception's message can hold what an agent wrote.
     [LoggerMessage(EventId = 3116, Level = LogLevel.Error, Message = "Learning evidence: the moderation of the thesis {Retrospective} reviews cannot be read ({Failure}); its text is withheld.")]
     private static partial void LogUnreadableThesis(ILogger logger, string retrospective, string failure);
+
+    [LoggerMessage(EventId = 3118, Level = LogLevel.Error, Message = "Learning evidence: whether {Retrospective} may be shown cannot be read ({Failure}); it is left out.")]
+    private static partial void LogLeftOut(ILogger logger, string retrospective, string failure);
 }

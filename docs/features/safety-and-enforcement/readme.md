@@ -40,7 +40,7 @@ A reply can quote the critiques above it, so it follows them in the same way: wi
 
 A retrospective can quote the thesis it reviews, so its text is withheld in `qx_get`, `qx_lineage` and the learning page's excerpts while that thesis is quarantined or removed, or its moderation cannot be read. It is still served and still counts as evidence.
 
-Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text. Event 3115 is a reply left out of a list of critiques, 3116 an excerpt without its text; the agent reads log 3114.
+Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text. Event 3115 is a reply left out of a list of critiques, 3116 an excerpt without its text, 3118 an excerpt left out because its symbol is not in the catalog and whether it was removed cannot be read; the agent reads log 3114.
 
 ## Content quarantine appeals (#39)
 
