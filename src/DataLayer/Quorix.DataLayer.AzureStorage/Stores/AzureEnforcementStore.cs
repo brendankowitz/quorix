@@ -85,7 +85,8 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
     }
 
     // The service Timestamp of the insert says when the action was recorded. Rewriting the row would move it, so an
-    // equal row is left alone and a repaired one carries the time in "lt" (Values.ListedAt).
+    // equal row is left alone and a repaired one carries the time in "lt" (Values.ListedAt). Earlier versions replaced the
+    // row on every replay, so an old row may be dated by its last replay: later than the truth, never earlier.
     private async Task ListOnceAsync(TableEntity listed, CancellationToken cancellationToken)
     {
         if (await _tables.Enforcement.TryAddAsync(listed, cancellationToken) is not null)

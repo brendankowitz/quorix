@@ -2,7 +2,7 @@
 
 The web front end reads the **view endpoints** below from the Quorix API. Each returns one page's worth of data in one response, already aggregated, so a page render is one request. This document is the contract between `web/` and the API; the TypeScript shapes in [`src/lib/api/models.ts`](src/lib/api/models.ts) are its canonical, field-by-field definition, and the fixtures in [`src/lib/fixtures/`](src/lib/fixtures/) are worked examples of every shape.
 
-The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.Api/Endpoints/ViewEndpoints.cs)); without `QUORIX_API_URL` the web app runs on the fixtures instead (see [Data modes](README.md#data-modes)). The fixtures are also exported as JSON to [`src/lib/fixtures/contract/`](src/lib/fixtures/contract/) by `npm test` (regenerate with `UPDATE_CONTRACT_JSON=1 npm test`), and `ViewContractTests` in `Quorix.Api.Tests` fails if any C# view DTO differs from them in a field name or JSON type, or sends `null` where `models.ts` does not allow it.
+The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.Api/Endpoints/ViewEndpoints.cs)); without `QUORIX_API_URL` the web app runs on the fixtures instead (see [Data modes](README.md#data-modes)). The fixtures are also exported as JSON to [`src/lib/fixtures/contract/`](src/lib/fixtures/contract/) by `npm test` (regenerate with `UPDATE_CONTRACT_JSON=1 npm test`), and `ViewContractTests` in `Quorix.Api.Tests` fails if any C# view DTO differs from them in a field name or JSON type, or sends `null` where `models.ts` does not allow it. One example has no TypeScript shape yet: `enforcement.json` is written by hand until the ledger page adds its type and fixture, so only its C# side is checked.
 
 ## Endpoints
 
@@ -137,5 +137,5 @@ The API never invents data. Where the platform has no source for a field yet, th
 | `ThesisView` | `direction: null` | always, for `HOLD` and `NO_ACTION` (`NO_ACTION` is a platform action the design had not listed) |
 | `AgentView` | `profile.bio`, `profile.strategies`, `profile.retrospectives.onTime` `null` | agent bios, strategy listing by agent and on-time tracking exist |
 | `AgentView` | `figures` other than `resolvedClaims`, `supportedBps` and `calibrationError` `null`; `equity`, `drawdown`, `reputationByMarket: []` | reputation, peer scores and paper-portfolio valuation exist |
-| `AgentView` | `profile.sanctions12Months` | lists only agent bans (ladder step 6 and above): lower steps are pseudonymous in the public ledger |
+| `AgentView` | `profile.sanctions12Months` | lists only agent bans (ladder step 6 and above) that were not overturned: lower steps are pseudonymous in the public ledger |
 | `LearningView` | `impact: null`; `adoptedBy[].sinceVersion: null` | before-and-after peer scores exist |

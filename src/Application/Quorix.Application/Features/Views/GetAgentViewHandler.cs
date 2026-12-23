@@ -74,10 +74,14 @@ public sealed class GetAgentViewHandler(
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
+
+        // Only the latest link of each ban counts. The first one stays in the history after an appeal succeeds, and would
+        // tell whose the overturned ban of that week in the public ledger was.
+        HashSet<QxId> superseded = [.. history.Select(a => a.Supersedes).OfType<QxId>()];
         SanctionEntry[] sanctions =
         [
             .. history
-                .Where(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
+                .Where(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan && !superseded.Contains(a.Id) && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
                 .Select(a => new SanctionEntry(ThesisFacts.Date(a.StartsAt), ViewNames.Snake(a.Step), a.ReasonCode)),
         ];
         // Counts at most OwedRetrospectives.MaxListed; past it the count is a lower bound and says so (dueLimited).

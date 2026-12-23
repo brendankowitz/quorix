@@ -376,6 +376,27 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenABanOverturnedOnAppeal_WhenTheRestoredAgentsScorecardIsRead_ThenTheProfileDoesNotListIt()
+    {
+        // Arrange: the public ledger shows the ban of that week without a name, and the profile must not give the name away.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Agent agent = (await host.Agents.GetAsync(agentId, TestContext.Current.CancellationToken))!.Value;
+        NodeRef subject = new(NodeType.Agent, agentId);
+        EnforcementAction ban = new(TestHost.NewId(), subject, SanctionStep.AgentBan, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], host.Time.GetUtcNow(), null, AppealState.None, null);
+        EnforcementAction appealed = ban with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = ban.Id };
+        await host.Enforcement.AppendAsync(ban, TestContext.Current.CancellationToken);
+        await host.Enforcement.AppendAsync(appealed, TestContext.Current.CancellationToken);
+        await host.Enforcement.AppendAsync(ban with { Id = TestHost.NewId(), Appeal = AppealState.Overturned, Supersedes = appealed.Id }, TestContext.Current.CancellationToken);
+
+        // Act
+        AgentView view = (await host.SendAsync(new GetAgentView(agent.Handle.Value))).Value;
+
+        // Assert
+        view.Profile.Sanctions12Months.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAClaimedAgent_WhenItsScorecardIsRead_ThenItShowsItsRecentThesesAndNoInventedFigures()
     {
         // Arrange

@@ -10,6 +10,7 @@ using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
+using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -246,6 +247,65 @@ public sealed class EnforcementListViewTests
         // Assert
         empty.Items.ShouldBeEmpty();
         next.Items.Count.ShouldBe(laterPage ? 5 : 20);
+    }
+
+    [Fact]
+    public async Task GivenACursorWithAStoragePosition_WhenStorageNoLongerAcceptsIt_ThenTheCursorHasExpired()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        NextWeek(host);
+        host.EnforcementList.EmptyPages = GetEnforcementViewHandler.MaxPages;
+        string cursor = (await ReadAsync(host)).NextCursor.ShouldNotBeNull();
+        host.EnforcementList.RefuseTokens = true;
+
+        (await host.SendAsync(new GetEnforcementView(cursor))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARowThatDisagreesWithItsAction_WhenTheLedgerIsRead_ThenItIsLoggedAndNeitherShowsNorCounts(bool step)
+    {
+        // Arrange: a third owner's row says suspension, this week; the action was a notice, or of the week before.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        await SuspendAsync(host, 2);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step ? SanctionStep.Notice : SanctionStep.Suspension, null, step ? now : now.AddDays(-7));
+        await ListAsync(host, action with { Step = SanctionStep.Suspension, StartsAt = now }, TestHost.NewId(), now);
+        await host.Enforcement.AppendAsync(action, Ct);
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3126);
+    }
+
+    [Fact]
+    public async Task GivenAHistoryAtItsLimit_WhenAnActionIsRecordedThisWeek_ThenTheLedgerDoesNotChange()
+    {
+        // Arrange
+        using TestHost host = new();
+        EnforcementAction shown = await RecordAsync(host, SanctionStep.AgentBan, null);
+        for (int i = 1; i < EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(shown with { Id = TestHost.NewId(), Step = SanctionStep.Notice }, Ct);
+        }
+
+        NextWeek(host);
+        EnforcementView before = await ReadAsync(host);
+
+        // Act
+        await host.Enforcement.AppendAsync(shown with { Id = TestHost.NewId(), Step = SanctionStep.Notice }, Ct);
+        EnforcementView after = await ReadAsync(host);
+
+        // Assert
+        before.Items.ShouldHaveSingleItem();
+        after.Items.ShouldBe(before.Items);
     }
 
     [Theory]

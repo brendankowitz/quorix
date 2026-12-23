@@ -313,6 +313,29 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAHistoryRowAnEarlierVersionWroteAgain_WhenTheActionIsAppendedAgain_ThenItsTimeIsThatOfTheRewriteAndStays()
+    {
+        // Arrange: earlier versions replaced the row on every replay, which moves its service time.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject);
+        await storage.Enforcement.AppendAsync(action, Ct);
+        DateTimeOffset first = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
+        TableEntity row = await fixture.Tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+        await Task.Delay(20, Ct);
+        await fixture.Tables.Enforcement.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
+        DateTimeOffset rewritten = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
+        await Task.Delay(20, Ct);
+
+        // Act
+        await storage.Enforcement.AppendAsync(action, Ct);
+
+        // Assert: too late a time only makes the ledger wait longer.
+        rewritten.ShouldBeGreaterThan(first);
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(rewritten);
+    }
+
+    [Fact]
     public async Task GivenAHistoryRowThatWasChanged_WhenTheActionIsAppendedAgain_ThenItIsRepairedAndKeepsItsTime()
     {
         // Arrange

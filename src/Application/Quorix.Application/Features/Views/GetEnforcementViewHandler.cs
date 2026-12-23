@@ -89,7 +89,11 @@ public sealed partial class GetEnforcementViewHandler(
             return ExpiredCursor();
         }
 
-        (IReadOnlyList<EnforcementListItem> items, EnforcementCursor? position) = await WalkAsync(start, thisWeek, cancellationToken);
+        if (await WalkAsync(start, thisWeek, cancellationToken) is not var (items, position))
+        {
+            return ExpiredCursor();
+        }
+
         if (position is not { } next)
         {
             return QxResult.Success(new EnforcementView(items, null));
@@ -103,8 +107,9 @@ public sealed partial class GetEnforcementViewHandler(
 
     // The items after a position, and the position to go on from: null when nothing more is shown. It is the last item
     // shown, also when a limit ends the page early. A page without items has to name a row that is not shown or, when no
-    // row it read had a place, the storage page to read next, with the range that page belongs to.
-    private async Task<(IReadOnlyList<EnforcementListItem> Items, EnforcementCursor? Position)> WalkAsync(EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
+    // row it read had a place, the storage page to read next, with the range that page belongs to. Null when storage no
+    // longer accepts the page the cursor names.
+    private async Task<(IReadOnlyList<EnforcementListItem> Items, EnforcementCursor? Position)?> WalkAsync(EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
     {
         PageRead read = new(list, enforcement, logger, thisWeek, cancellationToken);
         DateTimeOffset before = start.After is { } passed ? passed.ListingId.Timestamp.AddMilliseconds(1) : thisWeek;
@@ -115,7 +120,16 @@ public sealed partial class GetEnforcementViewHandler(
         int scanned = 0;
         for (int pages = 0; pages < MaxPages; pages++)
         {
-            Page<StoredEnforcementListEntry> page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
+            Page<StoredEnforcementListEntry> page;
+            try
+            {
+                page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
+            }
+            catch (ArgumentException) when (pages == 0 && token is not null)
+            {
+                return null;
+            }
+
             foreach (StoredEnforcementListEntry row in page.Items)
             {
                 if (row.Place is not { } place)
@@ -187,6 +201,7 @@ public sealed partial class GetEnforcementViewHandler(
         private readonly Dictionary<DateTimeOffset, IReadOnlyList<EnforcementListEntry>> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
         private readonly HashSet<string> _reported = [];
+        private readonly HashSet<QxId> _mismatched = [];
         private int _countingReads;
 
         /// <summary>Logs a damaged row, once however many reads of this request return it.</summary>
@@ -224,8 +239,27 @@ public sealed partial class GetEnforcementViewHandler(
                 withheld ? null : AppealOf(original, Settled(_histories[entry.Subject]!, original)));
         }
 
-        private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry) =>
-            (await HistoryAsync(entry.Subject))?.FirstOrDefault(a => a.Id == entry.ActionId && a.Supersedes is null);
+        // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
+        // its owner count for a step the owner had no action of.
+        private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry)
+        {
+            if ((await HistoryAsync(entry.Subject))?.FirstOrDefault(a => a.Id == entry.ActionId && a.Supersedes is null) is not { } original)
+            {
+                return null;
+            }
+
+            if (original.Step == entry.Step && EnforcementListOrder.WeekOf(original.StartsAt) == EnforcementListOrder.WeekOf(entry.ListingId.Timestamp))
+            {
+                return original;
+            }
+
+            if (_mismatched.Add(entry.ActionId))
+            {
+                LogRowMismatched(logger, new NodeRef(NodeType.EnforcementAction, entry.ActionId).ToString());
+            }
+
+            return null;
+        }
 
         // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
         // now. Null when the history cannot be read as one: every action of that subject is then left out.
@@ -239,7 +273,7 @@ public sealed partial class GetEnforcementViewHandler(
             IReadOnlyList<EnforcementAction>? history = null;
             try
             {
-                history = [.. (await EnforcementHistory.ReadAllRecordedAsync(enforcement, subject, cancellationToken)).Where(r => r.RecordedAt < thisWeek).Select(r => r.Action)];
+                history = await EnforcementHistory.ReadRecordedBeforeAsync(enforcement, subject, thisWeek, cancellationToken);
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
@@ -354,6 +388,9 @@ public sealed partial class GetEnforcementViewHandler(
 
     [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with key {Row} cannot be read; it is left out.")]
     private static partial void LogRowUnreadable(ILogger logger, string row);
+
+    [LoggerMessage(EventId = 3126, Level = LogLevel.Error, Message = "Enforcement ledger: the row of action {Action} names another step or week than the action has; it is left out.")]
+    private static partial void LogRowMismatched(ILogger logger, string action);
 
     [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); its actions are left out.")]
     private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);

@@ -49,6 +49,9 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
 
     private (DateTimeOffset From, DateTimeOffset Before) _emptyRange;
 
+    /// <summary>When set, no continuation token is accepted.</summary>
+    public bool RefuseTokens { get; set; }
+
     /// <summary>How many of the next reads return a page without a row that has a place, and a token.</summary>
     public int EmptyPages { get; set; }
 
@@ -58,6 +61,11 @@ internal sealed class FakeEnforcementListStore(InMemoryDatabase database) : IEnf
     public async Task<Page<StoredEnforcementListEntry>> ListAsync(DateTimeOffset from, DateTimeOffset before, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Reads.Add(limit);
+        if (continuationToken is not null && RefuseTokens)
+        {
+            throw new ArgumentException("The token is not one of this listing.", nameof(continuationToken));
+        }
+
         if (EmptyPages > 0)
         {
             EmptyPages--;

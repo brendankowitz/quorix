@@ -41,18 +41,21 @@ public static class EnforcementHistory
     public static Task<IReadOnlyList<EnforcementAction>> ReadAllAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
-        return ReadAllAsync(token => store.ListAsync(subject, PageSize, token, cancellationToken), subject);
+        return ReadAllAsync(token => store.ListAsync(subject, PageSize, token, cancellationToken), static _ => true, subject);
     }
 
-    /// <summary><see cref="ReadAllAsync(IEnforcementStore, NodeRef, CancellationToken)"/> with the time each action was first recorded.</summary>
-    /// <exception cref="EnforcementHistoryTooLongException">As for the read without times.</exception>
-    public static Task<IReadOnlyList<RecordedEnforcementAction>> ReadAllRecordedAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
+    /// <summary>
+    /// Every action that was first recorded before <paramref name="before"/>, newest first. Later ones do not count
+    /// towards <see cref="MaxActions"/>, so they do not change the answer; only <see cref="MaxPages"/> pages of them do.
+    /// </summary>
+    /// <exception cref="EnforcementHistoryTooLongException">As for the read of every action.</exception>
+    public static async Task<IReadOnlyList<EnforcementAction>> ReadRecordedBeforeAsync(IEnforcementStore store, NodeRef subject, DateTimeOffset before, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
-        return ReadAllAsync(token => store.ListRecordedAsync(subject, PageSize, token, cancellationToken), subject);
+        return [.. (await ReadAllAsync(token => store.ListRecordedAsync(subject, PageSize, token, cancellationToken), r => r.RecordedAt < before, subject)).Select(r => r.Action)];
     }
 
-    private static async Task<IReadOnlyList<T>> ReadAllAsync<T>(Func<string?, Task<Page<T>>> read, NodeRef subject)
+    private static async Task<IReadOnlyList<T>> ReadAllAsync<T>(Func<string?, Task<Page<T>>> read, Func<T, bool> wanted, NodeRef subject)
     {
         List<T> all = [];
         string? token = null;
@@ -65,7 +68,7 @@ public static class EnforcementHistory
             }
 
             Page<T> page = await read(token);
-            all.AddRange(page.Items);
+            all.AddRange(page.Items.Where(wanted));
             if (all.Count > MaxActions)
             {
                 throw TooLong(subject);
