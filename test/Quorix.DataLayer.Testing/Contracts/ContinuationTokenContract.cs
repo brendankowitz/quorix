@@ -4,6 +4,7 @@
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.Testing.Contracts;
@@ -144,6 +145,29 @@ public abstract class ContinuationTokenContract(IStorageFactory factory) : Stora
         await AssertBoundAsync(
             t => Storage.Theses.ListByAgentAsync(a, 1, t, Ct),
             t => Storage.Theses.ListByAgentAsync(b, 1, t, Ct));
+    }
+
+    [Fact]
+    public async Task GivenAttestationTokenFromAnotherClaimAgentOrList_WhenListed_ThenItIsRejected()
+    {
+        QxId a = Samples.NewId();
+        QxId b = Samples.NewId();
+        AttestedReport report = new(AttestationStance.Confirm, null, true, Samples.Now, null, null, AttestationSourceKind.Other, "source", Samples.Now);
+        foreach (QxId id in new[] { a, a, b, b })
+        {
+            // Each is both a claim with two reports and an agent with two claims.
+            await Storage.Attestations.TryAddAsync(new Attestation(id, new VersionRef(Samples.NewId(), 1), Samples.NewId(), Samples.NewId(), report, Samples.Now, "salt"), true, 0, Ct);
+            await Storage.Attestations.IndexAsync(id, Samples.NewId(), Samples.Now, Ct);
+        }
+
+        await AssertBoundAsync(
+            t => Storage.Attestations.ListAsync(a, 1, t, Ct),
+            t => Storage.Attestations.ListAsync(b, 1, t, Ct));
+        await AssertBoundAsync(
+            t => Storage.Attestations.ListByAgentAsync(a, 1, t, Ct),
+            t => Storage.Attestations.ListByAgentAsync(b, 1, t, Ct));
+        string other = (await Storage.Attestations.ListByAgentAsync(a, 1, null, Ct)).ContinuationToken.ShouldNotBeNull();
+        await Should.ThrowAsync<ArgumentException>(() => Storage.Attestations.ListAsync(a, 1, other, Ct));
     }
 
     private static async Task AssertBoundAsync<T>(Func<string?, Task<Page<T>>> own, Func<string?, Task<Page<T>>> foreign)
