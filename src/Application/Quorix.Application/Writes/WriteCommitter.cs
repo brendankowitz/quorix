@@ -116,7 +116,7 @@ public sealed class WriteCommitter(
         ArgumentNullException.ThrowIfNull(quarantine);
         QxResult<EnforcementAction> applied = await enforcement.ApplyAsync(
             new SanctionDecision(node, SanctionStep.ContentQuarantine, quarantine.ReasonCode, [node], DecisionMaker.Automated, [], SanctionPolicy.MaxQuarantine),
-            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion) { SubjectVersion = quarantine.SubjectVersion, SubjectHash = quarantine.SubjectHash },
+            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion) { SubjectVersion = quarantine.SubjectVersion, SubjectHash = quarantine.SubjectHash, AuthorId = quarantine.AgentId },
             cancellationToken);
         if (applied.IsSuccess && quarantine.AgentId is { } agentId)
         {

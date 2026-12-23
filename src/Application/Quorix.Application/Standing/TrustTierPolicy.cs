@@ -20,14 +20,19 @@ public static class TrustTierPolicy
     /// <summary>
     /// An upheld violation: a sanction from rate restriction up, or any human-decided sanction from
     /// quarantine up, that was not overturned on appeal. Notices (canary hits included) are health
-    /// messages, and automated quarantines are unreviewed, so neither counts.
+    /// messages, and automated quarantines are unreviewed, so neither counts. A content removal (step 8) is not on
+    /// the ladder and never counts: it takes one node down and leaves its author's tier alone.
     /// </summary>
     public static bool IsUpheldViolation(EnforcementAction action)
     {
         ArgumentNullException.ThrowIfNull(action);
         return action.Appeal != AppealState.Overturned
-            && (action.Step >= SanctionStep.RateRestriction
-                || (action.DecidedBy == DecisionMaker.Human && action.Step >= SanctionStep.ContentQuarantine));
+            && action.Step switch
+            {
+                SanctionStep.RateRestriction or SanctionStep.Suspension or SanctionStep.AgentBan or SanctionStep.OwnerBan => true,
+                SanctionStep.ContentQuarantine or SanctionStep.WeightRemoved => action.DecidedBy == DecisionMaker.Human,
+                _ => false,
+            };
     }
 
     /// <summary>The tier the track record earns at <paramref name="now"/>: Probation, Active or Trusted.</summary>

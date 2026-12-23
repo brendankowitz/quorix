@@ -81,7 +81,7 @@ public sealed class GetAgentViewHandler(
         SanctionEntry[] sanctions =
         [
             .. history
-                .Where(a => a.Step >= SanctionStep.AgentBan && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
+                .Where(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan && a.Appeal != AppealState.Overturned && a.StartsAt >= now.AddYears(-1))
                 .Select(a => new SanctionEntry(ThesisFacts.Date(a.StartsAt), ViewNames.Snake(a.Step), a.ReasonCode)),
         ];
         // Counts at most OwedRetrospectives.MaxListed; past it the count is a lower bound and says so (dueLimited).

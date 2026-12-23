@@ -75,6 +75,10 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, ContentReport> Reports { get; } = [];
 
+    internal Dictionary<NodeRef, ReportCase> OpenReportCases { get; } = [];
+
+    internal Dictionary<(NodeRef Target, QxId CaseId), ReportDecision> ReportDecisions { get; } = [];
+
     /// <summary>Hash keys by purpose (<see cref="IHashKeyStore"/>), each written once.</summary>
     internal Dictionary<HashKeyPurpose, byte[]> HashKeys { get; } = [];
 
@@ -120,6 +124,11 @@ public sealed class InMemoryDatabase
     internal Dictionary<QxId, LearningListEntry> LearningList { get; } = [];
 
     internal HashSet<QxId> AgentList { get; } = [];
+
+    /// <summary>Each listed strategy and its author.</summary>
+    internal Dictionary<QxId, QxId> StrategyList { get; } = [];
+
+    internal Dictionary<string, EnforcementListEntry> EnforcementList { get; } = [];
 
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 
