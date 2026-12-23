@@ -124,6 +124,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NoWriteJournal>().As<IWriteJournal>().InstancePerLifetimeScope().PreserveExistingDefaults();
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Search.SearchIndexer>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ContentAuthors>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwnerContentQuarantines>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
