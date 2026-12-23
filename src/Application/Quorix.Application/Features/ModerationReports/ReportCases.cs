@@ -12,26 +12,24 @@ namespace Quorix.Application.Features.ModerationReports;
 public sealed class ReportCases(IReportCaseStore cases, EnforcementHistoryReader histories, TimeProvider timeProvider)
 {
     /// <summary>
-    /// Opens the case of <paramref name="report"/>'s target unless one is open. A node a moderator already removed
-    /// gets no case: nothing more can be done to it, so the case could only be dismissed.
+    /// Attaches <paramref name="report"/> to its target's open case, opening one when there is none. A node a
+    /// moderator already removed gets no case: nothing more can be done to it, so the case could only be dismissed.
+    /// Called before the report is stored, so a stored report always belongs to a case.
     /// </summary>
-    public async Task OpenAsync(ContentReport report, CancellationToken cancellationToken)
+    public async Task AttachAsync(ContentReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
         if (!await IsRemovedAsync(report.Target, cancellationToken))
         {
-            await cases.TryOpenAsync(CaseOf(report), cancellationToken);
+            await cases.AttachAsync(report.Target, report.Id, report.FiledAt, cancellationToken);
         }
     }
 
-    /// <summary>The case <paramref name="report"/> opens: it takes the report's ID and time, so none is minted.</summary>
-    public static ReportCase CaseOf(ContentReport report)
-    {
-        ArgumentNullException.ThrowIfNull(report);
-        return new ReportCase(report.Id, report.Target, report.FiledAt);
-    }
-
-    /// <summary>True while a moderator's removal of <paramref name="node"/> stands.</summary>
+    /// <summary>
+    /// True while a moderator's removal of <paramref name="node"/> stands. An agent cannot be removed, so its history
+    /// is not read: a history too long to read must not refuse the report on that agent.
+    /// </summary>
     public async Task<bool> IsRemovedAsync(NodeRef node, CancellationToken cancellationToken) =>
-        ContentRemovals.InForce(await histories.ReadAllAsync(node, cancellationToken), timeProvider.GetUtcNow());
+        node.Type != NodeType.Agent
+        && ContentRemovals.InForce(await histories.ReadAllAsync(node, cancellationToken), timeProvider.GetUtcNow());
 }
