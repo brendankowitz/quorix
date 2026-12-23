@@ -120,7 +120,8 @@ public sealed class InstrumentRemovalTests
         Validator(same).ShouldBe(Validator(boundary), "an unchanged page keeps its ETag");
         Validator(boundary).ShouldNotContain(Symbol);
         bySymbol.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-        byAnother.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        byAnother.Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        byAnother.Error.Message.ShouldContain("without after");
 
         async Task AddAsync(string symbol) =>
             await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), InstrumentRef.Create("ASX", symbol), AssetClass.Equity, "AUD", "Some company", world.Proposer, world.ProposerOwner, host.Time.GetUtcNow()), Ct);
@@ -174,14 +175,11 @@ public sealed class InstrumentRemovalTests
         QxError published = (await host.SendAsync(new PublishThesis(world.Author, Bhp, host.Thesis(strategy)))).Error!;
         QxError revised = (await host.SendAsync(new ReviseThesis(world.Author, world.Thesis.Id, Bhp, host.Thesis(strategy)))).Error!;
         QxError moved = (await host.SendAsync(new ReviseThesis(world.Author, world.Thesis.Id, InstrumentRef.Create("ASX", "CBA"), host.Thesis(strategy)))).Error!;
-        QxError consensus = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:BHP", 90))).Error!;
-        QxError priorArt = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:BHP", null, 5))).Error!;
 
         // Assert
         (again.Code, other.Code).ShouldBe((QxErrorCodes.Conflict, QxErrorCodes.Conflict));
         (published.Code, revised.Code, moved.Code).ShouldBe((QxErrorCodes.Invalid, QxErrorCodes.Invalid, QxErrorCodes.Invalid));
-        (consensus.Code, priorArt.Code).ShouldBe((QxErrorCodes.NotFound, QxErrorCodes.NotFound));
-        foreach (QxError error in new[] { again, other, published, revised, moved, consensus, priorArt })
+        foreach (QxError error in new[] { again, other, published, revised, moved })
         {
             string said = error.ToString() + string.Join(' ', error.Details.Select(d => d.Message));
             said.ShouldContain("A moderator removed this instrument's listing");
@@ -191,6 +189,25 @@ public sealed class InstrumentRemovalTests
         }
 
         (await host.Instruments.GetAsync(Bhp, Ct))!.ProposedName.ShouldBe(Name, "the refused proposals stored nothing");
+    }
+
+    [Fact]
+    public async Task GivenARemovedInstrument_WhenItsConsensusOrPriorArtIsRead_ThenTheAnswerIsThatOfASymbolNobodyListed()
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        await world.RemoveAsync();
+
+        // Act
+        QxError consensus = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:BHP", 90))).Error!;
+        QxError priorArt = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:BHP", null, 5))).Error!;
+        QxError consensusOfNone = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:CBA", 90))).Error!;
+        QxError priorArtOfNone = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:CBA", null, 5))).Error!;
+
+        // Assert
+        (consensus.Code, consensus.Message).ShouldBe((QxErrorCodes.NotFound, consensusOfNone.Message));
+        (priorArt.Code, priorArt.Message).ShouldBe((QxErrorCodes.NotFound, priorArtOfNone.Message));
     }
 
     [Fact]

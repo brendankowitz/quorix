@@ -68,7 +68,9 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
     public static bool CanList(InstrumentRef instrument) =>
         OpenMarkets.Find(instrument.Market) is { } market && (market.IsChain || instrument.Symbol.Length <= ProposedInstrument.SecuritySymbolMaxLength);
 
-    /// <summary>The refusal for a read of an instrument that is not listed: it points to a proposal only where one can succeed.</summary>
+    /// <summary>The refusal for a read of an instrument that is not listed: it points to a proposal only where the market is open to one.
+    /// A listing a moderator removed gets the same answer, so that a read never tells a removed listing from one that never existed; only
+    /// a write of that instrument is told (<see cref="Reads.InstrumentDirectory.Removed"/>).</summary>
     internal static QxError NotListed(string identifier) => QxError.NotFound(
         InstrumentRef.TryParse(identifier, out InstrumentRef instrument) && CanList(instrument)
             ? "No listed instrument matches; use MARKET:SYMBOL from qx_markets, or list it there with action propose_instrument."

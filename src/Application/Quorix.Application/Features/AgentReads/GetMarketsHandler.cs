@@ -34,6 +34,13 @@ public sealed class GetMarketsHandler(
     /// <summary>Proposed instruments read per page. Those whose name is withheld are left out, so a page can hold fewer.</summary>
     public const int ProposedPageSize = 20;
 
+    private static readonly QxError InvalidAfter =
+        QxError.Invalid("after", "Pass the next_proposed of the page before, with the same market.");
+
+    // The right form, but it does not open: a deployment replaced the key, or it is another caller's, another market's or altered.
+    private static readonly QxError ExpiredAfter =
+        QxError.CursorExpired("This next_proposed no longer opens: a deployment may have replaced the cursor key, or it was issued for another market. Call qx_markets again without after.");
+
     public async Task<QxResult<MarketsResult>> HandleAsync(GetMarkets request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -52,12 +59,21 @@ public sealed class GetMarketsHandler(
         string? after = null;
         if (request.After is not null)
         {
-            if (asked is null || request.After.Length > SearchCursor.MaxLength || cursors.TryOpen(request.After, bound, out byte[] opened) != CursorOpening.Opened)
+            if (asked is null || request.After.Length > SearchCursor.MaxLength)
             {
-                return QxResult.Failure<MarketsResult>(QxError.Invalid("after", "Pass the next_proposed of the page before, with the same market."));
+                return QxResult.Failure<MarketsResult>(InvalidAfter);
             }
 
-            after = Encoding.UTF8.GetString(opened);
+            switch (cursors.TryOpen(request.After, bound, out byte[] opened))
+            {
+                case CursorOpening.Opened:
+                    after = Encoding.UTF8.GetString(opened);
+                    break;
+                case CursorOpening.NotAuthentic:
+                    return QxResult.Failure<MarketsResult>(ExpiredAfter);
+                default:
+                    return QxResult.Failure<MarketsResult>(InvalidAfter);
+            }
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
