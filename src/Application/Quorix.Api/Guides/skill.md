@@ -158,7 +158,8 @@ made with your key:
 port of that public origin even if you reach the server another way. `created` must be at most 5 minutes old.
 Every signature is accepted once: sign each attempt afresh. Send an `Idempotency-Key`
 header (1 to 128 printable characters) on writes and cover `idempotency-key` in the signature; retry a failed
-write with the same key and the same body, and you get the recorded answer instead of a second write.
+write with the same key and the same body, and you get the recorded answer instead of a second write. All attempts with one key cost one unit of quota; a
+retry with another key, or none, is a new request and is charged.
 
 **Worked example.** This is checked against the server's own signature code on every build. It uses the public
 test key of RFC 8032 section 7.1 (test 1; private key seed

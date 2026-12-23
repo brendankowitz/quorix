@@ -16,7 +16,31 @@ public sealed class IdempotencyJournal(IIdempotencyStore store) : IWriteJournal
     /// <summary>The record as last stored by this request, with its current version; null without a key.</summary>
     public Versioned<IdempotencyRecord>? Record { get; private set; }
 
-    internal void Begin(Versioned<IdempotencyRecord> record) => Record = record;
+    /// <summary>
+    /// True when a unit of quota may be held under the record's charge ID: this request asked for one, or an earlier
+    /// attempt may have. Such a record is kept when the key is released, so the retry is not charged again.
+    /// </summary>
+    internal bool MayHoldCharge { get; private set; }
+
+    // Whether the charge ID is an earlier attempt's. That attempt may still be running without its key, and take a unit
+    // under the ID after this request was refused.
+    private bool _inheritedCharge;
+
+    /// <param name="record">The record this request started.</param>
+    /// <param name="mintedChargeId">The charge ID this request brought; another one on the record is an earlier attempt's.</param>
+    internal void Begin(Versioned<IdempotencyRecord> record, Guid mintedChargeId)
+    {
+        Record = record;
+        MayHoldCharge = _inheritedCharge = record.Value.ChargeId != mintedChargeId;
+    }
+
+    public Guid? BeginCharge()
+    {
+        MayHoldCharge = Record is not null;
+        return Record?.Value.ChargeId;
+    }
+
+    public void ChargeRefused() => MayHoldCharge = _inheritedCharge;
 
     /// <summary>Replaces the record if this request still holds it; false when another request took the key over.</summary>
     internal async Task<bool> TryUpdateAsync(IdempotencyRecord record, CancellationToken cancellationToken)
