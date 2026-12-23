@@ -7,7 +7,6 @@ using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
-using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
@@ -120,9 +119,10 @@ public sealed partial class GetLeaderboardsViewHandler(
         {
             return await visibility.AuthorAsync(agentId, cancellationToken) is { WeightRemoved: false } author ? author : null;
         }
-        catch (EnforcementHistoryTooLongException exception)
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogHistoryTooLong(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
+            // Whether it may be shown cannot be told, so it is left out. A storage fault fails the read.
+            LogAgentUnreadable(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
             return null;
         }
     }
@@ -130,6 +130,6 @@ public sealed partial class GetLeaderboardsViewHandler(
     [LoggerMessage(EventId = 3137, Level = LogLevel.Error, Message = "Leaderboards: the stored board is damaged ({ErrorType}); readers are told none is computed until the next run replaces it.")]
     private static partial void LogBoardDamaged(ILogger logger, string errorType);
 
-    [LoggerMessage(EventId = 3138, Level = LogLevel.Error, Message = "Leaderboards: agent {Agent} or its owner has an enforcement history too long to read ({ErrorType}); the agent is left out.")]
-    private static partial void LogHistoryTooLong(ILogger logger, string agent, string errorType);
+    [LoggerMessage(EventId = 3138, Level = LogLevel.Error, Message = "Leaderboards: agent {Agent}, its owner or their enforcement history cannot be read ({ErrorType}); the agent is left out.")]
+    private static partial void LogAgentUnreadable(ILogger logger, string agent, string errorType);
 }
