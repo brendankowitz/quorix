@@ -28,7 +28,7 @@ namespace Quorix.Application.Features.Views;
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
 /// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
 /// decided it is withheld like the rest.</item>
-/// <item>An action first recorded after its own week closed keeps its details withheld for good, except the public ones
+/// <item>An action first recorded after its own week ended (Monday, 00:00 UTC) keeps its details withheld for good, except the public ones
 /// of a ban, and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
 /// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
 /// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
@@ -334,10 +334,11 @@ public sealed partial class GetEnforcementViewHandler(
             return null;
         }
 
-        // First recorded after its own week closed, so the week showed without it. By the time the action was recorded, not
+        // First recorded after its own week ended, so the week first showed without it, also when it was recorded in the
+        // ten minutes before that: HistoryAsync draws the same line, without SettleTime. By the time the action was recorded, not
         // the time its row was listed: a row that the rebuild adds for an action recorded in time shows like any other.
         private static bool IsLate(RecordedEnforcementAction original) =>
-            EnforcementListOrder.WeekOf(original.RecordedAt - SettleTime) > EnforcementListOrder.WeekOf(original.Action.StartsAt);
+            EnforcementListOrder.WeekOf(original.RecordedAt) > EnforcementListOrder.WeekOf(original.Action.StartsAt);
 
         // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
         // now. Null when the history cannot be read as one: every action of that subject is then left out.

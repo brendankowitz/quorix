@@ -600,7 +600,7 @@ public sealed class EnforcementListViewTests
     [InlineData(SanctionStep.Suspension, 3)]
     [InlineData(SanctionStep.AgentBan, 2)]
     [InlineData(SanctionStep.AgentBan, 3)]
-    public async Task GivenAnActionRecordedAfterItsWeekClosed_WhenItShows_ThenItsDetailsStayWithheldAndItCountsForNothing(SanctionStep step, int onTime)
+    public async Task GivenAnActionRecordedAfterItsWeekEnded_WhenItShows_ThenItsDetailsStayWithheldAndItCountsForNothing(SanctionStep step, int onTime)
     {
         // Arrange: a reader has seen the week without it, so its row is known to be the new one.
         using TestHost host = new();
@@ -630,20 +630,31 @@ public sealed class EnforcementListViewTests
     [Theory]
     [InlineData(-1, false)]
     [InlineData(0, true)]
-    public async Task GivenAnActionRecordedAsItsWeekCloses_WhenItShows_ThenItIsLateOnlyFromTheMomentTheWeekShows(int ticks, bool late)
+    [InlineData(300 * TimeSpan.TicksPerSecond, true)]
+    [InlineData(600 * TimeSpan.TicksPerSecond, true)]
+    public async Task GivenAnActionRecordedAsItsWeekEnds_WhenItShows_ThenItHasDetailsOnlyIfTheWeekFirstShowedWithIt(long ticks, bool late)
     {
+        // Arrange: decided in the last second of the week, with another reason than the three on time.
         using TestHost host = new();
         await SuspendAsync(host, 3);
-        DateTimeOffset decided = host.Time.GetUtcNow();
-        host.Time.Advance(new DateTimeOffset(2026, 3, 9, 0, 10, 0, TimeSpan.Zero).AddTicks(ticks) - decided);
-        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), startsAt: decided);
+        DateTimeOffset end = new(2026, 3, 9, 0, 0, 0, TimeSpan.Zero);
+        host.Time.Advance(end.AddTicks(ticks) - host.Time.GetUtcNow());
+        EnforcementAction last = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.Suspension, TimeSpan.FromDays(3), end.AddSeconds(-1)) with { ReasonCode = "canary_hit" };
+        await ListAsync(host, last, TestHost.NewId(), host.Time.GetUtcNow());
+        await host.Enforcement.AppendAsync(last, Ct);
+
+        // Act: at the moment the week first shows, and a week later.
+        host.Time.Advance(end.AddMinutes(10) - host.Time.GetUtcNow());
+        EnforcementView first = await ReadAsync(host);
         NextWeek(host);
+        EnforcementView later = await ReadAsync(host);
 
-        EnforcementView view = await ReadAsync(host);
-
-        view.Items.Count.ShouldBe(4);
-        view.Items.Count(i => i.Withheld).ShouldBe(late ? 1 : 0);
-        view.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: late ? 3 : 4)]);
+        // Assert
+        first.Items.Count.ShouldBe(late ? 3 : 4);
+        later.Items.ShouldBe(late ? [.. first.Items, Withheld(FirstWeek)] : first.Items, ignoreOrder: true);
+        later.Items.Count(i => i.ReasonCode == "canary_hit").ShouldBe(late ? 0 : 1);
+        first.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: late ? 3 : 4)]);
+        later.Appeals.ShouldBe(first.Appeals);
     }
 
     [Theory]
