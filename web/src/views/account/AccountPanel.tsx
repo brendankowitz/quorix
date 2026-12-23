@@ -267,7 +267,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
 
       <Panel title="Content quarantines">
-        {account.content_quarantines.length + older.length === 0 && olderAfter === null ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
+        {account.content_quarantines_missing ? <p className={styles.note}>The list of quarantined writing is not available right now. Reload the page in a few minutes.</p> : null}
+        {!account.content_quarantines_missing && account.content_quarantines.length + older.length === 0 && olderAfter === null ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
         <ul className={styles.rows}>
           {[...account.content_quarantines, ...older].map((quarantine) => (
             <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>

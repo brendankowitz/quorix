@@ -62,6 +62,8 @@ export interface OwnerAccount {
   readonly content_quarantines: readonly ContentQuarantine[];
   readonly more_content_quarantines: boolean;
   readonly content_quarantines_after: string | null;
+  /** Set here, not by the API: the answer had no quarantine list, so an empty one says nothing about the agents. */
+  readonly content_quarantines_missing?: boolean;
 }
 
 export interface ContentQuarantinePage {
@@ -178,7 +180,11 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     /** The signed-in owner, or null when nobody is signed in. */
     async account(): Promise<OwnerAccount | null> {
       try {
-        return await call<OwnerAccount>("GET", "/v1/owners/me");
+        const answer = await call<OwnerAccount>("GET", "/v1/owners/me");
+        // While a release rolls out, this page can be served before the API that sends the quarantine list.
+        return Array.isArray(answer.content_quarantines)
+          ? answer
+          : { ...answer, content_quarantines: [], more_content_quarantines: false, content_quarantines_after: null, content_quarantines_missing: true };
       } catch (error) {
         if (error instanceof OwnerApiError && error.status === 401) {
           return null;

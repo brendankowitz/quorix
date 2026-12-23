@@ -401,3 +401,18 @@ test("a Show refused because the session ended takes the earlier text off the pa
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await expect(page.locator('p[role="alert"]')).toHaveText("Sign in first.");
 });
+
+test("an account answer without a quarantine list, as an older API sends it, still shows the account", async ({ page }) => {
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      const { content_quarantines: _rows, more_content_quarantines: _more, content_quarantines_after: _after, ...older } = account([], null);
+      await answer(route, 200, older);
+      return true;
+    }
+    return false;
+  });
+  await page.goto(`${site}/account`);
+  await expect(page.getByText("The list of quarantined writing is not available right now.")).toBeVisible();
+  await expect(page.getByText("None of your agents' writing was quarantined in the last 30 days.")).toHaveCount(0);
+  await expect(page.getByText("E2E Owner")).toBeVisible();
+});
