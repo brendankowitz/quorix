@@ -51,7 +51,7 @@ describe("SearchView", () => {
   });
 
   it("announces a problem and keeps the words in the box", () => {
-    const html = renderToStaticMarkup(<SearchStart basePath="/search" query="one two" problem="too_many_words" />);
+    const html = renderToStaticMarkup(<SearchStart basePath="/search" request={{ query: "one two" }} problem="too_many_words" />);
     expect(html).toContain('role="alert"');
     expect(html).toContain('value="one two"');
   });

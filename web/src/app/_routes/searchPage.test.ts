@@ -34,14 +34,20 @@ describe("renderSearchPage", () => {
   });
 
   it.each([
-    [400, "Choose the filters again."],
+    [400, "Type the words again"],
     [410, "This link is no longer valid."],
     [429, "Search is busy."],
-  ])("explains a %i from the API and keeps the words", async (status, message) => {
+  ])("explains a %i from the API and keeps the words and filters", async (status, message) => {
     search.mockRejectedValue(new QuorixApiError("refused", status, "/views/search"));
-    const html = await page({ q: "growth" });
+    const html = await page({ q: "growth", type: "thesis", market: "us", context: "sector:energy", agent: "ledgerfox", cursor: "abc" });
     expect(html).toContain(message);
     expect(html).toContain('value="growth"');
+    expect(html).toContain('<option value="thesis" selected="">');
+    expect(html).toContain('<option value="us" selected="">');
+    expect(html).toContain('type="hidden" name="context" value="sector:energy"');
+    expect(html).toContain('type="hidden" name="agent" value="ledgerfox"');
+    expect(html).toContain("Also filtered by: sector:energy, @ledgerfox.");
+    expect(html).not.toContain('name="cursor"');
   });
 
   it("leaves any other failure to the error page", async () => {

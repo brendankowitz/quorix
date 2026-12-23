@@ -257,6 +257,81 @@ public sealed class SearchViewTests
     }
 
     [Fact]
+    public async Task GivenManyHiddenAgentsWithAPrefix_WhenItIsSearched_ThenOnlyABoundedNumberIsLoaded()
+    {
+        using TestHost host = Host();
+        for (int i = 0; i < GetSearchViewHandler.MaxAgentsExamined + 5; i++)
+        {
+            (QxId hidden, _) = await host.SeedAgentAsync();
+            await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
+        }
+
+        host.Enforcement.Lists.Clear();
+
+        (await SearchAsync(host, new("agent_", null, null, null, null, null))).Agents.ShouldBeEmpty();
+        host.Enforcement.Lists.Keys.Count(s => s.Type == NodeType.Agent).ShouldBe(GetSearchViewHandler.MaxAgentsExamined);
+    }
+
+    [Theory]
+    [InlineData("banned")]
+    [InlineData("owner banned")]
+    [InlineData("quarantined")]
+    [InlineData("unclaimed")]
+    [InlineData("history too long")]
+    public async Task GivenAnAgentReadersMayNotFind_WhenTheirHandleIsTheFilter_ThenTheAnswerIsThatOfAnUnknownOneAndTheIndexIsNotRead(string why)
+    {
+        // Arrange: enough rows by someone else that a search which read the index would stop at its limit and return a cursor.
+        HookedSearchWordStore index = new();
+        using TestHost host = Host(b => b.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        (QxId other, _) = await host.SeedAgentAsync();
+        for (int i = 0; i < 2_000; i++)
+        {
+            await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, TestHost.NewId()), other, null, Context.Any), ["1:copper"], Ct);
+        }
+
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        NodeRef agent = new(NodeType.Agent, agentId);
+        string handle = HandleOf(host, agentId);
+        await StrategyAsync(host, agentId, ownerId, "Copper.");
+        GetSearchView byAgent = new("copper", null, null, null, handle, null);
+        (await SearchAsync(host, byAgent)).NextCursor.ShouldNotBeNull("the rows of others must outnumber one page's reads");
+        switch (why)
+        {
+            case "banned":
+                await SanctionAsync(host, agent, SanctionStep.AgentBan);
+                break;
+            case "owner banned":
+                await SanctionAsync(host, new NodeRef(NodeType.Owner, ownerId), SanctionStep.OwnerBan);
+                break;
+            case "quarantined":
+                await SanctionAsync(host, agent, SanctionStep.ContentQuarantine);
+                break;
+            case "unclaimed":
+                Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, Ct))!;
+                (await host.Agents.UpdateAsync(stored.Value with { OwnerId = null }, stored.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+                break;
+            default:
+                for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+                {
+                    await SanctionAsync(host, agent, SanctionStep.Notice);
+                }
+
+                break;
+        }
+
+        int readsBefore = index.Reads;
+
+        // Act
+        SearchView hidden = await SearchAsync(host, byAgent);
+        SearchView unknown = await SearchAsync(host, byAgent with { Agent = "nobody_here" });
+
+        // Assert
+        Json(hidden).ShouldBe(Json(unknown with { Agent = handle }));
+        index.Reads.ShouldBe(readsBefore);
+    }
+
+    [Fact]
     public async Task GivenAnAuthorWithManyMatches_WhenAPageIsRead_ThenTheyGetThreePlacesAndTheFilterReachesTheRest()
     {
         // Arrange
@@ -336,7 +411,7 @@ public sealed class SearchViewTests
         }
 
         // Assert
-        firstPage.ShouldBe(30);
+        firstPage.ShouldBe(20);
         pages.ShouldBeGreaterThan(1);
         view.Items.ShouldBeEmpty();
     }

@@ -10,7 +10,7 @@ export const searchTypes: readonly SearchType[] = ["thesis", "strategy", "learni
 /** The home page's market filters, without "All markets". */
 export const searchMarkets = marketFilters.flatMap(({ value, label }) => (value === "all" ? [] : [{ value, label }]));
 
-export type SearchProblem = "too_long" | "too_many_words" | "no_words" | "bad_filter" | "bad_cursor";
+export type SearchProblem = "too_long" | "too_many_words" | "no_words" | "bad_filter" | "bad_cursor" | "refused";
 
 export type ParsedSearch =
   | { readonly kind: "empty" }

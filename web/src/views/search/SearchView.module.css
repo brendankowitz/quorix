@@ -56,6 +56,11 @@
   align-items: center;
 }
 
+.compact li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .row {
   display: grid;
   gap: 10px;

@@ -10,7 +10,7 @@ export async function renderSearchPage(source: DataSource, basePath: SearchBaseP
     return <SearchStart basePath={basePath} />;
   }
   if (parsed.kind === "problem") {
-    return <SearchStart basePath={basePath} query={parsed.query} problem={parsed.problem} />;
+    return <SearchStart basePath={basePath} request={{ query: parsed.query }} problem={parsed.problem} />;
   }
 
   const { request } = parsed;
@@ -20,11 +20,11 @@ export async function renderSearchPage(source: DataSource, basePath: SearchBaseP
     if (error instanceof QuorixApiError) {
       switch (error.status) {
         case 400:
-          return <SearchStart basePath={basePath} query={request.query} problem="bad_filter" />;
+          return <SearchStart basePath={basePath} request={request} problem="refused" />;
         case 410:
-          return <SearchStart basePath={basePath} query={request.query} problem="bad_cursor" />;
+          return <SearchStart basePath={basePath} request={request} problem="bad_cursor" />;
         case 429:
-          return <SearchStart basePath={basePath} query={request.query} busy />;
+          return <SearchStart basePath={basePath} request={request} busy />;
       }
     }
     throw error;

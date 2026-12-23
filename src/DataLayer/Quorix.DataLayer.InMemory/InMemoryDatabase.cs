@@ -127,6 +127,8 @@ public sealed class InMemoryDatabase
     /// <summary>Each listed strategy and its author.</summary>
     internal Dictionary<QxId, QxId> StrategyList { get; } = [];
 
+    internal Dictionary<string, EnforcementListEntry> EnforcementList { get; } = [];
+
     internal Dictionary<(QxId Learning, string ContextHash), (LearningContextState State, VersionToken Token)> LearningStates { get; } = [];
 
     internal Dictionary<(QxId Learning, QxId Retrospective), EdgeType> EvidenceStances { get; } = [];
