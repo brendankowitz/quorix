@@ -690,6 +690,20 @@ public sealed class SearchViewTests
         (await host.SendAsync(new GetSearchView("copper", null, null, null, null, new string('A', 5_000)))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
     }
 
+    [Fact]
+    public async Task GivenAThesisThatMatches_WhenItIsSearched_ThenEveryThesisReadIsTheBoundedOne()
+    {
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId thesis = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "Plain.")).Ref, "Copper demand grows.");
+        await IndexAsync(host);
+        (int all, int bounded) = (host.Theses.HomeReads, host.Theses.BoundedReads);
+
+        (await SearchAsync(host, new("copper", "thesis", null, null, HandleOf(host, agentId), null))).Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Thesis, thesis).ToString());
+
+        (host.Theses.HomeReads - all, host.Theses.BoundedReads - bounded).ShouldBe((1, 1));
+    }
+
     public static TheoryData<string?, string?, string?, string?, string?> Refused() => new()
     {
         { null, null, null, null, null },
