@@ -173,6 +173,36 @@ public sealed class ReportCasesTests
     }
 
     [Fact]
+    public async Task GivenATargetWithMoreReportsThanAreReadForIt_WhenItsCaseIsLinked_ThenTheNewestAreCountedAndTheCaseCanBeDecided()
+    {
+        // Arrange: the job is already past the reports, so only the case is left to link.
+        using TestHost host = Host();
+        host.ReportCases.ForgetLinked();
+        (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        List<ContentReport> filed = [];
+        for (int i = 0; i < RebuildReportCasesHandler.MaxPerCase + 25; i++)
+        {
+            filed.Add(new ContentReport(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()));
+            await host.Reports.AddAsync(filed[^1], Ct);
+            host.Time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        host.ReportCases.OpenUnlinked(thesis, filed[^1].Id, filed[^1].FiledAt);
+        await host.Checkpoints.SaveAsync(RebuildReportCasesHandler.Job, "link:", null, Ct);
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildReportCases())).Value;
+        ReportCase linked = (await host.ReportCases.GetOpenAsync(thesis, Ct))!;
+        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(TestHost.NewId(), thesis, linked.Id, linked.Reports, ReportOutcome.Dismissed, null));
+
+        // Assert
+        (run.Finished, linked.Linked, linked.Reports).ShouldBe((true, true, RebuildReportCasesHandler.MaxPerCase));
+        linked.Attached.Select(a => a.Id).ShouldBe(filed.TakeLast(ReportCase.MaxAttached).Select(r => r.Id));
+        decided.IsSuccess.ShouldBeTrue(decided.Error?.ToString());
+        (await host.ReportCases.GetOpenAsync(thesis, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenACaseALiveReportOpened_WhenTheRebuildHasNotFinished_ThenItCannotBeDecidedUntilItsEarlierReportsAreInIt()
     {
         // Arrange: 30 reports from before the queue, then one filed on the new build, which opens a linked case.

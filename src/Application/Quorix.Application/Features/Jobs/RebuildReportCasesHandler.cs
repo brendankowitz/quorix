@@ -18,8 +18,8 @@ namespace Quorix.Application.Features.Jobs;
 /// already holds changes nothing. A report that its filing left unlisted under its target is listed, so its case holds it.
 /// </summary>
 /// <remarks>
-/// After the reports come the open cases: each one is linked to all reports of its target in one write
-/// (<see cref="ReportCase.Link"/>). The first time that reaches the end, the job records that everything is linked
+/// After the reports come the open cases: each one is linked to the reports of its target, the newest
+/// <see cref="MaxPerCase"/> of them, in one write (<see cref="ReportCase.Link"/>). The first time that reaches the end, the job records that everything is linked
 /// (<see cref="IReportCaseStore.MarkAllLinkedAsync"/>), and only from then on are cases decided: before, any case may lack
 /// earlier reports, also one a report filed today opened. Later passes link only the cases that say they are not linked.
 /// A rerun inserts nothing new.
@@ -45,6 +45,15 @@ public sealed partial class RebuildReportCasesHandler(
 
     /// <summary>The most pages of open cases one run links.</summary>
     public const int MaxCasePagesPerRun = 10;
+
+    /// <summary>
+    /// The most reports of one target that are read to link its case: the newest. A target with more is linked with this
+    /// many, so its count is then the least it can be. The older ones stay stored, are not among the few a case shows
+    /// anyway, and are covered by its decision like the others.
+    /// </summary>
+    public const int MaxPerCase = 1_000;
+
+    private const int MaxPagesPerCase = 40;
 
     // A position with this prefix is one in the open cases; the reports are done.
     private const string Linking = "link:";
@@ -185,19 +194,21 @@ public sealed partial class RebuildReportCasesHandler(
         throw new InvalidOperationException($"The open report case of {target} kept changing; the next run links it.");
     }
 
-    // The reports of a target that no decision covers. Read whole, as the count must be exact; only IDs and times are kept.
+    // The newest reports of a target that no decision covers, up to MaxPerCase; only IDs and times are kept. The bound
+    // keeps one target from holding up the run, whose position moves on only after a page of cases.
     private async Task<IReadOnlyList<AttachedReport>> UndecidedAsync(NodeRef target, CancellationToken cancellationToken)
     {
         DateTimeOffset? decidedAt = await cases.LastDecidedAtAsync(target, cancellationToken);
         List<AttachedReport> found = [];
         string? position = null;
+        int pages = 0;
         do
         {
-            Page<ContentReport> page = await reports.ListAsync(target, PageSize, position, cancellationToken);
+            Page<ContentReport> page = await reports.ListAsync(target, Math.Min(PageSize, MaxPerCase - found.Count), position, cancellationToken);
             found.AddRange(page.Items.Where(r => !(decidedAt >= r.FiledAt)).Select(r => new AttachedReport(r.Id, r.FiledAt)));
             position = page.ContinuationToken;
         }
-        while (position is not null);
+        while (position is not null && found.Count < MaxPerCase && ++pages < MaxPagesPerCase);
 
         return found;
     }

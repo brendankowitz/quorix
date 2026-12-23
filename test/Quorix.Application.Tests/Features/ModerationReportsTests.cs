@@ -463,9 +463,9 @@ public sealed class ModerationReportsTests
         host.Enforcement.All.Count(a => a.Step == SanctionStep.ContentRemoval).ShouldBe(1);
     }
 
-    // Most cases here hold one report, so the moderator read revision 1.
+    // Most cases here hold one report, so the moderator read revision 1, and most nodes one version.
     private static DecideReportCase Decide(QxId moderator, NodeRef target, QxId caseId, ReportOutcome action, string? reasonCode, int revision = 1) =>
-        new(moderator, target, caseId, revision, action, reasonCode);
+        new(moderator, target, caseId, revision, action, reasonCode, action != ReportOutcome.Dismissed && target.Type is NodeType.Thesis or NodeType.Strategy ? 1 : null);
 
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)
     {

@@ -199,7 +199,7 @@ public sealed class ModerationCaseTests
         QxResult<ReportDecision> unknown = await host.SendAsync(Decide(world, caseId, ReportOutcome.Removed, revision: 1, reasonCode: "injection_payload") with { Version = 3, CaseId = TestHost.NewId() });
 
         // Assert
-        (decided.Version, removal.SubjectVersion).ShouldBe((1, 1), "the newest version the reviewed reports name");
+        (decided.Version, removal.SubjectVersion).ShouldBe((1, 1), "the version the moderator says they judged");
         shown.Version.ShouldBe(1);
         shown.Texts.Single(t => t.Field.EndsWith("summary", StringComparison.Ordinal)).Text.Text.ShouldBe(Revised, "the appeal shows the text that was judged, not the later revision");
         unknown.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
@@ -560,7 +560,7 @@ public sealed class ModerationCaseTests
         Dictionary<NodeType, string[]> appealed = [];
         foreach (ReportCaseView view in views.Where(v => v.Case.Target.Type != NodeType.Agent))
         {
-            QxId removalId = (await host.SendAsync(new DecideReportCase(TestHost.NewId(), view.Case.Target, view.Case.Id, view.Case.Reports, ReportOutcome.Removed, "spam"))).Value.RemovalId!.Value;
+            QxId removalId = (await host.SendAsync(new DecideReportCase(TestHost.NewId(), view.Case.Target, view.Case.Id, view.Case.Reports, ReportOutcome.Removed, "spam", view.ContentVersion))).Value.RemovalId!.Value;
             QuarantinedContent shown = (await host.SendAsync(new GetQuarantinedContent(view.Case.Target, removalId))).Value;
             appealed[view.Case.Target.Type] = [.. shown.Texts.Select(t => t.Text.Text)];
         }
@@ -602,10 +602,64 @@ public sealed class ModerationCaseTests
 
         // Assert
         same.IsSuccess.ShouldBeTrue(same.Error?.ToString());
-        unnamed.Value.Version.ShouldBe(1);
+        unnamed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         otherVersion.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         otherReports.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         host.Enforcement.All.Count.ShouldBe(2, "the removal and its notice, once");
+    }
+
+    [Fact]
+    public async Task GivenTheReportsAModeratorReadWereEvicted_WhenTheyDecideWithoutAVersion_ThenItIsRefusedAndTheirVersionIsRecordedWhenSent()
+    {
+        // Arrange: read at one report on version 1; then a revision and more reports than a case keeps.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        await world.ReviseAsync("Second wording.");
+        for (int i = 0; i < ReportCase.MaxAttached; i++)
+        {
+            ContentReport report = new(TestHost.NewId(), world.Thesis, TestHost.NewId(), TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()) { TargetVersion = 2 };
+            await host.ReportCases.AttachAsync(report.Target, report.Id, report.FiledAt, Ct);
+            await host.Reports.AddAsync(report, Ct);
+        }
+
+        DecideReportCase warn = Decide(world, caseId, ReportOutcome.Warned, 1, "spam");
+
+        // Act
+        QxResult<ReportDecision> unnamed = await host.SendAsync(warn with { Version = null });
+        ReportDecision? recorded = await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct);
+        QxResult<ReportDecision> named = await host.SendAsync(warn);
+
+        // Assert
+        unnamed.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("version");
+        recorded.ShouldBeNull();
+        named.Value.Version.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(ReportOutcome.Removed)]
+    [InlineData(ReportOutcome.Dismissed)]
+    public async Task GivenAnUncheckedMiddleVersionOfTheModerator_WhenTheyNameItInTheirDecision_ThenTheCaseIsMissingToThem(ReportOutcome action)
+    {
+        // Arrange: 30 versions; version 5, which no report names and the check does not reach, is the moderator's.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        Thesis first = (await host.Theses.GetAsync(world.Thesis.Id, 1, Ct))!;
+        for (int version = 2; version <= 30; version++)
+        {
+            Thesis next = first with { Version = version, OwnerId = version == 5 ? world.Moderator : first.OwnerId };
+            (await host.Theses.PublishAsync(next, ContentHash.Of(System.Text.Encoding.UTF8.GetBytes($"v{version}")), Ct)).ShouldBe(WriteOutcome.Created);
+        }
+
+        QxId caseId = await world.OpenCaseAsync();
+
+        // Act
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world, caseId, action, 1, "spam") with { Version = 5 });
+
+        // Assert
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+        (await host.ReportCases.GetDecisionAsync(world.Thesis, caseId, Ct)).ShouldBeNull();
+        host.Enforcement.All.ShouldBeEmpty();
     }
 
     [Theory]
@@ -656,7 +710,7 @@ public sealed class ModerationCaseTests
     }
 
     private static DecideReportCase Decide(World world, QxId caseId, ReportOutcome action, int revision, string? reasonCode = null) =>
-        new(world.Moderator, world.Thesis, caseId, revision, action, reasonCode);
+        new(world.Moderator, world.Thesis, caseId, revision, action, reasonCode, action == ReportOutcome.Dismissed ? null : 1);
 
     // The same text as raw, Base64 and Base64Url at each of the three byte alignments.
     private static IEnumerable<string> Encodings(string text)
