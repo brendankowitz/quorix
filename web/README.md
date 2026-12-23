@@ -50,11 +50,13 @@ Without the copy, pages render unstyled and without client JavaScript.
 | `npm run typecheck` | `next typegen` (typed routes) then `tsc --noEmit` |
 | `npm test` | Vitest unit tests: formatting, data clients and data-source selection, sample-mode links, banner and empty-state links, route-parameter and link checks, the proxy, treemap, view helpers, and the INV-16 rendering and hostile-fixture tests |
 | `npm run build` | Production build |
-| `npm run test:e2e` | Playwright smoke test of every page at 1440 px and on a phone, against `next start` in fixture mode, plus the sample preview and the live empty states against a second `next start` pointed at a stand-in API with no data (`e2e/emptyApi.mjs`). Run `npm run build` first. Optional in CI. |
+| `npm run test:e2e` | Playwright smoke test of every page at 1440 px and on a phone, against `next start` in fixture mode, plus the sample preview and the live empty states against a second `next start` pointed at a stand-in API with no data (`e2e/emptyApi.mjs`). Run `npm run build` first. CI runs it on every pull request and on `main` (the "Browser tests (Playwright)" job). |
 
 If the machine has a preinstalled Chromium that does not match the Playwright release, point the smoke test at it with `PLAYWRIGHT_CHROMIUM_PATH=/path/to/chrome`. Set `E2E_BASE_URL` to test a server that is already running; the live-mode tests then run only if `E2E_LIVE_BASE_URL` names a live-mode server too.
 
 The owner sign-in tests (`e2e/owner.spec.ts`) run the passkey ceremony for real: Playwright starts the API with `dotnet run` on in-memory storage and a third `next start` that reads it, and Chromium's virtual authenticator (CDP `WebAuthn.addVirtualAuthenticator`) stands in for the device's screen lock. They also cover the moderation page's sign-in and refusal for an account without the role (the role itself cannot be assigned from a test: only the workers job does). They need the .NET SDK on the path; set `E2E_SKIP_OWNER=1` to leave them out.
+
+With `CI` set, as on GitHub Actions, the config expects the API to be built already (`dotnet build src/Application/Quorix.Api -c Release`), writes an HTML report to `playwright-report/`, and fails a run that skipped or did not find the owner tests on the desktop project ([`e2e/ownerTestsGuard.ts`](e2e/ownerTestsGuard.ts)). CI runs with `--trace off` and, on a failure, keeps the report for 3 days as the `playwright-report` artifact.
 
 ## Data modes
 
@@ -143,7 +145,7 @@ web/
 │       ├── format.ts           # Micros → price, bps → percent, dates
 │       ├── consensus.ts        # Consensus colour buckets and labels
 │       └── treemap.ts          # Squarified treemap layout
-├── e2e/                        # Playwright smoke test
+├── e2e/                        # Playwright smoke tests and the CI guard on the owner tests
 ├── API_CONTRACT.md             # The /v1/views/* contract
 └── next.config.ts              # standalone output, Cache Components, typed routes
 ```

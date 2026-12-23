@@ -18,6 +18,9 @@ const apiPort = port + 50;
  * The owner sign-in tests (e2e/owner.spec.ts) need the real API: `dotnet run` starts it on in-memory storage and a
  * third `next start` reads it (E2E_OWNER_BASE_URL, E2E_OWNER_API_URL). They need the .NET SDK; set
  * E2E_SKIP_OWNER=1 to leave them out.
+ *
+ * With CI set, the API is not built here (build it in Release first), an HTML report is written to
+ * playwright-report/, and the run fails if an owner test is skipped (e2e/ownerTestsGuard.ts).
  */
 const ownerTests = !process.env.E2E_BASE_URL && !process.env.E2E_SKIP_OWNER;
 if (!process.env.E2E_BASE_URL) {
@@ -33,7 +36,7 @@ const throwawayKey = () => randomBytes(32).toString("base64");
 
 const ownerServers: { command: string; url: string; reuseExistingServer: boolean; timeout: number; env: Record<string, string> }[] = [
   {
-    command: `dotnet run -c Release --no-launch-profile --project ../src/Application/Quorix.Api`,
+    command: `dotnet run -c Release ${process.env.CI ? "--no-build " : ""}--no-launch-profile --project ../src/Application/Quorix.Api`,
     url: `http://localhost:${apiPort}/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,
@@ -68,7 +71,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? "github" : "list",
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }], ["./e2e/ownerTestsGuard.ts"]] : "list",
+  // Playwright's CI default puts commit authors and e-mail addresses into the report, which CI uploads.
+  captureGitInfo: { commit: false, diff: false },
   use: {
     baseURL: process.env.E2E_BASE_URL ?? `http://localhost:${port}`,
     trace: "retain-on-failure",
