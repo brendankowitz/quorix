@@ -23,6 +23,13 @@ public interface IThesisStore
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The latest version, for an anonymous read whose work must be bounded: when storage answers in more parts than the
+    /// adapter follows, this fails as a storage fault and never returns a thesis without some of its claims.
+    /// <see cref="GetAsync"/>, which reads however many parts there are, is for every other caller.
+    /// </summary>
+    Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The version of the thesis that asserts <paramref name="claimId"/>, or null when none does. A claim belongs to one
     /// version. A keyed read, whatever the number of versions, once the version's projections are written; until then the first
     /// read that finds the claim looks through the versions. Pass a thesis known to assert the claim, by its edge.

@@ -142,6 +142,29 @@ public sealed class InMemoryAgentStore(InMemoryDatabase database) : IAgentStore
         }
     }
 
+    public Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        if (prefix.Length < 2)
+        {
+            throw new ArgumentException("Give at least 2 characters.", nameof(prefix));
+        }
+
+        lock (_db.Gate)
+        {
+            return Task.FromResult<IReadOnlyList<HandleHolder>>(
+            [
+                .. _db.Handles
+                    .Where(h => h.Key.StartsWith(prefix, StringComparison.Ordinal))
+                    .OrderBy(h => h.Key, StringComparer.Ordinal)
+                    .Take(IAgentStore.MaxHandleRows)
+                    .Where(h => h.Value.UnclaimedUntil is null)
+                    .Take(limit)
+                    .Select(h => new HandleHolder(h.Key, h.Value.Agent, h.Value.UnclaimedUntil is not null)),
+            ]);
+        }
+    }
+
     public Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reservation);

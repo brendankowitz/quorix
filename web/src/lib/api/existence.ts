@@ -31,7 +31,7 @@ export interface ExistenceCheckerOptions {
   readonly timeoutMs?: number;
   /** How long a "found" answer is reused. */
   readonly foundTtlMs?: number;
-  /** How long a "not found" answer is reused; short, so new theses and agents appear quickly. */
+  /** How long a "not found" answer is reused. */
   readonly missingTtlMs?: number;
   readonly maxEntries?: number;
   readonly now?: () => number;
@@ -45,15 +45,20 @@ export interface ExistenceCheckerOptions {
  * short timeout (falling back to a one-byte ranged `GET` if the API answers `405` or `501` to `HEAD`)
  * and treats only a `404` as missing. Concurrent checks for the same page share one request. Any other status, a timeout or a network error
  * counts as "exists" (fail open): the page then renders and reports the real problem itself.
- * Answers are cached in memory per server process.
+ * Answers are kept in memory per server process: "found" for minutes, "not found" for five seconds only,
+ * because a page may be published, listed or restored at any moment. So one missing address, however often
+ * it is asked for, costs at most 12 of the 60 requests a minute the API allows this server. The two are kept
+ * apart, so that a flood of missing addresses does not push out the pages that exist.
  */
 export function createExistenceChecker(options: ExistenceCheckerOptions): (route: { kind: DetailKind; id: string }) => Promise<boolean> {
   const apiUrl = options.apiUrl?.trim() ?? "";
   const now = options.now ?? Date.now;
   const foundTtlMs = options.foundTtlMs ?? 5 * 60_000;
-  const missingTtlMs = options.missingTtlMs ?? 30_000;
+  const missingTtlMs = options.missingTtlMs ?? 5_000;
   const maxEntries = options.maxEntries ?? 1_000;
-  const cache = new Map<string, { readonly exists: boolean; readonly until: number }>();
+  /** Until when each page counts as found, and as missing. */
+  const found = new Map<string, number>();
+  const missing = new Map<string, number>();
 
   if (apiUrl === "") {
     const fixtures = createFixtureClient();
@@ -98,12 +103,14 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
       // An error is not an answer: fail open and do not cache, so the next request asks again.
       return true;
     }
-    cache.delete(key);
-    cache.set(key, { exists, until: now() + (exists ? foundTtlMs : missingTtlMs) });
-    if (cache.size > maxEntries) {
-      const oldest = cache.keys().next();
+    found.delete(key);
+    missing.delete(key);
+    const answers = exists ? found : missing;
+    answers.set(key, now() + (exists ? foundTtlMs : missingTtlMs));
+    if (answers.size > maxEntries) {
+      const oldest = answers.keys().next();
       if (!oldest.done) {
-        cache.delete(oldest.value);
+        answers.delete(oldest.value);
       }
     }
     return exists;
@@ -111,9 +118,11 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
 
   return ({ kind, id }) => {
     const key = `${kind}/${id}`;
-    const cached = cache.get(key);
-    if (cached && cached.until > now()) {
-      return Promise.resolve(cached.exists);
+    if ((found.get(key) ?? 0) > now()) {
+      return Promise.resolve(true);
+    }
+    if ((missing.get(key) ?? 0) > now()) {
+      return Promise.resolve(false);
     }
     // Concurrent requests for the same page share one check.
     let pending = inFlight.get(key);

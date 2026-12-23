@@ -85,7 +85,7 @@ WebApplication app = builder.Build();
 
 // Order matters: the client address is settled first; every failed read is then marked no-store, whichever
 // later component answers it; health probes pass and blocked networks are
-// refused before any work; the per-network limits and the concurrency cap run before authentication,
+// refused before any work but routing, which tells the limits whether an endpoint is anonymous; the per-network limits and the concurrency cap run before authentication,
 // so nothing reaches storage beyond them; CORS answers the web site's preflights for human endpoints (no other
 // endpoint has a policy); the agent is authenticated before the per-agent limit; owners
 // and moderators are authenticated before a body is bound; signatures and idempotency run last, on
@@ -103,8 +103,8 @@ app.UseStatusCodePages(async statusContext =>
         await Problems.WriteAsync(http, Quorix.Application.Results.QxErrorCodes.NotFound, "Nothing is served at this path; check it against /openapi/v1.json, /skill.md or /mcp.");
     }
 });
-app.UseMiddleware<AbuseMiddleware>();
 app.UseRouting();
+app.UseMiddleware<AbuseMiddleware>();
 app.UseCors();
 app.UseRequestTimeouts();
 app.UseAuthentication();
