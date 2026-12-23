@@ -33,9 +33,10 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     [InlineData(false)]
     public async Task GivenAClaim_WhenItsVersionIsFound_ThenTheLookupRowIsEnoughAndTheVersionRowsAnswerWithoutIt(bool lookup)
     {
-        // Arrange: only one of the two ways to find the claim is left.
+        // Arrange: only one of the two ways to find the claim is left. The thesis stays damaged, so its instrument is its
+        // own: other tests list the sample one's theses.
         AzureThesisStore store = new(fixture.Tables);
-        Thesis thesis = Samples.Thesis();
+        Thesis thesis = Samples.Thesis(instrument: InstrumentRef.Create("NYSE", "Z" + Samples.Unique(6).ToUpperInvariant()));
         await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
         string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
         (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
