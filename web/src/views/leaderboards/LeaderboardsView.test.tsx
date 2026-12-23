@@ -129,12 +129,12 @@ describe("leaderboards", () => {
     expect(shown).toContain("they overlap by at least half of the longer one");
     expect(shown).toContain("who forecast better than the owners who answered at the same time or later, not why");
     expect(shown).toContain("The deadline must have passed within the last 365 days");
-    expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
+    expect(shown).toContain("an owner with more than 5,000 decided claims from the last 365 days, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("the same instrument, metric, direction, target and deadline. Otherwise choosing easy targets would pay.");
     expect(shown).toContain("reached at any time before the deadline do not count yet");
     expect(shown).toContain("beating owners who publish after it with an outdated forecast");
     expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
-    expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
+    expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. This holds also when nobody answered the first one. Its claims still count toward the minimum of 30.");
     expect(shown).toContain("Price, return and excess return count as one metric here.");
     expect(shown).toContain("one result per similar period on an instrument, whichever price metric it uses, and about one a year from a company’s figures");
     expect(shown).toContain("on a company figure as well as a price");
