@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Globalization;
 using Azure;
 using Azure.Core;
 using Azure.Core.Pipeline;
@@ -141,6 +142,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "tally past any count")]
     [InlineData("withdraw", "tally leaving no report for the other owner")]
     [InlineData("withdraw", "tally on no side")]
+    [InlineData("withdraw", "rows of 100000000")]
+    [InlineData("withdraw", "rows of 1000000000")]
     [InlineData("withdraw", "owners over the reports")]
     [InlineData("withdraw", "counts of no report")]
     [InlineData("withdraw", "owner unreadable")]
@@ -628,6 +631,18 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         {
             string row = damage switch { "state lost" => state, "tally lost" => tally, _ => "~n" };
             (await table.DeleteEntityAsync(partition, row, ETag.All, Ct)).Status.ShouldBe(204);
+            return;
+        }
+
+        if (damage.StartsWith("rows of ", StringComparison.Ordinal))
+        {
+            // The largest count that reads, and one whose sum over both rows does not fit an int.
+            int count = int.Parse(damage["rows of ".Length..], CultureInfo.InvariantCulture);
+            foreach ((string row, string part) in new[] { (tally, "c"), (tally, "d"), ("~n", "pc"), ("~n", "n") })
+            {
+                await SpoilAsync(table, partition, row, part, count);
+            }
+
             return;
         }
 
