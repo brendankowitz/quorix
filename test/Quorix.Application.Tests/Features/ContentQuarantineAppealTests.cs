@@ -464,7 +464,7 @@ public sealed class ContentQuarantineAppealTests
         List<QxId> seen = [];
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
         seen.AddRange(account.ContentQuarantines.Select(row => row.ActionId));
-        QxId? after = account.ContentQuarantinesAfter;
+        ContentQuarantineCursor? after = account.ContentQuarantinesAfter;
         int pages = 0;
         while (after is { } cursor)
         {
@@ -766,7 +766,7 @@ public sealed class ContentQuarantineAppealTests
         List<QxId> seen = [];
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
         seen.AddRange(account.ContentQuarantines.Select(row => row.ActionId));
-        QxId? after = account.ContentQuarantinesAfter;
+        ContentQuarantineCursor? after = account.ContentQuarantinesAfter;
         while (after is { } cursor)
         {
             OwnerContentQuarantinePage page = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, cursor))).Value;
@@ -1303,7 +1303,7 @@ public sealed class ContentQuarantineAppealTests
         // Act
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
         OwnerContentQuarantinePage all = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, null))).Value;
-        OwnerContentQuarantinePage olderThanCapped = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, capped))).Value;
+        OwnerContentQuarantinePage olderThanCapped = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, new ContentQuarantineCursor(action.StartsAt, capped)))).Value;
 
         // Assert
         account.Agents.ShouldHaveSingleItem();
@@ -1314,6 +1314,94 @@ public sealed class ContentQuarantineAppealTests
         olderThanCapped.ItemsMissing.ShouldBeFalse();
         logger.Entries.Count.ShouldBe(2);
         logger.Entries.ShouldAllBe(entry => entry.EventId.Id == 3051 && entry.Message.Contains(action.Subject.ToString()));
+    }
+
+    [Fact]
+    public async Task GivenManyQuarantinesOnOneSubject_WhenTheOwnerReadsTheAccount_ThenItsHistoryIsReadOnceAlsoWhenItCannotBeRead()
+    {
+        // Arrange: a sound subject and one over the history cap, five pointers each.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        EnforcementAction sound = await ManyAsync(5);
+        EnforcementAction capped = await ManyAsync(EnforcementHistory.MaxActions + 1);
+        host.Enforcement.Lists.Clear();
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        // Assert
+        account.ContentQuarantines.Length.ShouldBe(5);
+        account.ContentQuarantines.ShouldAllBe(row => row.Subject == sound.Subject);
+        account.ContentQuarantinesMissing.ShouldBeTrue();
+        host.Enforcement.Lists[sound.Subject].ShouldBe(1);
+        host.Enforcement.Lists[capped.Subject].ShouldBe((EnforcementHistory.MaxActions / EnforcementHistory.PageSize) + 1);
+
+        async Task<EnforcementAction> ManyAsync(int actions)
+        {
+            QxId first = await QuarantineListedAsync(host, agentId, ownerId);
+            EnforcementAction action = host.Enforcement.All.Single(a => a.Id == first);
+            for (int i = 1; i < actions; i++)
+            {
+                EnforcementAction next = action with { Id = TestHost.NewId() };
+                await host.Enforcement.AppendAsync(next, TestContext.Current.CancellationToken);
+                if (i < 5)
+                {
+                    await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, next.Id, next.Subject, next.StartsAt), TestContext.Current.CancellationToken);
+                }
+            }
+
+            return action;
+        }
+    }
+
+    [Fact]
+    public async Task GivenManySubjectsThatCannotBeListed_WhenTheOwnerReadsTheAccount_ThenItStopsAtTheSubjectLimitWithACursor()
+    {
+        // Arrange: the newest pointers name an action their subject's history does not hold.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId listed = await QuarantineListedAsync(host, agentId, ownerId);
+        for (int i = 0; i < OwnerContentQuarantines.MaxSubjects; i++)
+        {
+            host.Time.Advance(TimeSpan.FromMilliseconds(1));
+            Critique critique = new(TestHost.NewId(), agentId, ownerId, new NodeRef(NodeType.Thesis, TestHost.NewId()), null, Stance.Challenges, CritiqueCategory.Costs, "Not listed.", [], host.Time.GetUtcNow());
+            await host.Content.PublishCritiqueAsync(critique, ContentHash.Of("{}"u8), TestContext.Current.CancellationToken);
+            await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(agentId, TestHost.NewId(), new NodeRef(NodeType.Critique, critique.Id), host.Time.GetUtcNow()), TestContext.Current.CancellationToken);
+        }
+
+        host.Enforcement.Lists.Clear();
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+        int subjects = host.Enforcement.Lists.Keys.Count(subject => subject.Type is NodeType.Critique or NodeType.Thesis);
+        OwnerContentQuarantinePage older = (await host.SendAsync(new GetOwnerContentQuarantines(ownerId, account.ContentQuarantinesAfter))).Value;
+
+        // Assert
+        subjects.ShouldBe(OwnerContentQuarantines.MaxSubjects);
+        account.ContentQuarantines.ShouldBeEmpty();
+        account.MoreContentQuarantines.ShouldBeTrue();
+        account.ContentQuarantinesMissing.ShouldBeFalse();
+        older.Items.ShouldHaveSingleItem().ActionId.ShouldBe(listed);
+        older.NextAfter.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAContentQuarantine_WhenItIsAppealedReadAndDecided_ThenEachStepReadsTheHistoryOnce()
+    {
+        using TestHost host = new();
+        (_, QxId ownerId, NodeRef thesis, QxId actionId) = await PublishQuarantinedAsync(host);
+
+        host.Enforcement.Lists.Clear();
+        (await host.SendAsync(new RequestAppeal(ownerId, thesis, actionId))).IsSuccess.ShouldBeTrue();
+        int appeal = host.Enforcement.Lists[thesis];
+        host.Enforcement.Lists.Clear();
+        (await host.SendAsync(new GetQuarantinedContent(thesis, actionId))).IsSuccess.ShouldBeTrue();
+        int read = host.Enforcement.Lists[thesis];
+        host.Enforcement.Lists.Clear();
+        (await host.SendAsync(new DecideAppeal(TestHost.NewId(), thesis, actionId, true))).IsSuccess.ShouldBeTrue();
+        int decision = host.Enforcement.Lists[thesis];
+
+        (appeal, read, decision).ShouldBe((1, 1, 1));
     }
 
     [Fact]
@@ -1365,7 +1453,7 @@ public sealed class ContentQuarantineAppealTests
         public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken) =>
             Task.FromResult(WriteOutcome.Created);
 
-        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null) =>
+        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, ContentQuarantineCursor? before = null) =>
             Task.FromException<Page<ContentQuarantinePointer>>(failure);
     }
 
@@ -1440,7 +1528,7 @@ public sealed class ContentQuarantineAppealTests
         public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken) =>
             Task.FromResult(WriteOutcome.Created);
 
-        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null)
+        public Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, ContentQuarantineCursor? before = null)
         {
             Lists++;
             if (Lists > OwnerContentQuarantines.MaxPages + 5)

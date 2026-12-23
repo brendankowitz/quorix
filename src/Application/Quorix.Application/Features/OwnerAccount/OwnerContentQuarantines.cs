@@ -40,9 +40,15 @@ public sealed partial class OwnerContentQuarantines(
     /// <summary>The most pointers one page examines, so a run of stale pointers cannot make the read unbounded.</summary>
     private const int MaxExamined = 400;
 
+    /// <summary>
+    /// The most subjects one page reads the enforcement history of. Each history is read once and spans at most
+    /// <see cref="EnforcementHistory.MaxPages"/> storage pages, so this bounds the reads that <see cref="MaxPages"/> does not count.
+    /// </summary>
+    public const int MaxSubjects = 50;
+
     public async Task<OwnerContentQuarantinePage> ReadAsync(
         IReadOnlyList<Agent> mine,
-        QxId? after,
+        ContentQuarantineCursor? after,
         CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -50,11 +56,15 @@ public sealed partial class OwnerContentQuarantines(
         PageBudget budget = new();
         AgentScan[] scans = [.. mine.Select(agent => new AgentScan(agent))];
         List<ContentQuarantineListing> shown = [];
-        QxId? examined = null;
+        ContentQuarantineCursor? examined = null;
+
+        // One read per subject, kept for this page only. A read that failed is kept too, so every pointer of that
+        // subject fails the same way without reading again.
+        Dictionary<NodeRef, Task<IReadOnlyList<EnforcementAction>>> histories = [];
         int checkedPointers = 0;
         bool itemsMissing = false;
 
-        while (shown.Count < PageSize && checkedPointers < MaxExamined)
+        while (shown.Count < PageSize && checkedPointers < MaxExamined && histories.Count < MaxSubjects)
         {
             AgentScan? next = null;
             foreach (AgentScan scan in scans)
@@ -77,11 +87,11 @@ public sealed partial class OwnerContentQuarantines(
             }
 
             checkedPointers++;
-            examined = chosen.ActionId;
+            examined = chosen.Cursor;
             next.Advance();
             try
             {
-                if (await TryListAsync(next.Agent, chosen, now, cancellationToken) is { } listing)
+                if (await TryListAsync(next.Agent, chosen, histories, now, cancellationToken) is { } listing)
                 {
                     shown.Add(listing);
                 }
@@ -93,7 +103,7 @@ public sealed partial class OwnerContentQuarantines(
             }
         }
 
-        // Stopped by the page size or by the pointer limit: an older page is offered only when a pointer remains.
+        // Stopped by the page size, the pointer limit or the subject limit: an older page is offered only when a pointer remains.
         foreach (AgentScan scan in scans)
         {
             await EnsureAsync(scan);
@@ -127,14 +137,19 @@ public sealed partial class OwnerContentQuarantines(
     [LoggerMessage(EventId = 3052, Level = LogLevel.Error, Message = "Owner account: the content quarantines of {Agent} could not all be read; the list says it is incomplete.")]
     private static partial void LogScanFailed(ILogger logger, string agent, Exception exception);
 
-    private async Task<ContentQuarantineListing?> TryListAsync(Agent agent, ContentQuarantinePointer pointer, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<ContentQuarantineListing?> TryListAsync(Agent agent, ContentQuarantinePointer pointer, Dictionary<NodeRef, Task<IReadOnlyList<EnforcementAction>>> histories, DateTimeOffset now, CancellationToken cancellationToken)
     {
         if (await nodes.GetAsync(pointer.Subject, cancellationToken) is not { } node || node.AuthorAgentId != agent.Id)
         {
             return null;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, pointer.Subject, cancellationToken);
+        if (!histories.TryGetValue(pointer.Subject, out Task<IReadOnlyList<EnforcementAction>>? read))
+        {
+            histories[pointer.Subject] = read = EnforcementHistory.ReadAllAsync(enforcement, pointer.Subject, cancellationToken);
+        }
+
+        IReadOnlyList<EnforcementAction> history = await read;
         if (ContentQuarantineLinks.Original(history, pointer.ActionId) is not { } original
             || ContentQuarantineLinks.Current(history, pointer.ActionId) is not { } current
             || current.Step != SanctionStep.ContentQuarantine
@@ -154,7 +169,7 @@ public sealed partial class OwnerContentQuarantines(
         PublicAuthor? visible = await visibility.AuthorAsync(agent.Id, cancellationToken);
         bool textVisible = visible is not null
             && (node.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(visible, filed.OwnerId, cancellationToken))
-            && !await visibility.IsWithheldAsync(pointer.Subject, visible, cancellationToken);
+            && !visibility.IsWithheld(visible, history);
         return new ContentQuarantineListing(
             pointer.ActionId,
             pointer.Subject,
@@ -165,7 +180,8 @@ public sealed partial class OwnerContentQuarantines(
             textVisible);
     }
 
-    private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) => left.ActionId > right.ActionId;
+    private static bool Newer(ContentQuarantinePointer left, ContentQuarantinePointer right) =>
+        left.StartsAt > right.StartsAt || (left.StartsAt == right.StartsAt && left.ActionId > right.ActionId);
 
     private sealed class PageBudget
     {
@@ -202,7 +218,7 @@ public sealed partial class OwnerContentQuarantines(
             _token = null;
         }
 
-        public async Task EnsureAsync(IContentQuarantineStore store, PageBudget budget, DateTimeOffset notBefore, QxId? before, CancellationToken cancellationToken)
+        public async Task EnsureAsync(IContentQuarantineStore store, PageBudget budget, DateTimeOffset notBefore, ContentQuarantineCursor? before, CancellationToken cancellationToken)
         {
             while (Current is null)
             {

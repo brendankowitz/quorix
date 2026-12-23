@@ -36,23 +36,46 @@ public abstract class ContentQuarantineStoreContract(IStorageFactory factory) : 
         first.Items.ShouldHaveSingleItem().ActionId.ShouldBe(newer.ActionId);
         second.Items.ShouldHaveSingleItem().ActionId.ShouldBe(older.ActionId);
         second.ContinuationToken.ShouldBeNull();
-        Page<ContentQuarantinePointer> olderOnly = await Storage.ContentQuarantines.ListSinceAsync(agent, now.AddDays(-30), 10, null, Ct, newer.ActionId);
+        Page<ContentQuarantinePointer> olderOnly = await Storage.ContentQuarantines.ListSinceAsync(agent, now.AddDays(-30), 10, null, Ct, newer.Cursor);
         olderOnly.Items.ShouldHaveSingleItem().ActionId.ShouldBe(older.ActionId);
     }
 
     [Fact]
-    public async Task GivenAnActionIdOlderThanItsStart_WhenListedAtTheWindowEdge_ThenTheStoredStartDecides()
+    public async Task GivenActionIdsFarFromTheirStarts_WhenListed_ThenOnlyTheStartDecidesTheWindowTheOrderAndTheCursor()
     {
+        // Arrange: IDs two days before or after the start they are stored with, against the order of the starts.
         QxId agent = Samples.NewId();
         DateTimeOffset edge = DateTimeOffset.UtcNow.AddDays(-30);
-        ContentQuarantinePointer inside = Pointer(agent, QxId.MinAt(edge.AddMinutes(-30)), edge);
-        ContentQuarantinePointer outside = Pointer(agent, QxId.MinAt(edge.AddMinutes(-10)), edge.AddTicks(-1));
+        ContentQuarantinePointer outside = Pointer(agent, QxId.MinAt(edge.AddDays(3)), edge.AddTicks(-1));
+        ContentQuarantinePointer atEdge = Pointer(agent, QxId.MinAt(edge.AddDays(2)), edge);
+        ContentQuarantinePointer sameStart = Pointer(agent, QxId.MinAt(edge.AddDays(1)), edge);
+        ContentQuarantinePointer newest = Pointer(agent, QxId.MinAt(edge.AddDays(-2)), edge.AddTicks(1));
+        foreach (ContentQuarantinePointer pointer in new[] { atEdge, outside, newest, sameStart })
+        {
+            (await Storage.ContentQuarantines.TryAddAsync(pointer, Ct)).ShouldBe(WriteOutcome.Created);
+        }
 
-        await Storage.ContentQuarantines.TryAddAsync(inside, Ct);
-        await Storage.ContentQuarantines.TryAddAsync(outside, Ct);
-        Page<ContentQuarantinePointer> listed = await Storage.ContentQuarantines.ListSinceAsync(agent, edge, 10, null, Ct);
+        // Act
+        List<ContentQuarantinePointer> listed = await Equivalence.ReadAllAsync(t => Storage.ContentQuarantines.ListSinceAsync(agent, edge, 1, t, Ct));
+        List<ContentQuarantinePointer> afterNewest = await Equivalence.ReadAllAsync(t => Storage.ContentQuarantines.ListSinceAsync(agent, edge, 1, t, Ct, newest.Cursor));
+        List<ContentQuarantinePointer> afterEdge = await Equivalence.ReadAllAsync(t => Storage.ContentQuarantines.ListSinceAsync(agent, edge, 1, t, Ct, atEdge.Cursor));
 
-        listed.Items.ShouldHaveSingleItem().ActionId.ShouldBe(inside.ActionId);
+        // Assert
+        listed.ShouldBe([newest, atEdge, sameStart]);
+        afterNewest.ShouldBe([atEdge, sameStart]);
+        afterEdge.ShouldBe([sameStart]);
+    }
+
+    [Fact]
+    public async Task GivenOneActionWithTwoStarts_WhenAdded_ThenTheyAreTwoPointers()
+    {
+        QxId agent = Samples.NewId();
+        ContentQuarantinePointer pointer = Pointer(agent, Samples.NewId(), DateTimeOffset.UtcNow);
+
+        await Storage.ContentQuarantines.TryAddAsync(pointer, Ct);
+        WriteOutcome other = await Storage.ContentQuarantines.TryAddAsync(pointer with { StartsAt = pointer.StartsAt.AddTicks(1) }, Ct);
+
+        other.ShouldBe(WriteOutcome.Created);
     }
 
     private static ContentQuarantinePointer Pointer(QxId agent, QxId action, DateTimeOffset startsAt) =>

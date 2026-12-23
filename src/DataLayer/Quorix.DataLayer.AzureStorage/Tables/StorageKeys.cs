@@ -209,8 +209,11 @@ public static class StorageKeys
     /// <summary>Prefix of the <see cref="RetrospectiveLogRow"/> rows.</summary>
     public const string RetrospectiveLogPrefix = "rl:";
 
-    /// <summary><c>ByAgent</c>: one pointer per content quarantine, newest first.</summary>
-    public static string ContentQuarantineRow(QxId actionId) => $"cq:{ReverseTime(actionId)}:{actionId}";
+    /// <summary><c>ByAgent</c>: one pointer per content quarantine, latest start first, so a window of starts is one range of keys.</summary>
+    public static string ContentQuarantineRow(ContentQuarantineCursor at) => ContentQuarantinePrefix + OrderKeys.ContentQuarantine(at);
+
+    /// <summary>The first key after every content quarantine that started at or after <paramref name="notBefore"/>; an exclusive range end.</summary>
+    public static string ContentQuarantineEnd(DateTimeOffset notBefore) => PrefixEnd($"{ContentQuarantinePrefix}{ReverseTime(notBefore)}:");
 
     /// <summary>Prefix of the <see cref="ContentQuarantineRow"/> rows.</summary>
     public const string ContentQuarantinePrefix = "cq:";

@@ -67,6 +67,18 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
     }
 
     /// <summary>
+    /// <see cref="IsWithheldAsync"/> for a caller that has already read the node's enforcement <paramref name="history"/>.
+    /// </summary>
+    public bool IsWithheld(PublicAuthor author, IReadOnlyList<EnforcementAction> history)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        return author.Quarantined || QuarantineInForce(history);
+    }
+
+    private bool QuarantineInForce(IReadOnlyList<EnforcementAction> history) =>
+        StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
+
+    /// <summary>
     /// True when a learning filed under <paramref name="filingOwnerId"/> must be hidden because that owner
     /// no longer owns the author and a ban on the filing owner is in force. The list, the learning page,
     /// the market map and the thesis page all use this check.
@@ -103,8 +115,7 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
             return cached;
         }
 
-        IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
-        bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
+        bool quarantined = QuarantineInForce(await histories.ReadAllAsync(node, cancellationToken));
         _quarantined[node] = quarantined;
         return quarantined;
     }

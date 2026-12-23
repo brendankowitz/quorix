@@ -17,7 +17,7 @@ public sealed class AzureContentQuarantineStore(StorageTables tables) : IContent
     public Task<WriteOutcome> TryAddAsync(ContentQuarantinePointer entry, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        TableEntity row = new(StorageKeys.ObjectPartition(entry.AgentId), StorageKeys.ContentQuarantineRow(entry.ActionId))
+        TableEntity row = new(StorageKeys.ObjectPartition(entry.AgentId), StorageKeys.ContentQuarantineRow(entry.Cursor))
         {
             ["i"] = entry.ActionId.ToString(),
             ["s"] = entry.Subject.ToString(),
@@ -26,22 +26,18 @@ public sealed class AzureContentQuarantineStore(StorageTables tables) : IContent
         return Writes.InsertComparingAsync(_tables.ByAgent, row, cancellationToken);
     }
 
-    public async Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, QxId? before = null)
+    public async Task<Page<ContentQuarantinePointer>> ListSinceAsync(QxId agentId, DateTimeOffset notBefore, int limit, string? continuationToken, CancellationToken cancellationToken, ContentQuarantineCursor? before = null)
     {
         string partition = StorageKeys.ObjectPartition(agentId);
 
-        // Reverse-time keys sort newest first. The action ID and the start time are read at two moments,
-        // so the key range starts an hour before notBefore and the stored start time decides the window.
-        // A cursor names the last action already shown, and older rows sort after that row key.
-        string last = StorageKeys.ContentQuarantineRow(QxId.MinAt(notBefore.AddHours(-1)));
+        // The start is in the key, latest first, so the key range is the window. Rows after the cursor's key are older.
+        string end = StorageKeys.ContentQuarantineEnd(notBefore);
         string filter = before is { } cursor
-            ? TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey gt {StorageKeys.ContentQuarantineRow(cursor)} and RowKey le {last}")
-            : TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {StorageKeys.ContentQuarantinePrefix} and RowKey le {last}");
+            ? TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey gt {StorageKeys.ContentQuarantineRow(cursor)} and RowKey lt {end}")
+            : TableClient.CreateQueryFilter($"PartitionKey eq {partition} and RowKey ge {StorageKeys.ContentQuarantinePrefix} and RowKey lt {end}");
         Page<TableEntity> page = await _tables.ByAgent.QueryFilteredPageAsync(filter, $"{partition}\n{StorageKeys.ContentQuarantinePrefix}\n{notBefore.UtcTicks}\n{before}", limit, continuationToken, cancellationToken);
         return new Page<ContentQuarantinePointer>(
-            [.. page.Items
-                .Select(row => new ContentQuarantinePointer(agentId, Values.Id(row, "i"), Values.Node(row, "s"), Values.Time(row, "t")))
-                .Where(pointer => pointer.StartsAt >= notBefore)],
+            [.. page.Items.Select(row => new ContentQuarantinePointer(agentId, Values.Id(row, "i"), Values.Node(row, "s"), Values.Time(row, "t")))],
             page.ContinuationToken);
     }
 }

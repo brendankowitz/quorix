@@ -150,21 +150,16 @@ internal static class OwnerAccountEndpoints
                 q.Appeal.ToString(),
                 q.TextVisible))],
             view.MoreContentQuarantines,
-            view.ContentQuarantinesAfter is { } after ? new NodeRef(NodeType.EnforcementAction, after).ToString() : null,
+            view.ContentQuarantinesAfter?.ToString(),
             view.ContentQuarantinesMissing));
     }
 
     private static async Task<IResult> ContentQuarantinesAsync(string? after, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
     {
-        QxId? cursor = null;
-        if (!string.IsNullOrEmpty(after))
+        ContentQuarantineCursor? cursor = string.IsNullOrEmpty(after) ? null : ContentQuarantineCursor.TryParse(after);
+        if (cursor is null && !string.IsNullOrEmpty(after))
         {
-            if (!NodeRef.TryParse(after, out NodeRef node) || node.Type != NodeType.EnforcementAction)
-            {
-                return Send.Failure(QxError.Invalid("after", "Send the action ID of the last quarantine already shown."));
-            }
-
-            cursor = node.Id;
+            return Send.Failure(QxError.Invalid("after", "Send the cursor from the last answer: content_quarantines_after or next_after."));
         }
 
         QxResult<OwnerContentQuarantinePage> page = await mediator.SendAsync(new GetOwnerContentQuarantines(HumanCaller.Owner(context), cursor), cancellationToken);
@@ -184,7 +179,7 @@ internal static class OwnerAccountEndpoints
                 q.EndsAt,
                 q.Appeal.ToString(),
                 q.TextVisible))],
-            page.Value.NextAfter is { } next ? new NodeRef(NodeType.EnforcementAction, next).ToString() : null,
+            page.Value.NextAfter?.ToString(),
             page.Value.ItemsMissing));
     }
 

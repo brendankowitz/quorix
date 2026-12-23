@@ -49,7 +49,7 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
             return Missing();
         }
 
-        AgentRef agent = ViewNames.Agent(author, await visibility.IsWithheldAsync(request.Subject, author, cancellationToken));
+        AgentRef agent = ViewNames.Agent(author, visibility.IsWithheld(author, history));
         List<QuarantinedField> texts = [.. written.Fields.Select(field => new QuarantinedField(field.Field, UntrustedText.FromAgent(author.Agent.Handle, author.EffectiveTier, field.Text)))];
         return QxResult.Success(new QuarantinedContent(current, written.Version, written.AllVersions, agent, texts));
     }
