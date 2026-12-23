@@ -86,8 +86,8 @@ internal static class Values
 
     public static int Int(TableEntity entity, string name) => entity.GetInt32(name) ?? throw Missing(entity, name);
 
-    /// <summary>The most a <see cref="Count"/> can say: two of them, and one more, still fit an <see cref="int"/>.</summary>
-    public const int MaxCount = 1_000_000_000;
+    /// <summary>The most a <see cref="Count"/> can say: far above what a claim or an agent can gather, and the sum of twenty still fits an <see cref="int"/>.</summary>
+    public const int MaxCount = 100_000_000;
 
     /// <summary>A stored count. One that nothing can have counted is malformed, so what adds or compares counts cannot overflow.</summary>
     public static int Count(TableEntity entity, string name) =>
