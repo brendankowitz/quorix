@@ -378,10 +378,9 @@ public sealed class EnforcementListViewTests
     [InlineData(1, false)]
     public async Task GivenMoreActionsThanOneRequestMayRead_WhenAppealsAreCounted_ThenThereIsNoCountRatherThanAPart(int tooMany, bool counted)
     {
-        // Arrange: a page looks up one more action than it shows, and may read so many more only to count. The first row
-        // counts owners before the page gets to the next two, so those are paid for from the second number.
+        // Arrange: each action is of another agent, so each costs one page of a history.
         using TestHost host = new();
-        int most = GetEnforcementViewHandler.PageLimit + 1 - (GetEnforcementViewHandler.MinOwners - 1) + GetEnforcementViewHandler.MaxCountingReads;
+        int most = GetEnforcementViewHandler.MaxHistoryPages;
         await SuspendAsync(host, most + tooMany);
         NextWeek(host);
         host.Enforcement.Lists.Clear();
@@ -393,6 +392,36 @@ public sealed class EnforcementListViewTests
         view.Items.ShouldAllBe(i => !i.Withheld);
         view.Appeals.ShouldBe([counted ? Tally(FirstWeek, "suspension", none: most) : new EnforcementAppeals(FirstWeek, "suspension", null)]);
         host.Enforcement.Lists.Values.Sum().ShouldBe(most);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task GivenHistoriesOfManyPages_WhenAppealsAreCounted_ThenTheirPagesCountAgainstTheLimitAndTheRowsStay(int tooMany, bool counted)
+    {
+        // Arrange: five full histories of ten pages use up the limit, and none of them is too long by itself.
+        using TestHost host = new();
+        const int Subjects = GetEnforcementViewHandler.MaxHistoryPages / (EnforcementHistory.MaxActions / EnforcementHistory.PageSize);
+        for (int i = 0; i < Subjects + tooMany; i++)
+        {
+            EnforcementAction shown = await PlaceAsync(host, SanctionStep.Suspension, minute: i);
+            for (int more = 1; more < EnforcementHistory.MaxActions && i < Subjects; more++)
+            {
+                await host.Enforcement.AppendAsync(shown with { Id = TestHost.NewId(), Step = SanctionStep.Notice }, Ct);
+            }
+        }
+
+        NextWeek(host);
+        host.Enforcement.Lists.Clear();
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count.ShouldBe(Subjects + tooMany);
+        view.Items.ShouldAllBe(i => !i.Withheld);
+        view.Appeals.ShouldBe([counted ? Tally(FirstWeek, "suspension", none: Subjects) : new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        host.Enforcement.Lists.Values.Sum().ShouldBe(GetEnforcementViewHandler.MaxHistoryPages);
     }
 
     [Theory]
@@ -422,6 +451,7 @@ public sealed class EnforcementListViewTests
 
     [Theory]
     [InlineData("history")]
+    [InlineData("damaged")]
     [InlineData("row")]
     [InlineData("state")]
     [InlineData("state of an ended quarantine")]
@@ -447,6 +477,9 @@ public sealed class EnforcementListViewTests
                 }
 
                 break;
+            case "damaged":
+                host.Enforcement.DamagedRecord = fourth.Id;
+                break;
             case "row":
                 host.EnforcementList.DamagedAction = fourth.Id;
                 break;
@@ -464,7 +497,7 @@ public sealed class EnforcementListViewTests
         EnforcementView view = await ReadAsync(host);
 
         // Assert
-        view.Items.Count.ShouldBe(problem.StartsWith("state", StringComparison.Ordinal) ? 4 : 3);
+        view.Items.Count.ShouldBe(problem is "row" or "orphan" or "damaged" ? 3 : 4);
         view.Items.ShouldAllBe(i => !i.Withheld);
         view.Appeals.ShouldBe([problem == "orphan" ? Tally(FirstWeek, "suspension", none: 3) : new EnforcementAppeals(FirstWeek, ViewNames.Snake(step), null)]);
     }
@@ -915,6 +948,49 @@ public sealed class EnforcementListViewTests
         after.Items.ShouldBe(before.Items);
     }
 
+    [Fact]
+    public async Task GivenARowOfAnAppealDecision_WhenTheLedgerIsRead_ThenItIsNoActionOfItsOwn()
+    {
+        using TestHost host = new();
+        EnforcementAction ban = await PlaceAsync(host, SanctionStep.AgentBan, minute: 0);
+        EnforcementAction decision = ban with { Id = TestHost.NewId(), Supersedes = ban.Id, Appeal = AppealState.Upheld };
+        await host.Enforcement.AppendSuccessorAsync(decision, Ct);
+        await ListAsync(host, decision, TestHost.NewId(), host.Time.GetUtcNow());
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenAHistoryAtItsLimit_WhenAnAppealTakesItPastTheLimit_ThenItsRowStaysWhenTheWeekClosesAndOnlyTheCountsGo()
+    {
+        // Arrange
+        using TestHost host = new();
+        EnforcementAction shown = await PlaceAsync(host, SanctionStep.Suspension, minute: 0);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 1);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 2);
+        for (int i = 1; i < EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(shown with { Id = TestHost.NewId(), Step = SanctionStep.Notice }, Ct);
+        }
+
+        NextWeek(host);
+        EnforcementView before = await ReadAsync(host);
+
+        // Act
+        await host.Enforcement.AppendSuccessorAsync(shown with { Id = IdNow(host), Supersedes = shown.Id, Appeal = AppealState.Overturned }, Ct);
+        EnforcementView waiting = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView closed = await ReadAsync(host);
+
+        // Assert
+        before.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
+        JsonSerializer.Serialize(waiting).ShouldBe(JsonSerializer.Serialize(before));
+        closed.Items.Count.ShouldBe(3);
+        closed.Items.ShouldBe(before.Items);
+        closed.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "suspension", null)]);
+    }
+
     [Theory]
     [InlineData(AppealState.Requested, false, "requested")]
     [InlineData(AppealState.Upheld, false, "upheld")]
@@ -1057,15 +1133,15 @@ public sealed class EnforcementListViewTests
 
         await SuspendAsync(host, 9);
         NextWeek(host);
-        host.Enforcement.Lists.Clear();
+        host.Enforcement.Gets.Clear();
         host.EnforcementList.Reads.Clear();
 
         // Act
         await ReadAsync(host);
 
         // Assert
-        host.Enforcement.Lists.Values.Sum().ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
-        host.Enforcement.Lists.Values.ShouldAllBe(reads => reads == 1);
+        host.Enforcement.Gets.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
+        host.Enforcement.Gets.ShouldBeUnique();
         host.EnforcementList.Reads.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxPages + 1, "every row is of one week");
     }
 
@@ -1097,7 +1173,7 @@ public sealed class EnforcementListViewTests
         // Assert
         failed.ShouldBeLessThan(GetEnforcementViewHandler.MaxWeekRows);
         view.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
-        host.Enforcement.Lists.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
+        host.Enforcement.Gets.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
     }
 
     [Fact]
@@ -1298,7 +1374,7 @@ public sealed class EnforcementListViewTests
     [Theory]
     [InlineData(true, false, 3124)]
     [InlineData(true, true, 3124)]
-    [InlineData(false, false, 3125)]
+    [InlineData(false, false, 3127)]
     public async Task GivenADamagedRowOrHistory_WhenTheLedgerIsRead_ThenItIsLoggedAndTheRestShows(bool row, bool key, int logged)
     {
         CapturingLogger<GetEnforcementViewHandler> logger = new();
@@ -1313,7 +1389,7 @@ public sealed class EnforcementListViewTests
         }
         else
         {
-            host.Enforcement.FailNextList = new InvalidDataException("The action is malformed.");
+            host.Enforcement.DamagedRecord = damaged.Id;
         }
 
         EnforcementView view = await ReadAsync(host);
@@ -1349,12 +1425,49 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
-    public async Task GivenAStorageFault_WhenTheLedgerIsRead_ThenTheRequestFails()
+    public async Task GivenADamagedAction_WhenTheLedgerIsRead_ThenTheOtherActionsOfItsSubjectStay()
+    {
+        // Arrange: three agents with a suspension and a notice each; one suspension does not read.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        EnforcementAction damaged = null!;
+        for (int i = 0; i < 4; i++)
+        {
+            EnforcementAction notice = await PlaceAsync(host, SanctionStep.Notice, minute: i);
+            damaged = await PlaceAsync(host, SanctionStep.Suspension, minute: 100 + i, subject: notice.Subject);
+        }
+
+        host.Enforcement.DamagedRecord = damaged.Id;
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert: the damaged one is in the history that both steps need for their appeals.
+        view.Items.Count(i => i.Step == "notice").ShouldBe(4);
+        view.Items.Count(i => i.Step == "suspension").ShouldBe(3);
+        view.Appeals.ShouldAllBe(a => a.Counts == null);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe([3127, 3125], ignoreOrder: true);
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAStorageFault_WhenTheLedgerIsRead_ThenTheRequestFails(bool action)
     {
         using TestHost host = new();
-        await RecordAsync(host, SanctionStep.AgentBan, null);
+        await SuspendAsync(host, 3);
         NextWeek(host);
-        host.Enforcement.FailNextList = new IOException("Storage is unavailable.");
+        IOException fault = new("Storage is unavailable.");
+        if (action)
+        {
+            host.Enforcement.FailNextGet = fault;
+        }
+        else
+        {
+            host.Enforcement.FailNextList = fault;
+        }
 
         await Should.ThrowAsync<IOException>(() => ReadAsync(host));
     }
@@ -1428,12 +1541,12 @@ public sealed class EnforcementListViewTests
     }
 
     // Lists an action at a known place: a higher minute comes later in the ledger. Its week is this one unless given, and it is recorded now unless in time.
-    private static async Task<EnforcementAction> PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null, ulong sequence = 0, bool inTime = false, TimeSpan? endsAfter = null)
+    private static async Task<EnforcementAction> PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null, ulong sequence = 0, bool inTime = false, TimeSpan? endsAfter = null, NodeRef? subject = null)
     {
         DateTimeOffset start = week is null
             ? EnforcementListOrder.WeekOf(host.Time.GetUtcNow())
             : DateTimeOffset.ParseExact(week, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
-        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step, endsAfter, start);
+        EnforcementAction action = Action(host, subject ?? new NodeRef(NodeType.Agent, TestHost.NewId()), step, endsAfter, start);
         await host.EnforcementList.TryAddAsync(
             new(QxId.Create(start.AddDays(6).AddMinutes(-minute).ToUnixTimeMilliseconds(), 0, 0), sequence, action.Id, action.Subject, step, TestHost.NewId(), listedAt ?? host.Time.GetUtcNow()), Ct);
         if (recorded)

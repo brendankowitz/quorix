@@ -31,6 +31,15 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>How many listing reads named each subject.</summary>
     public Dictionary<NodeRef, int> Lists { get; } = [];
 
+    /// <summary>The actions read one at a time, in order.</summary>
+    public List<QxId> Gets { get; } = [];
+
+    /// <summary>When set, the next read of one action throws this.</summary>
+    public Exception? FailNextGet { get; set; }
+
+    /// <summary>An action whose history row does not read: neither alone nor with the rest of its history.</summary>
+    public QxId? DamagedRecord { get; set; }
+
     public void Clear()
     {
         lock (_gate)
@@ -186,9 +195,40 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
     }
 
+    public Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
+    {
+        if (FailNextGet is { } failure)
+        {
+            FailNextGet = null;
+            throw failure;
+        }
+
+        ThrowIfDamaged(actionId);
+        lock (_gate)
+        {
+            Gets.Add(actionId);
+            return Task.FromResult(_actions.FirstOrDefault(a => a.Id == actionId && a.Subject == subject) is { } action
+                ? new RecordedEnforcementAction(action, _recordedAt[actionId])
+                : null);
+        }
+    }
+
+    private void ThrowIfDamaged(QxId actionId)
+    {
+        if (DamagedRecord == actionId)
+        {
+            throw new InvalidDataException("The action is malformed.");
+        }
+    }
+
     public async Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<EnforcementAction> page = await ListAsync(subject, limit, continuationToken, cancellationToken);
+        foreach (EnforcementAction action in page.Items)
+        {
+            ThrowIfDamaged(action.Id);
+        }
+
         lock (_gate)
         {
             return new Page<RecordedEnforcementAction>([.. page.Items.Select(a => new RecordedEnforcementAction(a, _recordedAt[a.Id]))], page.ContinuationToken);
