@@ -55,15 +55,15 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
             return new(row.RowKey, null, null);
         }
 
-        QxId listingId = new(ulong.MaxValue - reversed);
+        EnforcementListPlace place = new(new QxId(ulong.MaxValue - reversed), tiebreak);
         try
         {
-            return new(row.RowKey, listingId, new EnforcementListEntry(
-                listingId, tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)));
+            return new(row.RowKey, place, new EnforcementListEntry(
+                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)));
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
         {
-            return new(row.RowKey, listingId, null);
+            return new(row.RowKey, place, null);
         }
     }
 

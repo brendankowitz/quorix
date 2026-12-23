@@ -38,7 +38,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.Select(r => (r.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
+            page.Items.Select(r => (r.Place?.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
         }
         finally
         {
@@ -68,7 +68,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, sound.ListingId, sound)], ignoreOrder: true);
+            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound)], ignoreOrder: true);
         }
         finally
         {

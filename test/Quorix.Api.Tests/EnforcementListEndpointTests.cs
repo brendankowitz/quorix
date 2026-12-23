@@ -5,6 +5,8 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.Views;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -20,7 +22,7 @@ public sealed class EnforcementListEndpointTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task GivenBansOfLastWeek_WhenTheLedgerIsRead_ThenItHasTheContractsFieldsAndNoIdentifier()
+    public async Task GivenBansOfAClosedWeek_WhenTheLedgerIsRead_ThenItHasTheContractsFieldsAndNoIdentifier()
     {
         // Arrange
         using ApiFactory factory = new();
@@ -99,7 +101,7 @@ public sealed class EnforcementListEndpointTests
     {
         IEnforcementStore enforcement = factory.Services.GetRequiredService<IEnforcementStore>();
         IEnforcementListStore list = factory.Services.GetRequiredService<IEnforcementListStore>();
-        DateTimeOffset at = factory.Clock.GetUtcNow().AddDays(-7);
+        DateTimeOffset at = factory.Clock.GetUtcNow();
         List<EnforcementListEntry> rows = [];
         for (int i = 0; i < count; i++)
         {
@@ -111,6 +113,8 @@ public sealed class EnforcementListEndpointTests
             rows.Add(row);
         }
 
+        // The factory starts at the real time, so the week may be at any point: go on until the ledger has closed it.
+        factory.Clock.SetUtcNow(EnforcementListOrder.WeekOf(at).AddDays(7) + GetEnforcementViewHandler.SettleTime);
         return rows;
     }
 }

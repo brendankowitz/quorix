@@ -13,6 +13,7 @@ using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Features.Views;
 
@@ -161,6 +162,90 @@ public sealed class EnforcementListViewTests
         before.Items.Select(i => i.Appeal).ShouldBe(["none", "none", "none"]);
         after.Items.Select(i => i.Appeal).ShouldBe(["none", "none", "overturned"], ignoreOrder: true);
         after.Items.ShouldAllBe(i => i.WeekOf == FirstWeek && i.DecidedBy == "automated");
+    }
+
+    [Fact]
+    public async Task GivenAnAppealDecisionBegunLastWeek_WhenARetryRecordsItThisWeek_ThenItShowsOnlyOnceThisWeekHasClosed()
+    {
+        // Arrange: a crash left the decision reserved, under an ID of its week, but not in the history.
+        using TestHost host = new();
+        EnforcementAction action = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        EnforcementAction decision = action with { Id = IdNow(host), Supersedes = action.Id, Appeal = AppealState.Overturned };
+        host.Enforcement.ReserveOnly(decision);
+        NextWeek(host);
+        (await host.Enforcement.AppendSuccessorAsync(decision with { Id = IdNow(host) }, Ct)).Winner.Id.ShouldBe(decision.Id);
+
+        // Act
+        EnforcementView before = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView after = await ReadAsync(host);
+
+        // Assert
+        before.Items.Select(i => i.Appeal).ShouldBe(["none", "none", "none"]);
+        after.Items.Select(i => i.Appeal).ShouldBe(["none", "none", "overturned"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task GivenASanctionListedLastWeek_WhenARetryRecordsItThisWeek_ThenItNeitherShowsNorCountsUntilThisWeekHasClosed()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 2);
+        EnforcementAction late = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), recorded: false);
+        NextWeek(host);
+        await host.Enforcement.AppendAsync(late, Ct);
+
+        EnforcementView before = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView after = await ReadAsync(host);
+
+        before.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
+        after.Items.Count.ShouldBe(3);
+        after.Items.ShouldAllBe(i => !i.Withheld);
+    }
+
+    [Fact]
+    public async Task GivenActionsWithOneListingIdAcrossAPageBoundary_WhenTheCursorIsFollowed_ThenEachShowsOnce()
+    {
+        // Arrange: the last three of 22 bans share a listing ID, so the first page ends at the first of them.
+        using TestHost host = new();
+        DateTimeOffset end = EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(6);
+        for (int i = 0; i < GetEnforcementViewHandler.PageLimit + 2; i++)
+        {
+            int minute = Math.Min(i, GetEnforcementViewHandler.PageLimit - 1);
+            EnforcementAction ban = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.AgentBan, null, host.Time.GetUtcNow());
+            await host.EnforcementList.TryAddAsync(new(QxId.Create(end.AddMinutes(-minute).ToUnixTimeMilliseconds(), 0, 0), (ulong)i, ban.Id, ban.Subject, ban.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
+            await host.Enforcement.AppendAsync(ban, Ct);
+        }
+
+        NextWeek(host);
+
+        (await ReadAllAsync(host)).Select(p => p.Items.Count).ShouldBe([20, 2]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GivenOnlyPagesWithoutAPlace_WhenTheReadsRunOut_ThenTheCursorGoesOnInTheSameRange(bool laterPage, bool damagedKeys)
+    {
+        // Arrange
+        using TestHost host = new();
+        await SuspendAsync(host, 25);
+        NextWeek(host);
+        string? cursor = laterPage ? (await ReadAsync(host)).NextCursor.ShouldNotBeNull() : null;
+        host.EnforcementList.EmptyPages = GetEnforcementViewHandler.MaxPages;
+        host.EnforcementList.EmptyPagesHoldDamagedKeys = damagedKeys;
+
+        // Act
+        EnforcementView empty = await ReadAsync(host, cursor);
+        EnforcementView next = await ReadAsync(host, empty.NextCursor.ShouldNotBeNull());
+
+        // Assert
+        empty.Items.ShouldBeEmpty();
+        next.Items.Count.ShouldBe(laterPage ? 5 : 20);
     }
 
     [Theory]
@@ -527,6 +612,29 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
+    public async Task GivenADamagedRowPastThePage_WhenOwnersAreCounted_ThenItIsLogged()
+    {
+        // Arrange: only the count reads this far.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        for (int i = 0; i <= GetEnforcementViewHandler.PageLimit; i++)
+        {
+            await PlaceAsync(host, SanctionStep.Suspension, minute: i);
+        }
+
+        EnforcementAction damaged = await PlaceAsync(host, SanctionStep.Suspension, minute: 100);
+        host.EnforcementList.DamagedAction = damaged.Id;
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count.ShouldBe(GetEnforcementViewHandler.PageLimit);
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3124);
+    }
+
+    [Fact]
     public async Task GivenAStorageFault_WhenTheLedgerIsRead_ThenTheRequestFails()
     {
         using TestHost host = new();
@@ -603,7 +711,7 @@ public sealed class EnforcementListViewTests
     }
 
     // Lists an action at a known place: a higher minute comes later in the ledger. Its week is this one unless given.
-    private static async Task PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null)
+    private static async Task<EnforcementAction> PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null)
     {
         DateTimeOffset start = week is null
             ? EnforcementListOrder.WeekOf(host.Time.GetUtcNow())
@@ -615,6 +723,8 @@ public sealed class EnforcementListViewTests
         {
             await host.Enforcement.AppendAsync(action, Ct);
         }
+
+        return action;
     }
 
     private static async Task ListAsync(TestHost host, EnforcementAction action, QxId? ownerId, DateTimeOffset listedAt)

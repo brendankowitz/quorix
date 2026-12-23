@@ -38,10 +38,23 @@ public static class EnforcementHistory
     /// The history holds more than <see cref="MaxActions"/> actions or spans more than <see cref="MaxPages"/>
     /// pages; no decision may be made on a partial read.
     /// </exception>
-    public static async Task<IReadOnlyList<EnforcementAction>> ReadAllAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
+    public static Task<IReadOnlyList<EnforcementAction>> ReadAllAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
-        List<EnforcementAction> all = [];
+        return ReadAllAsync(token => store.ListAsync(subject, PageSize, token, cancellationToken), subject);
+    }
+
+    /// <summary><see cref="ReadAllAsync(IEnforcementStore, NodeRef, CancellationToken)"/> with the time each action was first recorded.</summary>
+    /// <exception cref="EnforcementHistoryTooLongException">As for the read without times.</exception>
+    public static Task<IReadOnlyList<RecordedEnforcementAction>> ReadAllRecordedAsync(IEnforcementStore store, NodeRef subject, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        return ReadAllAsync(token => store.ListRecordedAsync(subject, PageSize, token, cancellationToken), subject);
+    }
+
+    private static async Task<IReadOnlyList<T>> ReadAllAsync<T>(Func<string?, Task<Page<T>>> read, NodeRef subject)
+    {
+        List<T> all = [];
         string? token = null;
         int pages = 0;
         do
@@ -51,7 +64,7 @@ public static class EnforcementHistory
                 throw TooLong(subject);
             }
 
-            Page<EnforcementAction> page = await store.ListAsync(subject, PageSize, token, cancellationToken);
+            Page<T> page = await read(token);
             all.AddRange(page.Items);
             if (all.Count > MaxActions)
             {

@@ -12,6 +12,10 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     private readonly Lock _gate = new();
     private readonly List<EnforcementAction> _actions = [];
     private readonly Dictionary<QxId, EnforcementAction> _successors = [];
+    private readonly Dictionary<QxId, DateTimeOffset> _recordedAt = [];
+
+    /// <summary>Dates each action when it is first recorded.</summary>
+    public TimeProvider Clock { get; set; } = TimeProvider.System;
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
@@ -55,6 +59,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             }
 
             _actions.Add(action);
+            _recordedAt[action.Id] = Clock.GetUtcNow();
             return WriteOutcome.Created;
         }
     }
@@ -87,6 +92,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             else
             {
                 _actions.Add(winner);
+                _recordedAt[winner.Id] = Clock.GetUtcNow();
             }
 
             return Task.FromResult(new SuccessorAppend(winner, outcome));
@@ -150,5 +156,14 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
         int next = offset + items.Length;
         return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
+
+    public async Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<EnforcementAction> page = await ListAsync(subject, limit, continuationToken, cancellationToken);
+        lock (_gate)
+        {
+            return new Page<RecordedEnforcementAction>([.. page.Items.Select(a => new RecordedEnforcementAction(a, _recordedAt[a.Id]))], page.ContinuationToken);
+        }
     }
 }
