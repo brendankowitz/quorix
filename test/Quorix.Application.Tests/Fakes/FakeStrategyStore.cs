@@ -27,8 +27,39 @@ internal sealed class FakeStrategyStore : IStrategyStore
         }
     }
 
+    /// <summary>How many empty pages <see cref="ListStrategyIdsAsync"/> still returns before the stored IDs.</summary>
+    public int EmptyIdPages { get; set; }
+
+    /// <summary>ID pages answered so far.</summary>
+    public int IdPageReads { get; private set; }
+
+    /// <summary>When set, reading this strategy throws the exception.</summary>
+    public (QxId Strategy, Exception Failure)? FailReadOf { get; set; }
+
+    public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IdPageReads++;
+            if (EmptyIdPages > 0)
+            {
+                EmptyIdPages--;
+
+                // "!" sorts before every ID, so it resumes from the start.
+                return Task.FromResult(new Page<QxId>([], continuationToken ?? "!"));
+            }
+
+            return Task.FromResult(FakePaging.Read(_versions.Keys.Select(v => v.Id).Distinct().Select(id => (id.ToString(), id)), limit, continuationToken));
+        }
+    }
+
     public Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
     {
+        if (FailReadOf is { } fail && fail.Strategy == strategyId)
+        {
+            throw fail.Failure;
+        }
+
         lock (_gate)
         {
             IEnumerable<Strategy> versions = _versions.Values.Select(v => v.Strategy).Where(s => s.Id == strategyId);

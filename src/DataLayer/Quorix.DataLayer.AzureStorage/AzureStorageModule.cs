@@ -36,6 +36,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureLearningStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEnforcementListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentListStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureStrategyListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureContentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEdgeStore>().AsImplementedInterfaces().SingleInstance();
