@@ -177,8 +177,9 @@ public sealed partial class GetSearchViewHandler(
             agent = parsed;
         }
 
-        string[] words = [.. asked.Where(w => !SearchWords.IsCommon(w))];
-        search = new Search(query, asked, words, [.. asked.Where(SearchWords.IsCommon)], request.Type, request.Market, context, agent);
+        // A common word alone is looked up all the same: it finds theses on the instrument it names (IT, ON).
+        string[] words = asked.Count == 1 ? [.. asked] : [.. asked.Where(w => !SearchWords.IsCommon(w))];
+        search = new Search(query, asked, words, [.. asked.Except(words, StringComparer.Ordinal)], request.Type, request.Market, context, agent);
         return null;
     }
 

@@ -295,7 +295,7 @@ public sealed class EnforcementService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
-        if (current.Step < SanctionStep.ContentQuarantine)
+        if (current.Step == SanctionStep.Notice)
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("Notices cannot be appealed; they carry no penalty."));
         }
