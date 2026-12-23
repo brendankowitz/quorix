@@ -96,7 +96,7 @@ public sealed class RebuildSearchIndexTests
         message.ShouldContain(new NodeRef(NodeType.Strategy, damaged.Id).ToString());
         message.ShouldContain(nameof(InvalidDataException));
         message.ShouldNotContain("Sterling");
-        logger.Exceptions.ShouldAllBe(e => e == null, "an exception's message may hold the author's text");
+        logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
     }
 
     [Fact]

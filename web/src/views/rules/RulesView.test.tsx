@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RulesView } from "./RulesView";
+import { RulesView, SampleRulesView } from "./RulesView";
 
 describe("RulesView", () => {
   it("shows the rules verbatim, as text, with their version and hash", () => {
@@ -17,5 +17,14 @@ describe("RulesView", () => {
     expect(html).toContain("could not read the rules");
     expect(html).toContain('href="https://api.quorix.example/v1/rules/current"');
     expect(html).not.toContain("data-rules-text");
+  });
+
+  it("marks the sample rules as a sample and sends nobody to an API", () => {
+    const html = renderToStaticMarkup(<SampleRulesView />);
+    expect(html).toContain('<span data-rules-version="true">sample</span>');
+    expect(html).toContain("Sample copy: nobody accepts this version.");
+    expect(html).toContain("# Quorix platform rules, version sample");
+    expect(html).not.toContain("/v1/rules/current\"");
+    expect(html).not.toContain("Coming soon");
   });
 });
