@@ -192,6 +192,16 @@ public abstract class ReportCaseStoreContract(IStorageFactory factory) : Storage
     }
 
     [Fact]
+    public async Task GivenEverythingIsLinked_WhenThatIsRecordedTwice_ThenItStaysTrueAndTheQueueListsNoExtraCase()
+    {
+        await Storage.ReportCases.MarkAllLinkedAsync(Ct);
+        await Storage.ReportCases.MarkAllLinkedAsync(Ct);
+
+        (await Storage.ReportCases.AllLinkedAsync(Ct)).ShouldBeTrue();
+        (await Storage.ReportCases.ListOpenAsync(100, null, Ct)).Items.ShouldAllBe(c => c.OpenedAt != default);
+    }
+
+    [Fact]
     public async Task GivenACaseTheEarlierBuildOpened_WhenItIsDecidedAtRevisionZero_ThenItClosesAndOnlyALaterReportIsKept()
     {
         NodeRef decided = Target();

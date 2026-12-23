@@ -30,8 +30,8 @@ public sealed record ReportCase(QxId Id, NodeRef Target, DateTimeOffset OpenedAt
     public ImmutableArray<AttachedReport> Attached { get; init => field = value.IsDefault ? [] : value; } = [];
 
     /// <summary>
-    /// False for a case an earlier build opened without linking its reports: reports stored before the first
-    /// attachment are not in <see cref="Attached"/> until the rebuild job has linked them. Nobody decides it until then.
+    /// False for a case whose stored reports are known not to be all attached: one an earlier build or the rebuild job
+    /// opened, or one whose reports could not be read. Nobody decides it until the rebuild job has linked them.
     /// </summary>
     public bool Linked { get; init; } = true;
 
@@ -56,16 +56,12 @@ public sealed record ReportCase(QxId Id, NodeRef Target, DateTimeOffset OpenedAt
 
     /// <summary>
     /// This case linked to every report stored for its target: the reports are counted, numbered in the order they came
-    /// and the newest kept. An attached report that is not stored (yet) stays attached. Only for a case that is not
-    /// linked: the numbers change, which is safe because no moderator can have read one.
+    /// and the newest kept. An attached report that is not stored (yet) stays attached. Only for a case nobody can
+    /// decide yet (<see cref="Linked"/>, <see cref="IReportCaseStore.AllLinkedAsync"/>): the numbers change, which is
+    /// safe because no moderator was given one.
     /// </summary>
     public ReportCase Link(IEnumerable<AttachedReport> stored)
     {
-        if (Linked)
-        {
-            throw new InvalidOperationException("The case is linked already; its reports keep their numbers.");
-        }
-
         AttachedReport[] all = [.. Attached.Concat(stored).DistinctBy(a => a.Id).OrderBy(a => a.AttachedAt).ThenBy(a => a.Id.ToString(), StringComparer.Ordinal)];
         return this with { Reports = Math.Max(Reports, all.Length), Attached = [.. all.TakeLast(MaxAttached)], Linked = true };
     }

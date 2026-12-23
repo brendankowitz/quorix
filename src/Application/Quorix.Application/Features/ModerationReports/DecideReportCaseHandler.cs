@@ -77,10 +77,10 @@ public sealed class DecideReportCaseHandler(
                 return Missing();
             }
 
-            if (!open!.Linked)
+            if (!open!.Linked || !await cases.AllLinkedAsync(cancellationToken))
             {
                 // Its reports are neither counted nor all shown, and a decision would cover the ones nobody saw.
-                return QxResult.Failure<ReportDecision>(QxError.Conflict("The earlier reports of this case are not linked to it yet, so it cannot be decided. An operator must run the report case rebuild first."));
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("Earlier reports may be missing from this case, so it cannot be decided yet. An operator must run the report case rebuild first."));
             }
 
             QxResult<ReportDecision> proposed = await ProposeAsync(request, open, reading.File!, cancellationToken);

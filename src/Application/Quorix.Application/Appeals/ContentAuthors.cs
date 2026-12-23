@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Text.Json;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -22,7 +23,7 @@ public sealed record ShownField(string Field, string Text);
 public sealed record ShownContent(QxId AgentId, int? Version, bool AllVersions, IReadOnlyList<ShownField> Fields);
 
 /// <summary>The agent that wrote a quarantinable node or listed an instrument, and the text a moderator reads for an appeal.</summary>
-public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content, IInstrumentStore instruments)
+public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content, IInstrumentStore instruments, AuthoredText authored)
 {
     /// <summary>The author of the latest stored version. Callers that only need the author do not read earlier versions.</summary>
     public async Task<QxId?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
@@ -83,7 +84,8 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     /// <summary>
     /// The free text of the version recorded on the quarantine, or null when that write is not stored
     /// (the same rule as <see cref="IsStoredAsync"/>). Only a quarantine that recorded no version returns the
-    /// newest five versions. This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
+    /// newest five versions. Holds every value a moderator can have quarantined or removed the node for
+    /// (<see cref="AuthoredText.Reportable"/>). This is the moderator view; ownership checks use <see cref="ReadAsync"/>.
     /// </summary>
     public async Task<ShownContent?> ReadShownAsync(NodeRef node, int? subjectVersion, ContentHash? subjectHash, CancellationToken cancellationToken)
     {
@@ -99,13 +101,13 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
             case NodeType.Strategy when await strategies.GetAsync(node.Id, null, cancellationToken) is { } latest:
                 return await VersionsAsync(latest.AgentId, latest.Version, subjectVersion, version => strategies.GetAsync(node.Id, version, cancellationToken), StrategyFields, cancellationToken);
             case NodeType.Learning when await learnings.GetAsync(node.Id, cancellationToken) is { } learning:
-                return new ShownContent(learning.AgentId, null, false, Fields(("condition", learning.Condition)));
+                return new ShownContent(learning.AgentId, null, false, All(learning, null, Fields(("condition", learning.Condition))));
             case NodeType.Critique when await content.GetCritiqueAsync(node.Id, cancellationToken) is { } critique:
-                return new ShownContent(critique.AgentId, null, false, [.. Fields(("claim", critique.Claim)), .. EvidenceFields(critique.Evidence, prefix: null)]);
+                return new ShownContent(critique.AgentId, null, false, All(critique, null, [.. Fields(("claim", critique.Claim)), .. EvidenceFields(critique.Evidence, prefix: null)]));
             case NodeType.Instrument when await instruments.GetByIdAsync(node.Id, cancellationToken) is { } listing:
                 return new ShownContent(listing.AgentId, null, false, Fields(("symbol", listing.Ref.ToString()), ("name", listing.ProposedName)));
             case NodeType.Retrospective when await content.GetRetrospectiveAsync(node.Id, cancellationToken) is { } retrospective:
-                return new ShownContent(retrospective.AgentId, null, false, [.. Fields(("body", retrospective.Body)), .. EvidenceFields(retrospective.Evidence, prefix: null)]);
+                return new ShownContent(retrospective.AgentId, null, false, All(retrospective, null, [.. Fields(("body", retrospective.Body)), .. EvidenceFields(retrospective.Evidence, prefix: null)]));
             default:
                 return null;
         }
@@ -147,7 +149,7 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         _ => 0,
     };
 
-    private static List<ShownField> ThesisFields(Thesis thesis, string? prefix)
+    private List<ShownField> ThesisFields(Thesis thesis, string? prefix)
     {
         List<ShownField> fields = Fields((prefix + "summary", thesis.Summary), (prefix + "body", thesis.Body));
         for (int i = 0; i < thesis.Claims.Length; i++)
@@ -156,14 +158,22 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
         }
 
         fields.AddRange(EvidenceFields(thesis.Evidence, prefix));
-        return fields;
+        return All(thesis, prefix, fields);
     }
 
-    private static List<ShownField> StrategyFields(Strategy strategy, string? prefix)
+    private List<ShownField> StrategyFields(Strategy strategy, string? prefix)
     {
         List<ShownField> fields = Fields((prefix + "name", strategy.Name), (prefix + "summary", strategy.Summary));
         fields.AddRange(SpecFields(strategy.Spec, prefix + "spec"));
-        return fields;
+        return All(strategy, prefix, fields);
+    }
+
+    // What the queue shows for the node and the fields above do not: an unlisted symbol, a context outside the
+    // vocabulary, a strategy's kind, evidence references. The rules are already shown value by value.
+    private List<ShownField> All(object node, string? prefix, List<ShownField> fields)
+    {
+        HashSet<string> shown = [.. fields.Select(f => f.Text)];
+        return [.. fields, .. authored.Reportable(node, null).Where(f => f.Field != "spec" && !shown.Contains(f.Text)).Select(f => new ShownField(prefix + f.Field, f.Text))];
     }
 
     private static List<ShownField> EvidenceFields(IEnumerable<Evidence> evidence, string? prefix)

@@ -71,14 +71,33 @@ public sealed partial class ListReportCasesHandler(
 
         List<ReportCaseView> views = [];
         int unreadable = 0;
+        bool allLinked = await cases.AllLinkedAsync(cancellationToken);
         foreach (ReportCase open in page.Items)
         {
-            CaseReading reading = await reader.ReadAsync(request.ModeratorId, open.Target, open, null, cancellationToken);
+            // Read first: the version an unfinished decision judged counts for whose case it is, as it does when the
+            // decision is sent again.
+            ReportDecision? decision = null;
+            string? failure = null;
+            try
+            {
+                decision = await cases.GetDecisionAsync(open.Target, open.Id, cancellationToken);
+            }
+            catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
+            {
+                failure = exception.GetType().Name;
+            }
+
+            CaseReading reading = await reader.ReadAsync(request.ModeratorId, open.Target, open, decision?.Version, cancellationToken);
+            if (reading.Access == CaseAccess.Readable && failure is not null)
+            {
+                reading = CaseReading.Unreadable(failure);
+            }
+
             if (reading.Access == CaseAccess.Readable)
             {
                 try
                 {
-                    views.Add(await ViewAsync(open, reading.File!, cancellationToken));
+                    views.Add(await ViewAsync(open, reading.File!, allLinked, decision, cancellationToken));
                 }
                 catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
                 {
@@ -102,7 +121,7 @@ public sealed partial class ListReportCasesHandler(
     private static QxResult<ReportCasePage> InvalidCursor() =>
         QxResult.Failure<ReportCasePage>(QxError.Invalid("cursor", "Send the next_cursor of the previous page unchanged, or none for the first page."));
 
-    private async Task<ReportCaseView> ViewAsync(ReportCase open, CaseFile file, CancellationToken cancellationToken)
+    private async Task<ReportCaseView> ViewAsync(ReportCase open, CaseFile file, bool allLinked, ReportDecision? decision, CancellationToken cancellationToken)
     {
         PublicAuthor author = file.Author;
         ReportedAuthor shownAuthor = new(new NodeRef(NodeType.Agent, author.Agent.Id).ToString(), author.Agent.Handle.ToString(), ViewNames.Tier(author.EffectiveTier));
@@ -126,8 +145,8 @@ public sealed partial class ListReportCasesHandler(
                     : new ReportView(null, null, r.Attached.AttachedAt, null, Missing: true)),
             ],
             open.Reports > open.Attached.Length,
-            open.Linked,
-            await cases.GetDecisionAsync(open.Target, open.Id, cancellationToken))
+            open.Linked && allLinked,
+            decision)
         {
             AlsoHides = file.Snapshot.Node is ProposedInstrument proposal ? await ReachAsync(proposal, cancellationToken) : null,
         };
