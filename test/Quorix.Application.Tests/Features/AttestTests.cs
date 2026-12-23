@@ -1597,6 +1597,34 @@ public sealed class AttestTests
         Task<int> UsedAsync() => s.Host.Quotas.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Attestations, start, Ct);
     }
 
+    [Fact]
+    public async Task GivenABannedAttesterWhoseProfileAndDecisionAreLost_WhenTheAggregatesAreRebuilt_ThenItsReportNeverCounts()
+    {
+        // Arrange
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        await s.AttesterAsync();
+        (QxId banned, _) = await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, banned));
+        await s.SweepAsync();
+        AttestationCounts before = await s.CountsAsync();
+        host.Agents.LostAgent = banned;
+        host.Attestations.LostDecisionOf = banned;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        run.IsSuccess.ShouldBeTrue(run.Error?.ToString());
+        before.Confirm.ShouldBe(1);
+        (await s.CountsAsync()).ShouldBe(before, "the claim waits until the profile is repaired");
+        host.Attestations.Restored.ShouldBeNull();
+        logger.Entries.Single(e => e.EventId.Id == 3089).Message.ShouldContain(s.Claim.Id.ToString());
+    }
+
     [Theory]
     [InlineData(2_000, 500)]
     [InlineData(2, 2)]
