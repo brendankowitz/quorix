@@ -18,7 +18,10 @@ namespace Quorix.Application.Features.Jobs;
 /// <summary>
 /// Runs <see cref="ComputeLeaderboards"/>. Every resolved claim's contribution is read from the instruments' track
 /// records, which hold only verdicts at a scored verification level. Agents readers may not see, and agents whose weight
-/// was removed, are left out before anything is scored, so they are neither ranked, compared with, nor counted.
+/// was removed, are left out before anything is scored, so they are neither ranked, compared with, nor counted. Only
+/// claims whose deadline lies in the last <see cref="WindowDays"/> days are scored, whenever they were decided: counting
+/// a claim that came true early before its deadline would favour the ones that come true. An owner with more claims than
+/// its share is left out whole, because keeping some of its claims would let it push out bad results.
 /// </summary>
 /// <remarks>
 /// The aggregates rebuild clears the track records and counts them again, so a board computed meanwhile would miss
@@ -38,6 +41,9 @@ public sealed partial class ComputeLeaderboardsHandler(
     LeaderboardLimits? limits = null)
     : IRequestHandler<ComputeLeaderboards, QxResult<JobRun>>
 {
+    /// <summary>The board covers claims whose deadline lies in this many days before the run.</summary>
+    public const int WindowDays = 365;
+
     /// <summary>Agents or theses read at the same time.</summary>
     public const int Parallelism = 8;
 
@@ -63,7 +69,13 @@ public sealed partial class ComputeLeaderboardsHandler(
         }
 
         IReadOnlySet<QxId> shown = await ShownAsync(claims.Select(c => c.Row.AgentId).Distinct(), cancellationToken);
-        IReadOnlyCollection<PeerClaim> scored = await DescribeAsync(claims.Where(c => shown.Contains(c.Row.AgentId)), cancellationToken);
+        IReadOnlyCollection<PeerClaim> scored = WithinShare(await DescribeAsync(claims.Where(c => shown.Contains(c.Row.AgentId)), startedAt, cancellationToken));
+        if (scored.Count > _limits.MaxClaims)
+        {
+            LogOverBound(logger, "claims", _limits.MaxClaims);
+            return QxResult.Failure<JobRun>(OverBound);
+        }
+
         if (scored.GroupBy(c => (c.Window.Instrument, c.Window.Metric)).Any(g => g.Count() > _limits.MaxClaimsTogether))
         {
             LogOverBound(logger, "claims on one instrument and metric", _limits.MaxClaimsTogether);
@@ -127,12 +139,6 @@ public sealed partial class ComputeLeaderboardsHandler(
                 }
 
                 claims.AddRange(page.Items.Select(row => (instrument, row)));
-                if (claims.Count > _limits.MaxClaims)
-                {
-                    LogOverBound(logger, "claims", _limits.MaxClaims);
-                    return null;
-                }
-
                 token = page.ContinuationToken;
             }
             while (token is not null);
@@ -158,7 +164,7 @@ public sealed partial class ComputeLeaderboardsHandler(
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, token))
             {
                 // Whether it may be shown cannot be told, so it is left out.
-                LogAgentFailed(logger, agentId, exception);
+                LogAgentFailed(logger, agentId, exception.GetType().Name);
             }
         });
         return shown.ToHashSet();
@@ -166,8 +172,9 @@ public sealed partial class ComputeLeaderboardsHandler(
 
     // A contribution says how a claim came out; its thesis version says what it was about, when, and under which owner.
     private async Task<IReadOnlyCollection<PeerClaim>> DescribeAsync(
-        IEnumerable<(InstrumentRef Instrument, InstrumentContribution Row)> claims, CancellationToken cancellationToken)
+        IEnumerable<(InstrumentRef Instrument, InstrumentContribution Row)> claims, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        DateTimeOffset oldest = now.AddDays(-WindowDays);
         ConcurrentBag<PeerClaim> described = [];
         await Parallel.ForEachAsync(claims.GroupBy(c => c.Row.Thesis), Options(cancellationToken), async (rows, token) =>
         {
@@ -184,7 +191,7 @@ public sealed partial class ComputeLeaderboardsHandler(
                         throw new InvalidDataException("A resolved claim does not match its thesis version.");
                     }
 
-                    if (ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
+                    if (claim.By >= oldest && claim.By <= now && ClaimScores.OutcomeOf(row.Contribution.Verdict) is { } outcome)
                     {
                         ClaimWindow window = new(instrument, claim.Metric, thesis.PublishedAt, claim.By);
                         found.Add(new PeerClaim(row.AgentId, thesis.OwnerId, rows.Key, row.ClaimId, window, row.Contribution.Probability, outcome, row.Contribution.Weight));
@@ -195,10 +202,35 @@ public sealed partial class ComputeLeaderboardsHandler(
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, token))
             {
-                LogThesisFailed(logger, rows.Key.Id, rows.Key.Version, exception);
+                LogThesisFailed(logger, rows.Key.Id, rows.Key.Version, exception.GetType().Name);
             }
         });
         return described;
+    }
+
+    // Leaves out every owner with more claims than its share. An agent that changed hands goes with any owner left out:
+    // otherwise it would keep only the claims it made under the other one.
+    private IReadOnlyCollection<PeerClaim> WithinShare(IReadOnlyCollection<PeerClaim> claims)
+    {
+        HashSet<QxId> over = [];
+        foreach (IGrouping<QxId, PeerClaim> owner in claims.GroupBy(c => c.Owner))
+        {
+            int total = owner.Count();
+            int together = owner.GroupBy(c => (c.Window.Instrument, c.Window.Metric)).Max(g => g.Count());
+            if (total > _limits.MaxOwnerClaims || together > _limits.MaxOwnerClaimsTogether)
+            {
+                over.Add(owner.Key);
+                LogOwnerOverShare(logger, owner.Key, total, together);
+            }
+        }
+
+        if (over.Count == 0)
+        {
+            return claims;
+        }
+
+        HashSet<QxId> agentsOver = [.. claims.Where(c => over.Contains(c.Owner)).Select(c => c.Agent)];
+        return [.. claims.Where(c => !over.Contains(c.Owner) && !agentsOver.Contains(c.Agent))];
     }
 
     private static ParallelOptions Options(CancellationToken cancellationToken) =>
@@ -213,15 +245,18 @@ public sealed partial class ComputeLeaderboardsHandler(
     [LoggerMessage(EventId = 3132, Level = LogLevel.Error, Message = "Leaderboards: the resolved claim {Key} on {Instrument} cannot be read; it is left out.")]
     private static partial void LogRowDamaged(ILogger logger, InstrumentRef instrument, string key);
 
-    [LoggerMessage(EventId = 3133, Level = LogLevel.Error, Message = "Leaderboards: thesis {ThesisId} version {Version} failed on its own data; its claims are left out.")]
-    private static partial void LogThesisFailed(ILogger logger, QxId thesisId, int version, Exception exception);
+    [LoggerMessage(EventId = 3133, Level = LogLevel.Error, Message = "Leaderboards: thesis {ThesisId} version {Version} failed on its own data ({ErrorType}); its claims are left out.")]
+    private static partial void LogThesisFailed(ILogger logger, QxId thesisId, int version, string errorType);
 
-    [LoggerMessage(EventId = 3134, Level = LogLevel.Error, Message = "Leaderboards: the standing of agent {AgentId} failed on its own data; the agent is left out.")]
-    private static partial void LogAgentFailed(ILogger logger, QxId agentId, Exception exception);
+    [LoggerMessage(EventId = 3134, Level = LogLevel.Error, Message = "Leaderboards: the standing of agent {AgentId} failed on its own data ({ErrorType}); the agent is left out.")]
+    private static partial void LogAgentFailed(ILogger logger, QxId agentId, string errorType);
 
     [LoggerMessage(EventId = 3135, Level = LogLevel.Information, Message = "Leaderboards: computed from {Claims} scored claims; {Agents} agents have claims that can be compared, {Eligible} have enough.")]
     private static partial void LogComputed(ILogger logger, int claims, int agents, int eligible);
 
     [LoggerMessage(EventId = 3136, Level = LogLevel.Information, Message = "Leaderboards: a run that started later has saved its board; this one was dropped.")]
     private static partial void LogNewerKept(ILogger logger);
+
+    [LoggerMessage(EventId = 3137, Level = LogLevel.Warning, Message = "Leaderboards: owner {OwnerId} has {Claims} claims, {Together} of them on one instrument and metric, which is over its share; the owner is left out of this run.")]
+    private static partial void LogOwnerOverShare(ILogger logger, QxId ownerId, int claims, int together);
 }

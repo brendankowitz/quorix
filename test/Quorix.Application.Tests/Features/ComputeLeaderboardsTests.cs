@@ -37,12 +37,12 @@ public sealed class ComputeLeaderboardsTests
         (QxId few, QxId fewOwner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
         await SeedAsync(host, clear, clearOwner, theses: 10, supported: 9);
-        await SeedAsync(host, cautious, cautiousOwner, theses: 8, supported: 4, bps: 5_000, startDay: 2_000);
-        await SeedAsync(host, few, fewOwner, theses: 7, supported: 7, startDay: 4_000);
+        await SeedAsync(host, cautious, cautiousOwner, theses: 8, supported: 4, bps: 5_000, startDay: 200);
+        await SeedAsync(host, few, fewOwner, theses: 7, supported: 7, startDay: 300);
         await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 5, bps: 5_000, claims: 1);
-        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 5, bps: 5_000, startDay: 2_000, claims: 1);
-        await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 5, bps: 5_000, startDay: 4_000, claims: 1);
-        await SeedAsync(host, clear, clearOwner, theses: 1, supported: 1, startDay: 6_000);
+        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 5, bps: 5_000, startDay: 200, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 5, bps: 5_000, startDay: 300, claims: 1);
+        await SeedAsync(host, clear, clearOwner, theses: 1, supported: 1, startDay: 340);
 
         // Act
         JobRun run = (await host.SendAsync(new ComputeLeaderboards())).Value;
@@ -191,7 +191,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId early, QxId owner) = await host.SeedAgentAsync();
         (QxId late, QxId lateOwner) = await host.SeedAgentAsync();
         await SeedAsync(host, early, owner, theses: 3, supported: 3);
-        await SeedAsync(host, late, lateOwner, theses: 3, supported: 3, startDay: 15);
+        await SeedAsync(host, late, lateOwner, theses: 3, supported: 3, startDay: 1);
 
         await host.SendAsync(new ComputeLeaderboards());
 
@@ -207,7 +207,7 @@ public sealed class ComputeLeaderboardsTests
     {
         // Arrange: 40 claims, read ten at a time.
         CapturingLogger<ComputeLeaderboardsHandler> logger = new();
-        using TestHost host = Host(logger, builder => builder.RegisterInstance(new LeaderboardLimits(instruments, claims, pages, 10, together)));
+        using TestHost host = Host(logger, builder => builder.RegisterInstance(new LeaderboardLimits(instruments, claims, pages, 10, together, 1_000, 1_000)));
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         await SeedAsync(host, agent, owner, theses: 10, supported: 9);
         await host.Leaderboards.TrySavePeerAsync(Earlier, Ct);
@@ -226,7 +226,7 @@ public sealed class ComputeLeaderboardsTests
     [Fact]
     public async Task GivenExactlyAsMuchAsOneRunMayRead_WhenTheJobRuns_ThenItSaves()
     {
-        using TestHost host = Host(configure: builder => builder.RegisterInstance(new LeaderboardLimits(1, 40, 4, 10, 40)));
+        using TestHost host = Host(configure: builder => builder.RegisterInstance(new LeaderboardLimits(1, 40, 4, 10, 40, 40, 40)));
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         await SeedAsync(host, agent, owner, theses: 10, supported: 9);
 
@@ -234,6 +234,100 @@ public sealed class ComputeLeaderboardsTests
 
         run.ShouldBe(new JobRun(40, true));
         (await host.Leaderboards.GetPeerAsync(Ct))!.ComputedAt.ShouldBe(TestHost.Start);
+    }
+
+    [Theory]
+    [InlineData(39, 1_000)]
+    [InlineData(1_000, 39)]
+    public async Task GivenAnOwnerOverItsShare_WhenTheJobRuns_ThenItIsLeftOutWholeAndLoggedAndTheOthersAreRanked(int ofOneOwner, int together)
+    {
+        // Arrange: two owners of 36 claims each, and one whose two agents have 40 together.
+        CapturingLogger<ComputeLeaderboardsHandler> logger = new();
+        using TestHost host = Host(logger, builder => builder.RegisterInstance(new LeaderboardLimits(400, 72, 500, 1_000, 72, ofOneOwner, together)));
+        (QxId clear, QxId clearOwner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        (QxId first, QxId flooder) = await host.SeedAgentAsync();
+        (QxId second, _) = await host.SeedAgentAsync(ownerId: flooder);
+        await SeedAsync(host, clear, clearOwner, theses: 9, supported: 9);
+        await SeedAsync(host, rival, rivalOwner, theses: 9, supported: 4, bps: 5_000);
+        await SeedAsync(host, first, flooder, theses: 9, supported: 9);
+        await SeedAsync(host, second, flooder, theses: 1, supported: 1);
+
+        // Act
+        JobRun run = (await host.SendAsync(new ComputeLeaderboards())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(112, true));
+        PeerLeaderboard board = (await host.Leaderboards.GetPeerAsync(Ct))!;
+        board.AgentsWithClaims.ShouldBe(2);
+        board.Entries.Select(e => e.AgentId).ShouldBe([clear, rival]);
+        (LogLevel level, EventId id, string message) = logger.Entries.Single(e => e.Level != LogLevel.Information);
+        (level, id.Id).ShouldBe((LogLevel.Warning, 3137));
+        message.ShouldContain($"owner {flooder} has 40 claims, 40 of them on one");
+    }
+
+    [Fact]
+    public async Task GivenAnAgentThatChangedHands_WhenOneOfItsOwnersIsOverItsShare_ThenNoneOfItsClaimsCount()
+    {
+        // Arrange: ten claims under an owner over its share, then two under another.
+        using TestHost host = Host(configure: builder => builder.RegisterInstance(new LeaderboardLimits(400, 1_000, 500, 1_000, 1_000, 9, 1_000)));
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, agent, TestHost.NewId(), theses: 10, supported: 0, claims: 1);
+        await SeedAsync(host, agent, owner, theses: 2, supported: 2, startDay: 100, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 2, supported: 1, startDay: 100, claims: 1);
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert
+        (await host.Leaderboards.GetPeerAsync(Ct))!.AgentsWithClaims.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(1_000, 79, 1_000)]
+    [InlineData(1_000, 1_000, 79)]
+    [InlineData(80, 80, 80)]
+    public async Task GivenClaimsOverTheLimit_WhenTheirOwnerIsBanned_ThenTheRoomIsFreeAgain(int ofOneOwner, int claims, int together)
+    {
+        // Arrange: 40 claims each; nobody is over its share.
+        using TestHost host = Host(configure: builder => builder.RegisterInstance(new LeaderboardLimits(400, claims, 500, 1_000, together, ofOneOwner, ofOneOwner)));
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId banned, QxId bannedOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, agent, owner, theses: 10, supported: 9);
+        await SeedAsync(host, banned, bannedOwner, theses: 10, supported: 9);
+        (await host.SendAsync(new ComputeLeaderboards())).IsSuccess.ShouldBe(claims >= 80 && together >= 80);
+
+        // Act
+        NodeRef subject = new(NodeType.Owner, bannedOwner);
+        await host.Enforcement.AppendAsync(new(TestHost.NewId(), subject, SanctionStep.OwnerBan, "spam", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], TestHost.Start, null, AppealState.None, null), Ct);
+        QxResult<JobRun> run = await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert
+        run.IsSuccess.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(-365 * 86_400, true)]
+    [InlineData((-365 * 86_400) - 1, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)] // decided before its deadline
+    public async Task GivenADeadlineAtTheEdgeOfTheLastYear_WhenTheJobRuns_ThenOnlyOneInsideItCounts(int deadlineSeconds, bool counted)
+    {
+        // Arrange: both owners' claims have that deadline. Published three days before it.
+        using TestHost host = Host();
+        double startDay = 360 - 3 + (deadlineSeconds / 86_400d);
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        IReadOnlyList<Thesis> seeded = await SeedAsync(host, agent, owner, theses: 1, supported: 1, startDay: startDay);
+        await SeedAsync(host, rival, rivalOwner, theses: 1, supported: 0, startDay: startDay);
+        seeded[0].Claims[0].By.ShouldBe(TestHost.Start.AddSeconds(deadlineSeconds), TimeSpan.FromMilliseconds(1));
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert
+        (await host.Leaderboards.GetPeerAsync(Ct))!.AgentsWithClaims.ShouldBe(counted ? 2 : 0);
     }
 
     [Theory]
@@ -345,6 +439,8 @@ public sealed class ComputeLeaderboardsTests
         run.Finished.ShouldBeTrue();
         (await host.Leaderboards.GetPeerAsync(Ct))!.MostClaims.ShouldBe([new AgentClaimCount(sound, 36), new AgentClaimCount(rival, 9)]);
         logger.Entries.Where(e => e.Level == LogLevel.Error).Select(e => e.EventId.Id).ShouldBe([3133, 3133, 3134], ignoreOrder: true);
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("malformed"), "only the type of an error is logged");
+        logger.Entries.Single(e => e.EventId.Id == 3134).Message.ShouldContain(nameof(InvalidDataException));
     }
 
     [Fact]
@@ -374,12 +470,12 @@ public sealed class ComputeLeaderboardsTests
 
     // Theses of four claims unless told otherwise, on windows that do not overlap; the claims of the first ones are supported.
     private static async Task<IReadOnlyList<Thesis>> SeedAsync(
-        TestHost host, QxId agent, QxId owner, int theses, int supported, int bps = 8_000, int startDay = 0, InstrumentRef? instrument = null, Verdict otherwise = Verdict.Rejected, int claims = 4)
+        TestHost host, QxId agent, QxId owner, int theses, int supported, int bps = 8_000, double startDay = 0, InstrumentRef? instrument = null, Verdict otherwise = Verdict.Rejected, int claims = 4)
     {
         List<Thesis> seeded = [];
         for (int i = 0; i < theses; i++)
         {
-            Thesis thesis = Thesis(agent, owner, startDay + (i * 40), bps, instrument ?? TestHost.Ko);
+            Thesis thesis = Thesis(agent, owner, startDay + (i * 4), bps, instrument ?? TestHost.Ko);
             (await host.Theses.PublishAsync(thesis, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
             for (int c = 0; c < claims; c++)
             {
@@ -396,11 +492,11 @@ public sealed class ComputeLeaderboardsTests
         host.TrackRecords.ApplyToInstrumentAsync(
             thesis.Instrument, agent, thesis.Ref, thesis.Claims[claim].Id, ResolutionRecorder.ContributionOf(verdict, thesis.Claims[claim].Probability), false, 0, Ct);
 
-    private static Thesis Thesis(QxId agent, QxId owner, int startDay, int bps, InstrumentRef instrument)
+    private static Thesis Thesis(QxId agent, QxId owner, double startDay, int bps, InstrumentRef instrument)
     {
-        DateTimeOffset published = TestHost.Start.AddYears(-20).AddDays(startDay);
+        DateTimeOffset published = TestHost.Start.AddDays(startDay - 360);
         Claim[] claims = [.. Enumerable.Range(0, 4).Select(_ => new Claim(
-            TestHost.NewId(), ClaimKind.Claim, ClaimMetrics.Price, ComparisonOp.Gt, MetricValue.FromDecimal(70m), ClaimTest.At, published.AddDays(30), new Probability(bps), null))];
+            TestHost.NewId(), ClaimKind.Claim, ClaimMetrics.Price, ComparisonOp.Gt, MetricValue.FromDecimal(70m), ClaimTest.At, published.AddDays(3), new Probability(bps), null))];
         return new Thesis(
             TestHost.NewId(), 1, agent, owner, instrument, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 30, 3, "Volume should recover.", null,
             [.. claims], [], Context.Any, new Disclosures(false, "model", []), false, published, published.AddDays(30), null);
