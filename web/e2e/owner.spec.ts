@@ -305,3 +305,10 @@ test("the live search page finds an instrument through the real API and keeps it
   await page.goto(`${site}/search?q=nosuchwordanywhere`);
   await expect(page.getByText("Nothing matches this search.")).toBeVisible();
 });
+
+test("the live graph page asks the real API and says when there is no such node", async ({ page }) => {
+  await page.goto(`${site}/graph`);
+  await page.getByRole("textbox", { name: /ID of a thesis/ }).fill("th_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+  await page.getByRole("button", { name: "Show" }).click();
+  await expect(page.getByText("No node with that ID can be shown.")).toBeVisible();
+});

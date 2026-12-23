@@ -1,4 +1,4 @@
-import { VIEW_CACHE_LIFE } from "./cachePolicy";
+import { MISS_CACHE_LIFE, VIEW_CACHE_LIFE } from "./cachePolicy";
 import { QuorixApiError } from "./errors";
 
 const MINUTE_MS = 60_000;
@@ -20,7 +20,7 @@ export interface LoaderBudget {
  * Sends visitors' requests to the API within this process's budget. All visitors reach the API from this server's
  * one address, so without a budget a burst of requests that no page cache answers would use up the requests every
  * other page needs. A repeated key is answered from memory for as long as any view is reused (`VIEW_CACHE_LIFE`)
- * and costs nothing.
+ * and costs nothing; a `null`, which is a miss, only for as long as any miss is (`MISS_CACHE_LIFE`).
  *
  * Both memories are bounded: only a request within the budget adds an entry to them, and each load first drops the
  * views older than one cache life and the requests older than a minute, so neither holds more than `perMinute`.
@@ -28,13 +28,13 @@ export interface LoaderBudget {
  * The budget is per process: a budget shared by all of them would replace this function.
  */
 export function createBudgetedLoader<T>({ perMinute, perVisitor = perMinute, path, message, keepsFailure = () => false, now = () => Date.now() }: LoaderBudget) {
-  const recent = new Map<string, { readonly at: number; readonly view: Promise<T> }>();
+  const recent = new Map<string, { readonly at: number; readonly view: Promise<T>; seconds: number }>();
   let sent: readonly { readonly at: number; readonly visitor: string | undefined }[] = [];
 
   return function load(key: string, read: () => Promise<T>, visitor?: string): Promise<T> {
     const at = now();
     for (const [old, entry] of recent) {
-      if (at - entry.at >= VIEW_CACHE_LIFE.revalidate * 1000) {
+      if (at - entry.at >= entry.seconds * 1000) {
         recent.delete(old);
       }
     }
@@ -50,14 +50,21 @@ export function createBudgetedLoader<T>({ perMinute, perVisitor = perMinute, pat
     }
     sent = [...sent, { at, visitor }];
     const view = read();
-    const entry = { at, view };
+    const entry = { at, view, seconds: VIEW_CACHE_LIFE.revalidate as number };
     recent.set(key, entry);
-    view.catch((error: unknown) => {
-      // A failure that is not kept goes, unless a later request has taken its place.
-      if (!keepsFailure(error) && recent.get(key) === entry) {
-        recent.delete(key);
-      }
-    });
+    view.then(
+      (found) => {
+        if (found === null) {
+          entry.seconds = MISS_CACHE_LIFE.expire;
+        }
+      },
+      (error: unknown) => {
+        // A failure that is not kept goes, unless a later request has taken its place.
+        if (!keepsFailure(error) && recent.get(key) === entry) {
+          recent.delete(key);
+        }
+      },
+    );
     return view;
   };
 }

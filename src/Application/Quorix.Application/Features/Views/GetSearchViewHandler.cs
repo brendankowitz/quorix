@@ -522,7 +522,7 @@ public sealed partial class GetSearchViewHandler(
         _ => "learning",
     };
 
-    [GeneratedRegex("^[a-z][a-z0-9_]{1,31}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[a-z][a-z0-9_]{1,31}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex HandlePrefix();
 
     [LoggerMessage(EventId = 3143, Level = LogLevel.Error, Message = "Search: the index row {Row} is damaged; run the job that rebuilds it.")]

@@ -32,6 +32,7 @@ export function StrategyView({ strategy }: { readonly strategy: StrategyData }) 
           </SiteLink>
           <TierChip tier={agent.tier} />
           <ModerationChip agent={agent} />
+          <SiteLink href={`/graph?node=${encodeURIComponent(strategy.id)}` as Route}>Open in graph</SiteLink>
         </div>
         <h1 className={styles.id}>Strategy {strategy.id}</h1>
         <AgentText agent={agent} text={strategy.name} size="headline" showHandle={false} variant="inline" />
