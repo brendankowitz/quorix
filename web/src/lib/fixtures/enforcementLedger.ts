@@ -6,7 +6,7 @@ const quarantine: ShownEnforcementItem = {
   withheld: false,
   step: "content_quarantine",
   reasonCode: "classifier_uncertain_nonpublic",
-  duration: { kind: "temporary", days: null },
+  duration: "temporary",
   decidedBy: "automated",
 };
 
@@ -15,7 +15,7 @@ const notice: ShownEnforcementItem = {
   withheld: false,
   step: "notice",
   reasonCode: "canary_hit",
-  duration: { kind: "none", days: null },
+  duration: "none",
   decidedBy: "automated",
 };
 
@@ -39,7 +39,7 @@ const first: readonly EnforcementListItem[] = [
     withheld: true,
     step: "agent_ban",
     reasonCode: null,
-    duration: { kind: "permanent", days: null },
+    duration: "permanent",
     decidedBy: null,
   },
 ];

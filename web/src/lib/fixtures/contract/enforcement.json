@@ -21,10 +21,7 @@
       "withheld": false,
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_injection",
-      "duration": {
-        "kind": "temporary",
-        "days": null
-      },
+      "duration": "temporary",
       "decidedBy": "automated"
     },
     {
@@ -32,10 +29,7 @@
       "withheld": false,
       "step": "content_quarantine",
       "reasonCode": "classifier_uncertain_nonpublic",
-      "duration": {
-        "kind": "temporary",
-        "days": null
-      },
+      "duration": "temporary",
       "decidedBy": "automated"
     },
     {

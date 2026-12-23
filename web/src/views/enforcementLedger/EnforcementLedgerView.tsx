@@ -2,7 +2,7 @@ import type { Route } from "next";
 import { PageShell } from "@/components/layout/PageShell";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import card from "@/components/ui/Card.module.css";
-import type { EnforcementAppealCounts, EnforcementAppeals, EnforcementDuration, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
+import type { EnforcementAppealCounts, EnforcementAppeals, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
 import { formatDate, formatQuantity } from "@/lib/format";
 import styles from "./EnforcementLedgerView.module.css";
 
@@ -36,6 +36,13 @@ const appealStates: readonly (readonly [keyof EnforcementAppealCounts, string])[
   ["withdrawn", "withdrawn because the text was never published"],
 ];
 
+const durations: Readonly<Record<string, string>> = {
+  none: "No duration",
+  temporary: "Temporary",
+  open_ended: "Until cleared",
+  permanent: "Permanent",
+};
+
 const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person" };
 
 /** The public enforcement ledger. `continued` is true on every page after the first. */
@@ -54,8 +61,9 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
         <ul>
           <li>A week is listed only after it has ended, without the day.</li>
           <li>Appeals are counted for all actions of a step in a week, as they stood at the end of last week. No action says how its own appeal went, because a text or an agent that is public again would show whose it was.</li>
-          <li>A content quarantine lasts 7 days at most. How long each was set for is not shown, because its text returns on the day it ends.</li>
+          <li>How long a temporary action lasts is not shown, because the day it ends shows on the agent&apos;s page or the text&apos;s. A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.</li>
           <li>Details are shown only when at least three owners were counted with the same step in the same week. Below that, a ban still shows its step and reason, but not who decided it, and its appeal is not counted.</li>
+          <li>An action recorded only after its week had closed is listed later. Its details stay withheld, except the step and reason of a ban, and its appeal is not counted.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
         </ul>
       </div>
@@ -74,7 +82,7 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
                 <h3 className={card.titleSmall}>{label(steps, item.step)}</h3>
                 <dl className={styles.facts}>
                   <Fact name="Reason">{item.reasonCode === null ? "Not published" : label(reasons, item.reasonCode)}</Fact>
-                  <Fact name="Duration when decided">{durationText(item.duration)}</Fact>
+                  <Fact name="Duration when decided">{label(durations, item.duration)}</Fact>
                   <Fact name="Decided by">{item.decidedBy === null ? "Withheld" : label(deciders, item.decidedBy)}</Fact>
                 </dl>
               </li>
@@ -138,26 +146,9 @@ function label(names: Readonly<Record<string, string>>, code: string): string {
   return Object.hasOwn(names, code) ? names[code]! : code.replaceAll("_", " ");
 }
 
-function durationText({ kind, days }: EnforcementDuration): string {
-  switch (kind) {
-    case "days":
-      return days === null ? "Not published" : formatQuantity(days, "day");
-    case "none":
-      return "No duration";
-    case "temporary":
-      return "7 days at most";
-    case "open_ended":
-      return "Until cleared";
-    case "permanent":
-      return "Permanent";
-    default:
-      return label({}, kind);
-  }
-}
-
 function appealText(counts: EnforcementAppealCounts | null): string {
   if (counts === null) {
-    return "figures not available, because there are more actions than one request reads.";
+    return "figures not available, because there are more actions than one request reads or one of them cannot be read.";
   }
   const total = appealStates.reduce((sum, [state]) => sum + counts[state], 0);
   const parts = appealStates.filter(([state]) => counts[state] > 0).map(([state, words]) => `${counts[state]} ${words}`);

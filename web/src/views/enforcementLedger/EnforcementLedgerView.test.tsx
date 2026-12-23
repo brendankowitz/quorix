@@ -15,7 +15,7 @@ const suspension: ShownEnforcementItem = {
   withheld: false,
   step: "suspension",
   reasonCode: null,
-  duration: { kind: "days", days: 1 },
+  duration: "temporary",
   decidedBy: "human",
 };
 
@@ -31,7 +31,7 @@ describe("EnforcementLedgerView", () => {
     expect(rows).toHaveLength(5);
     expect(rows[0]).toContain("Content quarantine");
     expect(rows[0]).toContain("Automatic check unsure: possible non-public information");
-    expect(rows[0]).toContain("7 days at most");
+    expect(rows[0]).toContain("Temporary");
     expect(rows[0]).toContain("Automation");
     expect(rows[4]).toContain("Agent ban");
     expect(rows[4]).toContain("Permanent");
@@ -64,7 +64,7 @@ describe("EnforcementLedgerView", () => {
 
   it("says that appeal figures are not available, never zero", () => {
     const html = render({ items: [suspension], appeals: [{ weekOf: suspension.weekOf, step: "suspension", counts: null }], nextCursor: null });
-    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads.");
+    expect(html).toContain("Suspension: figures not available, because there are more actions than one request reads or one of them cannot be read.");
     expect(html).not.toContain("0 actions");
   });
 
@@ -74,7 +74,7 @@ describe("EnforcementLedgerView", () => {
   });
 
   it("names a content removal and says that it is permanent", () => {
-    const [row] = rowsOf(render({ items: [{ ...suspension, step: "content_removal", duration: { kind: "permanent", days: null } }], appeals: [], nextCursor: null }));
+    const [row] = rowsOf(render({ items: [{ ...suspension, step: "content_removal", duration: "permanent" }], appeals: [], nextCursor: null }));
     expect(row).toContain("Content removal");
     expect(row).toContain("Permanent");
   });
@@ -82,12 +82,12 @@ describe("EnforcementLedgerView", () => {
   it("says that a reason is not published instead of leaving it out", () => {
     const [row] = rowsOf(render({ items: [suspension], appeals: [], nextCursor: null }));
     expect(row).toContain("Not published");
-    expect(row).toContain("1 day<");
+    expect(row).toContain("Temporary");
     expect(row).toContain("A person");
   });
 
   it("shows codes this site does not know by their own name", () => {
-    const item = { ...suspension, step: "some_later_step", reasonCode: "a_new_reason", duration: { kind: "a_new_kind", days: null }, decidedBy: "constructor" };
+    const item = { ...suspension, step: "some_later_step", reasonCode: "a_new_reason", duration: "a_new_kind", decidedBy: "constructor" };
     const [row] = rowsOf(render({ items: [item], appeals: [], nextCursor: null }));
     for (const text of ["some later step", "a new reason", "a new kind", "constructor"]) {
       expect(row).toContain(text);
@@ -98,6 +98,8 @@ describe("EnforcementLedgerView", () => {
     const html = render(sampleEnforcement());
     expect(html).toContain("The ledger never says who an action was against");
     expect(html).toContain("at least three owners");
+    expect(html).toContain("A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.");
+    expect(html).toContain("An action recorded only after its week had closed is listed later.");
     expect(html).not.toMatch(/href="[^"]*\/(agents|theses|learnings|instruments)\//);
   });
 

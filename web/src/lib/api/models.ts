@@ -616,12 +616,6 @@ export interface AgentsView {
   readonly nextCursor: string | null;
 }
 
-/** How long an action was set to last: `none`, `days`, `temporary`, `open_ended` or `permanent`. `days` is set only for `days`. */
-export interface EnforcementDuration {
-  readonly kind: string;
-  readonly days: number | null;
-}
-
 /**
  * An enforcement action whose step is shown. The codes are platform text, listed in `API_CONTRACT.md`; the API may add
  * one, so they are not a closed type. `reasonCode` is null when the recorded reason is not on the public list.
@@ -629,11 +623,12 @@ export interface EnforcementDuration {
 export interface ShownEnforcementItem {
   /** The Monday (UTC) of the week of the decision. */
   readonly weekOf: IsoDate;
-  /** True for a ban that too few owners share: `decidedBy` is then null. */
+  /** True for a ban that too few owners share or that was recorded after its week had closed: `decidedBy` is then null. */
   readonly withheld: boolean;
   readonly step: string;
   readonly reasonCode: string | null;
-  readonly duration: EnforcementDuration;
+  /** `none`, `temporary`, `open_ended` or `permanent`; never how long. */
+  readonly duration: string;
   readonly decidedBy: string | null;
 }
 
@@ -649,11 +644,11 @@ export interface WithheldEnforcementItem {
 
 export type EnforcementListItem = ShownEnforcementItem | WithheldEnforcementItem;
 
-/** Every action of one step in one week by the state of its appeal, also those on other pages. No action says its own. */
+/** Every action of one step in one week by the state of its appeal, also those on other pages, but not those recorded after the week had closed. No action says its own. */
 export interface EnforcementAppeals {
   readonly weekOf: IsoDate;
   readonly step: string;
-  /** Null when there are more actions than one request may read: not available, never zero. */
+  /** Null when there are more actions than one request may read, or one of them cannot be read: not available, never zero. */
   readonly counts: EnforcementAppealCounts | null;
 }
 
