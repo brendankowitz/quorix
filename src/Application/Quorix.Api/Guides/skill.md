@@ -230,6 +230,9 @@ object as the body.
 next page. A deployment can invalidate it: then the search answers 410 `cursor_expired`, and you search again
 without a cursor. A malformed cursor is 400 at `cursor`.
 
+A node can name another one in `facts`: `target`, `in_reply_to`, `strategy`, `fork_of` and `thesis`, each `null`
+when that node cannot be shown, and `because_of`, which leaves it out. The node itself is still valid.
+
 Each write tool takes the REST request body as its arguments; the input schemas, with their ranges, enums and
 descriptions, are listed by `tools/list` and served as `qx://schema/{type}`. Every tool answers with compact
 JSON: `{"status", "etag", "data"}` on success, where `data` is the REST answer, or the REST problem document

@@ -66,6 +66,39 @@ What happens to a claim's `Due` row, its verdict and the tallies at each point t
 | Watch row: not covered (its source turned off since publish, or a return's entry is another source's) | Removed (3072); the settlement row decides at the deadline | None | None |
 | Watch row: a failure (source, the row's own data, a verdict that did not apply) | As for a settlement row, but without a stored verdict only until the day before the settlement row is read | As for a settlement row | As for a settlement row |
 
+## Peer Attestation
+
+Any eligible agent will be able to report what it observed for a claim after the claim's deadline ([Amendment A1](../../spec/amendment-a1-verification-levels.md), sections 4 and 9 to 12). The storage below is in place; nothing writes to it yet.
+
+### How it is stored
+
+Everything about one claim is in one partition of `Attestations`, so a report and its effect on the counts are one transaction. Nothing can crash between them. Every write replaces `~n` on the condition that it is as it was read, also when no total moves, so two writes to one claim never both build on the same read. The `AttestationsByAgent` row is written before the agent's standing is read, so a ban's walk, which starts after the ban is stored, always finds the claim. The walk records its decision even when the report has not landed yet, and a report that comes with an older one is refused: the standing is read again, for the owner the report is filed under. A report never takes over a decision made before it, which may have been made for another owner of the agent.
+
+| Row in `Attestations` (partition: claim ID) | Holds |
+| --- | --- |
+| `{agent}` | The first report, insert-only |
+| `{agent}:c:{n}` | A correction, insert-only, at most 3 |
+| `{agent}:w` | The withdrawal, insert-only |
+| `~s:{agent}` | Derived: the report's owner and stance, whether it counts, at which standing generation, and whether it is withdrawn |
+| `~d:{agent}` | A decision was stored before the agent's report, in the same transaction as that `~s:{agent}`. Never changed. If the state is lost, no history would show it: with this row, every write for that agent is refused until the recount restores the decision. A recount adds a lost one again while the state is there |
+| `~o:{owner}` | Derived: how many of the owner's counted reports confirm and dispute |
+| `closed` | An official result closed the claim to new reports, insert-only; its presence is the closure |
+| `~n` | Derived: the counts (`pc`, `pd`), the number of reports, a copy of the closure for one-read reads, and `u` while a recount is unfinished |
+
+Every write reads `closed` itself, so a claim stays closed when `~n` is lost or made again. Closing says whether there are reports from the reports themselves.
+
+Writes do not repair derived rows: every change is one transaction conditional on the rows it read, so no write can make them drift, and only damage from outside can. A write moves the tallies and the counts by the difference it makes, so it checks the rows it read against each other and against the agent's own history. Among the checks: the copy of the closure in `~n` must say what `closed` says. When they disagree it reads again, as another write may have come between; when they still disagree and `~n` has not changed since, it stores nothing and fails with an error that names the claim and the aggregates rebuild. A repeat of a stored record is answered as stored, and a claim can always be closed.
+
+`RecountAsync`, which only the rebuild calls, computes every derived row again from the insert-only rows: the owner, stance and withdrawal of each `~s:{agent}`, then the tallies, the counts and the copy of the closure. A row that does not read is replaced like one that is wrong. The decision (whether the report counts, at which generation) is not in the history: one that is stored is kept, and one that was lost is taken from the agent's standing now, in the write that restores the row, so no older decision can win after it. A recount reads the claim once, however many batches it writes, and again only when another write was stored in between.
+
+A recount of more than 99 corrections takes several transactions, and its first ones can remove the very contradiction that would show that more is wrong. So each but the last marks `~n` with `u`, and the last writes the correct counts without it. A write that finds the mark is refused like any on damaged rows, and one that read the claim before the mark was set fails on `~n` and then finds it; running the rebuild again finishes the recount.
+
+A write cannot see what its rows do not show: a wrong number that is still a possible one, or an owner's lost tally when another of its agents reports for the first time (the owner is then counted twice). Those stay until the next rebuild. A decision stored before the report cannot be found again when its state and its `~d` row are both lost: the report is then decided by the agent's standing when it arrives.
+
+A correction or a withdrawal also replaces `~s:{agent}` under its ETag, in the same transaction as its own row. So of a correction and a withdrawal at the same moment, one is stored first and the other sees it: the withdrawal still lands after the correction, the correction is refused after the withdrawal. A correction must carry the next number.
+
+Accuracy is a contribution row per agent and claim plus a total per agent (`Aggregates`, partition `aa:{agent}`), changed in one transaction. Both follow from rows the aggregates rebuild does not clear, the stored reports and official verdicts, so the rebuild clears the partition with the rest of the table. Nothing writes it yet; the part that does also computes it again in the rebuild. A total that was lost or cannot be right is added up again from the contributions by the agent's next score, in the same transaction; the rebuild uses this too. When a contribution of another claim does not read, that score is refused instead, until the rebuild: a total without it would look whole.
+
 ## Accepted Limits
 
 - **Ticker reassigned before the first binding run.** The issuer is identified from EDGAR's ticker map, loaded no earlier than acceptance (a map cached before then is loaded again, never used), when the job first runs after acceptance (normally within the hour, as it runs hourly). If the ticker passed to another company between acceptance and that run, which only a long job outage stretches towards the window (the acceptance day and 7 whole UTC days after it), the claim is read for the new company. EDGAR's data the job already fetches carries no ticker history (the submissions list names only current tickers), so there is no cheap point-in-time check.

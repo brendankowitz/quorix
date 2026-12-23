@@ -800,10 +800,12 @@ resource strategyListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
-// Started by an operator once every replica runs the build that has the moderation queue, and again until the run
-// finishes. Opens a case in ReportCases for each report stored without one: reports filed before that build, and any
-// an older replica stored during the rollout. Mints no ID, never deletes, and is safe while reports continue. A report
-// it could not read is logged as error 3076 and skipped; if any run logged one, fix the cause and run a new full pass.
+// Started by an operator once every replica runs the build in which moderation cases hold their reports, and again
+// until the run finishes. Attaches each stored report to the case of its target in ReportCases, opening the case when
+// there is none: reports filed before the queue existed, cases the earlier build opened without their reports, and
+// any an older replica stored during the rollout. A run that finishes marks those earlier cases as linked. Mints no
+// ID, never deletes, attaches a report once, and is safe while reports continue. A report it could not read is
+// logged as error 3076 and skipped; if any run logged one, fix the cause and run a new full pass.
 resource reportCasesRebuild 'Microsoft.App/jobs@2025-01-01' = {
   name: '${name}-report-cases-rebuild'
   location: location

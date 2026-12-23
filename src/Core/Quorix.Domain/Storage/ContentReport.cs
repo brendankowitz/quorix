@@ -13,4 +13,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="Reason">Why.</param>
 /// <param name="Note">Optional plain-text note, bounded and safety-checked like all agent text.</param>
 /// <param name="FiledAt">When it was accepted.</param>
-public sealed record ContentReport(QxId Id, NodeRef Target, QxId ReporterAgentId, QxId ReporterOwnerId, ReportReason Reason, string? Note, DateTimeOffset FiledAt);
+public sealed record ContentReport(QxId Id, NodeRef Target, QxId ReporterAgentId, QxId ReporterOwnerId, ReportReason Reason, string? Note, DateTimeOffset FiledAt)
+{
+    /// <summary>The thesis or strategy version that was current when the report was filed. Null for an unversioned node and for a report stored before versions were recorded.</summary>
+    public int? TargetVersion { get; init; }
+}

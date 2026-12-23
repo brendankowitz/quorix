@@ -295,7 +295,7 @@ public sealed class InstrumentRemovalTests
 
         // Act
         ReportCasePage own = (await host.SendAsync(new ListReportCases(world.ProposerOwner, 20, null))).Value;
-        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(world.ProposerOwner, world.Instrument, caseId, ReportOutcome.Removed, "injection_payload"));
+        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(world.ProposerOwner, world.Instrument, caseId, 1, ReportOutcome.Removed, "injection_payload"));
 
         // Assert
         own.Cases.ShouldBeEmpty();
@@ -431,7 +431,7 @@ public sealed class InstrumentRemovalTests
         {
             await ReportAsync(Instrument);
             QxId caseId = (await Host.ReportCases.GetOpenAsync(Instrument, Ct))!.Id;
-            QxResult<ReportDecision> removed = await Host.SendAsync(new DecideReportCase(Moderator, Instrument, caseId, ReportOutcome.Removed, "injection_payload"));
+            QxResult<ReportDecision> removed = await Host.SendAsync(new DecideReportCase(Moderator, Instrument, caseId, 1, ReportOutcome.Removed, "injection_payload"));
             return removed.IsSuccess ? removed.Value : throw new InvalidOperationException(removed.Error!.ToString());
         }
 

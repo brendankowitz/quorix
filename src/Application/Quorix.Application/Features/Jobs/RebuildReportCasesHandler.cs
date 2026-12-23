@@ -11,9 +11,10 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
-/// Pages every stored report and opens its target's case by the rule the report write uses
+/// Pages every stored report and attaches it to its target's case by the rule the report write uses
 /// (<see cref="ReportCases.IsRemovedAsync"/>), unless the node is gone or a moderator decided about it at or after the
-/// report. The case takes the ID of the report that opens it, so the job mints none. A report that its
+/// report. A case takes the ID of the report that opens it, so the job mints none, and attaching a report its case
+/// already holds changes nothing. A run that reaches the end marks the cases an earlier build opened as linked. A report that its
 /// filing left unlisted under its target is listed, so the case shows it. A rerun inserts nothing new.
 /// </summary>
 public sealed partial class RebuildReportCasesHandler(
@@ -58,7 +59,12 @@ public sealed partial class RebuildReportCasesHandler(
                 else if (await NeedsCaseAsync(report, cancellationToken))
                 {
                     // Outside the item's own failures: a write that fails stops the run, and the page is read again next time.
-                    await cases.TryOpenAsync(ReportCases.CaseOf(report), cancellationToken);
+                    // A case that holds more reports than it keeps IDs of cannot say whether this one is among them, so
+                    // nothing is attached to it; attaching an ID the case keeps changes nothing.
+                    if (await cases.GetOpenAsync(report.Target, cancellationToken) is not { } open || open.Reports <= open.Attached.Length)
+                    {
+                        await cases.AttachAsync(report.Target, report.Id, report.FiledAt, cancellationToken);
+                    }
 
                     // A report whose filing stopped half way is not listed under its target, so its case would look empty: adding it again lists it.
                     if (await reports.AddAsync(report, cancellationToken) == WriteOutcome.Conflict)
@@ -82,7 +88,31 @@ public sealed partial class RebuildReportCasesHandler(
         }
         while (token is not null && examined < MaxPerRun && pages < MaxPagesPerRun);
 
+        if (token is null)
+        {
+            await MarkLinkedAsync(cancellationToken);
+        }
+
         return QxResult.Success(new JobRun(examined, token is null));
+    }
+
+    // Every stored report has been looked at, so a case an earlier build opened now holds the reports that belong to
+    // it: it stops saying that its reports are not linked. Bounded; a case beyond the bound is marked by the next run.
+    private async Task MarkLinkedAsync(CancellationToken cancellationToken)
+    {
+        string? position = null;
+        int pages = 0;
+        do
+        {
+            Page<ReportCase> open = await cases.ListOpenAsync(PageSize, position, cancellationToken);
+            foreach (ReportCase unlinked in open.Items.Where(c => !c.Linked))
+            {
+                await cases.MarkLinkedAsync(unlinked.Target, cancellationToken);
+            }
+
+            position = open.ContinuationToken;
+        }
+        while (position is not null && ++pages < MaxPagesPerRun);
     }
 
     private async Task<bool> NeedsCaseAsync(ContentReport report, CancellationToken cancellationToken)

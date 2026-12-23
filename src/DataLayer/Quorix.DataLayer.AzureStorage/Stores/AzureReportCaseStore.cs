@@ -11,7 +11,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IReportCaseStore"/> over the <c>ReportCases</c> table. The open cases are the partition <c>open</c>,
-/// one insert-if-absent row per target, deleted when the case is closed. A decision is one insert-if-absent row
+/// one row per target that counts its attached reports and keeps the newest of their IDs, replaced on condition of
+/// its ETag when a report is attached, and deleted or replaced by a successor case when the case is closed. A decision is one insert-if-absent row
 /// under its target's partition, keyed by the case ID, and is never changed or deleted.
 /// </summary>
 public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStore
@@ -19,18 +20,36 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
     /// <summary>The partition of the open cases.</summary>
     public const string OpenPartition = "open";
 
+    private const int MaxAttempts = 8;
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
-    public async Task<WriteOutcome> TryOpenAsync(ReportCase reportCase, CancellationToken cancellationToken)
+    public async Task<ReportCase> AttachAsync(NodeRef target, QxId reportId, DateTimeOffset attachedAt, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(reportCase);
-        TableEntity row = new(OpenPartition, reportCase.Target.ToString())
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            ["i"] = reportCase.Id.ToString(),
-            ["tg"] = reportCase.Target.ToString(),
-            ["at"] = Values.Ticks(reportCase.OpenedAt),
-        };
-        return await _tables.ReportCases.TryAddAsync(row, cancellationToken) is null ? WriteOutcome.AlreadyExists : WriteOutcome.Created;
+            TableEntity? row = await _tables.ReportCases.GetAsync(OpenPartition, target.ToString(), cancellationToken);
+            if (row is null)
+            {
+                ReportCase opened = ReportCase.Open(target, reportId, attachedAt);
+                if (await _tables.ReportCases.TryAddAsync(ToRow(opened), cancellationToken) is not null)
+                {
+                    return opened;
+                }
+
+                continue;
+            }
+
+            ReportCase open = ToCase(row);
+            ReportCase next = open.Attach(reportId, attachedAt);
+            if (ReferenceEquals(next, open)
+                || (await _tables.ReportCases.TryReplaceAsync(ToRow(next), row.Token(), cancellationToken)).Status == ConditionalWriteStatus.Updated)
+            {
+                return next;
+            }
+        }
+
+        throw new InvalidOperationException($"The open report case of {target} kept changing; the report was not attached and can be filed again.");
     }
 
     public async Task<ReportCase?> GetOpenAsync(NodeRef target, CancellationToken cancellationToken) =>
@@ -59,6 +78,8 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
             ["a"] = decision.AuthorAgentId?.ToString(),
             ["n"] = decision.NoticeId?.ToString(),
             ["r"] = decision.RemovalId?.ToString(),
+            ["cr"] = decision.Revision,
+            ["sv"] = decision.Version,
         }.Pruned();
         if (await _tables.ReportCases.TryAddAsync(row, cancellationToken) is not null)
         {
@@ -81,16 +102,79 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
         return rows.Count == 0 ? null : rows.Max(row => Values.Time(row, "at"));
     }
 
-    public async Task CloseAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken)
+    public async Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken)
     {
-        // Conditional on the row as read, so a newer case that took the target's place is never removed.
-        if (await _tables.ReportCases.GetAsync(OpenPartition, target.ToString(), cancellationToken) is { } row && Values.Id(row, "i") == caseId)
+        ArgumentNullException.ThrowIfNull(decision);
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            await _tables.ReportCases.DeleteIfUnchangedAsync(row, cancellationToken);
+            // Conditional on the row as read, so a report attached meanwhile is never lost and a newer case never removed.
+            if (await _tables.ReportCases.GetAsync(OpenPartition, decision.Target.ToString(), cancellationToken) is not { } row)
+            {
+                return;
+            }
+
+            ReportCase open = ToCase(row);
+            ReportCase? next = open.AfterDecision(decision.CaseId, decision.Revision, decision.Outcome == ReportOutcome.Removed);
+            if (ReferenceEquals(next, open))
+            {
+                return;
+            }
+
+            ConditionalWriteStatus status = next is null
+                ? await _tables.ReportCases.TryDeleteAsync(row, cancellationToken)
+                : (await _tables.ReportCases.TryReplaceAsync(ToRow(next), row.Token(), cancellationToken)).Status;
+            if (status != ConditionalWriteStatus.PreconditionFailed)
+            {
+                return;
+            }
         }
+
+        throw new InvalidOperationException($"The open report case of {decision.Target} kept changing; it is still open and the decision can be sent again.");
     }
 
-    private static ReportCase ToCase(TableEntity row) => new(Values.Id(row, "i"), Values.Node(row, "tg"), Values.Time(row, "at"));
+    public async Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        {
+            if (await _tables.ReportCases.GetAsync(OpenPartition, target.ToString(), cancellationToken) is not { } row || ToCase(row) is not { Linked: false } open)
+            {
+                return false;
+            }
+
+            if ((await _tables.ReportCases.TryReplaceAsync(ToRow(open with { Linked = true }), row.Token(), cancellationToken)).Status != ConditionalWriteStatus.PreconditionFailed)
+            {
+                return true;
+            }
+        }
+
+        throw new InvalidOperationException($"The open report case of {target} kept changing; it is marked by the next run.");
+    }
+
+    // "n" is absent on a row written before reports were attached: such a case has no linked reports yet.
+    private static TableEntity ToRow(ReportCase open) => new(OpenPartition, open.Target.ToString())
+    {
+        ["i"] = open.Id.ToString(),
+        ["tg"] = open.Target.ToString(),
+        ["at"] = Values.Ticks(open.OpenedAt),
+        ["n"] = open.Reports,
+        ["rp"] = string.Join(',', open.Attached.Select(a => $"{a.Id}:{Values.Ticks(a.AttachedAt)}")),
+        ["u"] = !open.Linked,
+    };
+
+    private static ReportCase ToCase(TableEntity row) => new(Values.Id(row, "i"), Values.Node(row, "tg"), Values.Time(row, "at"))
+    {
+        Reports = row.GetInt32("n") ?? 0,
+        Attached = [.. (row.GetString("rp") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries).Select(ToAttached)],
+        Linked = row.GetInt32("n") is not null && row.GetBoolean("u") != true,
+    };
+
+    private static AttachedReport ToAttached(string entry)
+    {
+        string[] parts = entry.Split(':');
+        return parts.Length == 2 && long.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ticks)
+            ? new AttachedReport(QxId.Parse(parts[0]), new DateTimeOffset(ticks, TimeSpan.Zero))
+            : throw new InvalidDataException("An open report case holds an attached report that cannot be read.");
+    }
 
     private static ReportDecision ToDecision(TableEntity row) => new(
         Values.Id(row, "i"),
@@ -102,5 +186,9 @@ public sealed class AzureReportCaseStore(StorageTables tables) : IReportCaseStor
         Values.String(row, "rv"),
         Values.OptionalId(row, "a"),
         Values.OptionalId(row, "n"),
-        Values.OptionalId(row, "r"));
+        Values.OptionalId(row, "r"))
+    {
+        Revision = row.GetInt32("cr") ?? 0,
+        Version = row.GetInt32("sv"),
+    };
 }

@@ -86,6 +86,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: claim <paramref name="index"/> of a version.</summary>
     public static string ClaimRow(int version, int index) => $"{VersionRow(version)}:claim:{index.ToString("D3", CultureInfo.InvariantCulture)}";
 
+    /// <summary><c>Theses</c>: which version asserts a claim. One row per claim, outside the <see cref="VersionRowPrefix"/> range.</summary>
+    public static string ClaimVersionRow(QxId claimId) => $"claim:{claimId}";
+
     /// <summary><c>Theses</c>: the server-stamped entry reference of a version.</summary>
     public static string EntryRow(int version) => $"{VersionRow(version)}:entry";
 
@@ -293,6 +296,10 @@ public static class StorageKeys
 
     /// <summary><c>Enforcement</c>: an action under its subject, newest first.</summary>
     public static string EnforcementRow(QxId actionId) => $"{ReverseTime(actionId)}:{actionId}";
+
+    /// <summary><c>AttestationsByAgent</c>: a claim the agent attested to, newest first.</summary>
+    public static string AttestationByAgentRow(DateTimeOffset at, QxId claimId) =>
+        string.Create(CultureInfo.InvariantCulture, $"{DateTimeOffset.MaxValue.UtcTicks - at.UtcTicks:D19}:{claimId}");
 
     /// <summary><c>Enforcement</c>: the one successor reserved under a superseded action's own partition.</summary>
     public const string SuccessorRow = "successor";

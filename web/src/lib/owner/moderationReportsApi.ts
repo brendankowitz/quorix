@@ -13,9 +13,21 @@ export interface ModerationText {
 
 /** One report of a case. The API never says who filed it. */
 export interface CaseReport {
-  readonly reason: string;
+  /** Null only when `missing`. */
+  readonly reason: string | null;
   readonly note: ModerationText | null;
+  /** When it was filed, or when it was attached to the case if it is `missing`. */
   readonly filed_at: string;
+  /** The version that was current when it was filed; null when it is not known or the node has none. */
+  readonly version: number | null;
+  /** True when the report was attached to the case but its record was never stored. */
+  readonly missing: boolean;
+}
+
+/** An earlier version of the node that a shown report was filed against. */
+export interface EarlierVersion {
+  readonly version: number;
+  readonly content: readonly ModerationText[];
 }
 
 export type ReportAction = "remove" | "warn" | "dismiss";
@@ -27,8 +39,12 @@ export interface ReportDecision {
   readonly action: ReportAction;
   readonly reason_code: string | null;
   readonly decided_at: string;
+  readonly revision: number;
+  readonly version: number | null;
   readonly notice_id: string | null;
   readonly removal_id: string | null;
+  /** False on a removal when the agent's history was too long for the notice. */
+  readonly notice_sent: boolean;
 }
 
 /** A reported node or agent that awaits a moderator. */
@@ -36,12 +52,21 @@ export interface ReportCase {
   readonly case_id: string;
   readonly target: string;
   readonly opened_at: string;
+  /** How many reports were attached when this was read. A decision covers those only, so it is sent back with it. */
+  readonly revision: number;
   readonly author: { readonly agent: string; readonly handle: string; readonly tier: string } | null;
   /** True while readers are not shown the node's text. */
   readonly withheld: boolean;
+  /** The wording of the latest version. */
   readonly content: readonly ModerationText[];
+  readonly content_version: number | null;
+  readonly earlier_versions: readonly EarlierVersion[];
+  /** True when the shown reports name more versions than are listed. */
+  readonly versions_truncated: boolean;
   readonly reports: readonly CaseReport[];
   readonly reports_truncated: boolean;
+  /** False when reports filed before the case kept its own list may be missing from it. */
+  readonly reports_linked: boolean;
   /** Set only while a recorded decision is unfinished: sending it again finishes it. */
   readonly decision: ReportDecision | null;
   /** Set only for a reported instrument: the theses on it that removing it hides too, counted up to 50. */
@@ -94,12 +119,14 @@ export function createModerationReportsApi(origin: string, fetchImpl: typeof fet
     },
 
     /** Records the decision, or returns the one already recorded when it is the same. */
-    decide(reportCase: Pick<ReportCase, "target" | "case_id">, action: ReportAction, reasonCode: string | null): Promise<ReportDecision> {
+    decide(reportCase: Pick<ReportCase, "target" | "case_id" | "revision">, action: ReportAction, reasonCode: string | null, version: number | null = null): Promise<ReportDecision> {
       return call<ReportDecision>("POST", "/v1/moderation/reports/decision", {
         target: reportCase.target,
         case_id: reportCase.case_id,
+        revision: reportCase.revision,
         action,
         ...(reasonCode === null ? {} : { reason_code: reasonCode }),
+        ...(version === null ? {} : { version }),
       });
     },
   };

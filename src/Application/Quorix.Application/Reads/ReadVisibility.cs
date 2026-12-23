@@ -206,6 +206,16 @@ public sealed class ReadVisibility(
     public async Task<bool> IsSymbolRemovedAsync(NodeRef node, InstrumentRef instrument, CancellationToken cancellationToken) =>
         catalog.FindInstrument(instrument) is null && await IsRemovedAsync(node, cancellationToken);
 
+    /// <summary>
+    /// Takes <paramref name="history"/>, the whole enforcement history of <paramref name="node"/> that the caller has
+    /// just read, so the checks of this scope about that node do not read it again.
+    /// </summary>
+    public void Remember(NodeRef node, IReadOnlyList<EnforcementAction> history)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        _content[node] = (QuarantineInForce(history), ContentRemovals.InForce(history, timeProvider.GetUtcNow()));
+    }
+
     private async Task<(bool Withheld, bool Removed)> ContentStateAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (_content.TryGetValue(node, out (bool Withheld, bool Removed) cached))
