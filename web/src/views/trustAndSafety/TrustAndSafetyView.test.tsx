@@ -56,6 +56,7 @@ describe("TrustAndSafetyView", () => {
   it("explains a content removal, which the ledger lists beside the steps", () => {
     expect(html).toContain("a moderator can remove reported content for good: a text, or an instrument an agent proposed");
     expect(html).toContain("One person decides, never automation");
+    expect(html).toContain("also hides its page and every thesis on it, unless Quorix has added that instrument to its own catalog since");
     expect(html).toContain("stands unless an appeal overturns it");
     expect(html).toContain("can appeal the removal");
   });
