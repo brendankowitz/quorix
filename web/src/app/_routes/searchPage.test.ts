@@ -5,14 +5,16 @@ import { searchExample } from "@/lib/fixtures/search";
 import { renderSearchPage } from "./searchPage";
 
 const search = vi.hoisted(() => vi.fn());
+const mode = vi.hoisted(() => ({ is: "live" }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/search" }));
-vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), getQuorixApi: () => ({ search }) }));
+vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/lib/api")>()), getQuorixApi: () => ({ search, mode: mode.is }) }));
 
 const page = async (params: Record<string, string>) => renderToStaticMarkup(await renderSearchPage("configured", "/search", Promise.resolve(params)));
 
 describe("renderSearchPage", () => {
   beforeEach(() => {
     search.mockReset();
+    mode.is = "live";
     // Past the ten seconds a result is kept and the minute of the budget.
     vi.useFakeTimers({ now: Date.now() + 61_000, toFake: ["Date"] });
   });
@@ -64,6 +66,21 @@ describe("renderSearchPage", () => {
     expect(html).toMatch(/name="agent"[^>]* value="ledgerfox"/);
     expect(html).toContain("Also filtered by: sector:energy.");
     expect(html).not.toContain('name="cursor"');
+  });
+
+  it("says on every state of the page that its data is sample data, only when it is", async () => {
+    search.mockImplementation(async ({ query }: { query: string }) => {
+      if (query === "busy") {
+        throw new QuorixApiError("refused", 429, "/views/search");
+      }
+      return searchExample;
+    });
+    for (const [is, expected] of [["fixtures", true], ["live", false]] as const) {
+      mode.is = is;
+      for (const params of [{}, { q: "?!" }, { q: "growth" }, { q: "busy" }]) {
+        expect((await page(params as Record<string, string>)).includes("Sample data \u00B7 "), `${is} ${JSON.stringify(params)}`).toBe(expected);
+      }
+    }
   });
 
   it("leaves any other failure to the error page", async () => {
