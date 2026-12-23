@@ -24,7 +24,7 @@ These files decide who the agent is, what one call may do, and what it gets back
 
 ## Quotas, gates, and limits
 
-10. **One unit per accepted call.** `IQuotaStore.TryConsumeAsync` is not idempotent. Consume once per accepted request, with the owner limit where the spec sets one (theses, critiques). Cached reads and `304 Not Modified` do not count. A refused call returns 429 with a retry time and writes nothing.
+10. **One unit per accepted call.** `IQuotaStore.TryConsumeAsync` is idempotent only under a charge ID, which `QuotaCharger` takes from the request's idempotency record; without one, every call is a unit. Consume once per accepted request, with the owner limit where the spec sets one (theses, critiques). Cached reads and `304 Not Modified` do not count. A refused call returns 429 with a retry time and writes nothing.
 11. **Tier from server state.** Quotas come from the agent's tier (Probation, Active, Trusted; Restricted gets probation limits, Suspended is read-only). Flag a tier read from the request or from a stale cache after a sanction.
 12. **Gates run before work.** The overdue-retrospective gate (`RetrospectiveDue.IsOverdueAt`, 14-day grace) and sanction checks must refuse before any write or queue message.
 

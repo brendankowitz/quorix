@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Azure;
+using Azure.Core;
 using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
@@ -80,7 +81,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
         // Act
         RequestFailedException error = await Should.ThrowAsync<RequestFailedException>(
-            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, Ct));
+            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, null, Ct));
 
         // Assert
         error.Status.ShouldBe(503);
@@ -99,10 +100,151 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
 
         // Act
         await Should.ThrowAsync<OperationCanceledException>(
-            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, cancel.Token));
+            () => store.TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 5, 5, null, cancel.Token));
 
         // Assert
         (await AgentCountAsync(agent)).ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(TableNames.Owners, 1, 1, 0)] // before the owner's counter is read
+    [InlineData(NthRequestGate.Batch, 2, 1, 0)] // before the owner's unit is taken
+    [InlineData(NthRequestGate.Batch, 3, 1, 1)] // before the charge is settled
+    [InlineData(NthRequestGate.Batch, 1, 0, 0)] // before the agent's unit is taken
+    public async Task GivenAChargeThatStoppedPartWay_WhenItIsRepeatedAtTheLimit_ThenItTakesOnlyWhatIsMissing(string table, int request, int agentHeld, int ownerHeld)
+    {
+        // Arrange: the nth request to the table fails, as when the process stops there.
+        int seen = 0;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, table == NthRequestGate.Batch ? table : fixture.Prefix + table, () =>
+        {
+            if (++seen == request)
+            {
+                FaultPolicy.ServiceUnavailable();
+            }
+        });
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await Should.ThrowAsync<RequestFailedException>(() => ChargeAsync(new StorageTables(faulty, fixture.Prefix), agent, owner, charge));
+        (int, int) held = await UsedAsync(agent, owner);
+
+        // Act
+        QuotaDecision repeated = await ChargeAsync(fixture.Tables, agent, owner, charge);
+        QuotaDecision again = await ChargeAsync(fixture.Tables, agent, owner, charge);
+
+        // Assert
+        held.ShouldBe((agentHeld, ownerHeld));
+        repeated.Allowed.ShouldBeTrue();
+        again.Allowed.ShouldBeTrue();
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAnAttemptStillAtTheOwnerStep_WhenARetryInAFullWindowGivesTheAgentUnitBack_ThenTheAttemptTakesItAgain()
+    {
+        // Arrange: the first attempt holds the agent's unit; the retry meets a full owner counter in the next window.
+        (TableServiceClient slow, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, 1);
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await ChargeAsync(fixture.Tables, Samples.NewId(), owner, Guid.NewGuid(), WindowStart.AddDays(1));
+        Task<QuotaDecision> first = ChargeAsync(new StorageTables(slow, fixture.Prefix), agent, owner, charge);
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        // Act
+        QuotaDecision retry = await ChargeAsync(fixture.Tables, agent, owner, charge, WindowStart.AddDays(1));
+        (int, int) givenBack = await UsedAsync(agent, owner);
+        gate.Release();
+        QuotaDecision finished = await first;
+
+        // Assert
+        retry.RefusedBy.ShouldBe(QuotaSubject.Owner);
+        givenBack.ShouldBe((0, 0));
+        finished.Allowed.ShouldBeTrue();
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenStorageThatAnswersMissingPropertiesAsNull_WhenExpiredRecordsArePurged_ThenOneThatHoldsAChargeIsKept()
+    {
+        // Arrange
+        TableClientOptions options = new();
+        options.AddPolicy(new MissingAsNull("c", "w", "q"), HttpPipelinePosition.PerCall);
+        AzureIdempotencyStore store = new(new StorageTables(new TableServiceClient(fixture.ConnectionString, options), fixture.Prefix));
+        QxId agent = Samples.NewId();
+        IdempotencyRecord charged = new(agent, Samples.Hash("charged"), Samples.Hash("request"), Samples.Now, Samples.Now.AddMinutes(5)) { ChargeId = Guid.NewGuid() };
+        await store.TryStartAsync(charged, Samples.Now, Ct);
+        await store.TryStartAsync(new IdempotencyRecord(agent, Samples.Hash("plain"), Samples.Hash("request"), Samples.Now, Samples.Now.AddMinutes(5)), Samples.Now, Ct);
+
+        // Act
+        int purged = await store.PurgeExpiredAsync(agent, Samples.Now.AddHours(1), Ct);
+
+        // Assert
+        purged.ShouldBe(1);
+        IdempotencyStart retry = await store.TryStartAsync(charged with { StartedAt = Samples.Now.AddHours(1), ExpiresAt = Samples.Now.AddHours(2), ChargeId = Guid.NewGuid() }, Samples.Now.AddHours(1), Ct);
+        retry.Record.Value.ChargeId.ShouldBe(charged.ChargeId);
+    }
+
+    [Fact]
+    public async Task GivenAnAttemptWhoseAgentUnitWasGivenBackAndUsedByAnother_WhenItTakesTheOwnersUnit_ThenTheNextAttemptUsesThatUnit()
+    {
+        // Arrange: the first attempt is held before it takes the owner's unit. A retry meets a full owner counter in the next
+        // window and gives the agent's unit back, and another charge of the agent takes its place.
+        (TableServiceClient slow, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, NthRequestGate.Batch, 2);
+        (QxId agent, QxId owner) = (Samples.NewId(), Samples.NewId());
+        Guid charge = Guid.NewGuid();
+        await ChargeAsync(fixture.Tables, Samples.NewId(), owner, Guid.NewGuid(), WindowStart.AddDays(1));
+        Task<QuotaDecision> first = ChargeAsync(new StorageTables(slow, fixture.Prefix), agent, owner, charge);
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await ChargeAsync(fixture.Tables, agent, owner, charge, WindowStart.AddDays(1));
+        await ChargeAsync(fixture.Tables, agent, Samples.NewId(), Guid.NewGuid());
+
+        // Act
+        gate.Release();
+        QuotaDecision refused = await first;
+        (int, int) left = await UsedAsync(agent, owner);
+        QuotaDecision next = await ChargeAsync(fixture.Tables, agent, owner, charge, WindowStart.AddDays(2));
+
+        // Assert
+        refused.RefusedBy.ShouldBe(QuotaSubject.Agent);
+        left.ShouldBe((1, 1));
+        next.Allowed.ShouldBeTrue();
+        (next.AgentUsed, next.OwnerUsed).ShouldBe((1, 0), "the owner's unit was taken before");
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    [Fact]
+    public async Task GivenARetryAboutToGiveTheAgentUnitBack_WhenTheFirstAttemptSettles_ThenTheUnitStaysAndTheRetryIsAllowed()
+    {
+        // Arrange: the retry, in a window whose owner counter is full, is held at its give-back.
+        QxId agent = Samples.NewId();
+        QxId owner = Samples.NewId();
+        Guid charge = Guid.NewGuid();
+        await ChargeAsync(fixture.Tables, Samples.NewId(), owner, Guid.NewGuid(), WindowStart.AddDays(1));
+        (TableServiceClient stopped, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Owners, FaultPolicy.ServiceUnavailable);
+        await Should.ThrowAsync<RequestFailedException>(() => ChargeAsync(new StorageTables(stopped, fixture.Prefix), agent, owner, charge));
+        (TableServiceClient slow, NthRequestGate gate) = NthRequestGate.Client(fixture.ConnectionString, NthRequestGate.Batch, 1);
+        Task<QuotaDecision> retry = ChargeAsync(new StorageTables(slow, fixture.Prefix), agent, owner, charge, WindowStart.AddDays(1));
+        await gate.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        // Act
+        QuotaDecision settled = await ChargeAsync(fixture.Tables, agent, owner, charge);
+        gate.Release();
+        QuotaDecision answered = await retry;
+
+        // Assert
+        settled.Allowed.ShouldBeTrue();
+        answered.Allowed.ShouldBeTrue();
+        (await UsedAsync(agent, owner)).ShouldBe((1, 1));
+    }
+
+    private static Task<QuotaDecision> ChargeAsync(StorageTables tables, QxId agent, QxId owner, Guid charge, DateTimeOffset? windowStart = null) =>
+        new AzureQuotaStore(tables).TryConsumeAsync(agent, owner, QuotaKind.Theses, windowStart ?? WindowStart, (windowStart ?? WindowStart).AddDays(1), 1, 1, charge, Ct);
+
+    private async Task<(int Agent, int Owner)> UsedAsync(QxId agent, QxId owner)
+    {
+        AzureQuotaStore store = new(fixture.Tables);
+        return (await store.GetUsedAsync(QuotaSubject.Agent, agent, QuotaKind.Theses, WindowStart, Ct), await store.GetUsedAsync(QuotaSubject.Owner, owner, QuotaKind.Theses, WindowStart, Ct));
     }
 
     [Fact]
@@ -636,7 +778,7 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         Enum.GetValues<ContextDimension>().SelectMany(d => context[d].Select(tag => StorageKeys.ContextTagPartition(d, tag)));
 
     private async Task<int> AgentCountAsync(QxId agent) =>
-        (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
+        (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, null, Ct)).AgentUsed;
 
     [Fact]
     public async Task GivenAPropertyOfAnotherType_WhenAStrategyIsRead_ThenItIsReportedAsDamagedData()

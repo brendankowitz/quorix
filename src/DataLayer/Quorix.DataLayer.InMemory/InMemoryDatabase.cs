@@ -170,6 +170,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(QuotaSubject Subject, QxId Id, QuotaKind Kind, DateTimeOffset WindowStart), int> Quotas { get; } = [];
 
+    // The end of the window each charge's unit was taken in.
+    internal Dictionary<(QxId Agent, QuotaKind Kind, Guid Id), DateTimeOffset> QuotaCharges { get; } = [];
+
     internal Dictionary<(NodeRef Node, int? Version, ContentHash Hash), TransparencyLogEntry> LogLeaves { get; } = [];
 
     internal Dictionary<(QxId Agent, ContentHash Token), AccessTokenRecord> AccessTokens { get; } = [];

@@ -19,6 +19,7 @@ public sealed class InMemoryQuotaStore(InMemoryDatabase database) : IQuotaStore
         DateTimeOffset windowEnd,
         int agentLimit,
         int? ownerLimit,
+        Guid? chargeId,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(agentLimit);
@@ -39,6 +40,11 @@ public sealed class InMemoryQuotaStore(InMemoryDatabase database) : IQuotaStore
             int agentUsed = _db.Quotas.GetValueOrDefault(agentKey);
             int? ownerUsed = ownerLimit is null ? null : _db.Quotas.GetValueOrDefault(ownerKey);
 
+            if (chargeId is { } held && _db.QuotaCharges.ContainsKey((agentId, kind, held)))
+            {
+                return Task.FromResult(new QuotaDecision(true, null, agentUsed, ownerUsed, windowEnd));
+            }
+
             if (agentUsed >= agentLimit)
             {
                 return Task.FromResult(new QuotaDecision(false, QuotaSubject.Agent, agentUsed, ownerUsed, windowEnd));
@@ -55,7 +61,25 @@ public sealed class InMemoryQuotaStore(InMemoryDatabase database) : IQuotaStore
                 _db.Quotas[ownerKey] = (int)++ownerUsed;
             }
 
+            if (chargeId is { } taken)
+            {
+                _db.QuotaCharges[(agentId, kind, taken)] = windowEnd;
+            }
+
             return Task.FromResult(new QuotaDecision(true, null, agentUsed, ownerUsed, windowEnd));
+        }
+    }
+
+    public Task PurgeChargesAsync(QxId agentId, QxId? ownerId, DateTimeOffset endedBefore, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            foreach ((QxId, QuotaKind, Guid) charge in _db.QuotaCharges.Where(c => c.Key.Agent == agentId && c.Value <= endedBefore).Select(c => c.Key).Take(IQuotaStore.PurgeBatch).ToList())
+            {
+                _db.QuotaCharges.Remove(charge);
+            }
+
+            return Task.CompletedTask;
         }
     }
 

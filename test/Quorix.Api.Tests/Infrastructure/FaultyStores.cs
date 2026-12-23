@@ -188,3 +188,80 @@ public sealed class LostResponseIdempotencyStore(IIdempotencyStore inner) : IIde
 
     public Task<int> PurgeExpiredAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken) => inner.PurgeExpiredAsync(agentId, now, cancellationToken);
 }
+
+/// <summary>A quota store that can stop a request just before or just after its next charge, over a real InMemory store.</summary>
+public sealed class FaultyQuotaStore(IQuotaStore inner) : IQuotaStore
+{
+    public bool FailBeforeCharge { get; set; }
+
+    public bool FailAfterCharge { get; set; }
+
+    /// <summary>When set, the next charge waits for this before it is taken; <see cref="Charging"/> completes meanwhile.</summary>
+    public TaskCompletionSource? HoldBeforeCharge { get; set; }
+
+    public TaskCompletionSource Charging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>When set, the next charge is taken and its answer then waits for this; <see cref="Charged"/> completes meanwhile.</summary>
+    public TaskCompletionSource? HoldAfterCharge { get; set; }
+
+    public TaskCompletionSource Charged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>When set, a purge fails with this, or, for a cancellation, never ends by itself.</summary>
+    public Exception? PurgeFault { get; set; }
+
+    public TaskCompletionSource Purging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The last purge asked for.</summary>
+    public (QxId Agent, QxId? Owner, DateTimeOffset EndedBefore)? Purged { get; private set; }
+
+    public async Task<QuotaDecision> TryConsumeAsync(QxId agentId, QxId ownerId, QuotaKind kind, DateTimeOffset windowStart, DateTimeOffset windowEnd, int agentLimit, int? ownerLimit, Guid? chargeId, CancellationToken cancellationToken)
+    {
+        if (FailBeforeCharge)
+        {
+            FailBeforeCharge = false;
+            throw new IOException("storage unavailable");
+        }
+
+        if (HoldBeforeCharge is { } wait)
+        {
+            HoldBeforeCharge = null;
+            Charging.TrySetResult();
+            await wait.Task.WaitAsync(cancellationToken);
+        }
+
+        QuotaDecision decision = await inner.TryConsumeAsync(agentId, ownerId, kind, windowStart, windowEnd, agentLimit, ownerLimit, chargeId, cancellationToken);
+        if (FailAfterCharge)
+        {
+            FailAfterCharge = false;
+            throw new IOException("the answer was lost");
+        }
+
+        if (HoldAfterCharge is { } hold)
+        {
+            HoldAfterCharge = null;
+            Charged.TrySetResult();
+            await hold.Task.WaitAsync(cancellationToken);
+        }
+
+        return decision;
+    }
+
+    public async Task PurgeChargesAsync(QxId agentId, QxId? ownerId, DateTimeOffset endedBefore, CancellationToken cancellationToken)
+    {
+        Purged = (agentId, ownerId, endedBefore);
+        Purging.TrySetResult();
+        if (PurgeFault is OperationCanceledException)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        if (PurgeFault is { } fault)
+        {
+            throw fault;
+        }
+
+        await inner.PurgeChargesAsync(agentId, ownerId, endedBefore, cancellationToken);
+    }
+
+    public Task<int> GetUsedAsync(QuotaSubject subject, QxId id, QuotaKind kind, DateTimeOffset windowStart, CancellationToken cancellationToken) => inner.GetUsedAsync(subject, id, kind, windowStart, cancellationToken);
+}

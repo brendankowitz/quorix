@@ -4,6 +4,7 @@
 using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
+using Quorix.Api.Idempotency;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -19,7 +20,7 @@ public sealed record VerifiedAssertion(Agent Agent, AgentPublicKey Key);
 /// (<c>ag_…</c>), <c>aud</c> = the token endpoint, an <c>exp</c> at most five minutes ahead, and a
 /// <c>jti</c> that is used once (remembered until the assertion expires). Errors are fixed sentences.
 /// </summary>
-public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, IIdempotencyStore idempotency, TimeProvider timeProvider)
+public sealed partial class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, IIdempotencyStore idempotency, IQuotaStore quotas, TimeProvider timeProvider, ILogger<ClientAssertions> logger)
 {
     /// <summary>The longest assertion lifetime accepted.</summary>
     public static readonly TimeSpan MaxLifetime = TimeSpan.FromMinutes(5);
@@ -30,6 +31,9 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
     public const int MaxAssertionLength = 4096;
 
     public const int MaxJtiLength = 128;
+
+    /// <summary>How long a token request waits for the purge of charge receipts at most.</summary>
+    public static readonly TimeSpan MaxChargePurge = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Verifies a client assertion for <paramref name="audience"/>. Errors name the audience as
@@ -127,6 +131,31 @@ public sealed class ClientAssertions(IAgentStore agents, IUseOnceStore useOnce, 
 
         return (new VerifiedAssertion(agent, key), null);
     }
+
+    /// <summary>
+    /// Deletes a batch of the charge receipts of <paramref name="agent"/> and its owner that no retry can use any more. For
+    /// the token endpoint, which an agent calls about every 15 minutes; not for a revocation, which must not wait for it.
+    /// It never fails the request: what it leaves, the next one deletes.
+    /// </summary>
+    public async Task PurgeChargesAsync(Agent agent, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        using CancellationTokenSource limit = new(MaxChargePurge, timeProvider);
+        using CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, cancellationToken);
+        try
+        {
+            // A charge is made after its record started, and carried on by retries that start within a retention period of
+            // that. The last of them may charge until its lease ends.
+            await quotas.PurgeChargesAsync(agent.Id, agent.OwnerId, timeProvider.GetUtcNow() - IdempotencyRecord.Retention - IdempotentRequests.PendingLease, either.Token);
+        }
+        catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogChargePurgeStopped(logger, new NodeRef(NodeType.Agent, agent.Id), failure.GetType().Name);
+        }
+    }
+
+    [LoggerMessage(EventId = 3079, Level = LogLevel.Warning, Message = "Charge receipts of {Agent} or its owner were not all purged ({Failure}); its next token request goes on.")]
+    private static partial void LogChargePurgeStopped(ILogger logger, NodeRef agent, string failure);
 
     private static IEnumerable<string> Audiences(JsonElement claims) =>
         !claims.TryGetProperty("aud", out JsonElement aud) ? []

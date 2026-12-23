@@ -1456,7 +1456,7 @@ public sealed class AttestTests
         (DateTimeOffset start, DateTimeOffset end) = limit.WindowAt(s.Host.Time.GetUtcNow());
         for (int i = 0; i < limit.Agent; i++)
         {
-            await s.Host.Quotas.TryConsumeAsync(agent, owner, QuotaKind.Attestations, start, end, limit.Agent, limit.Owner, Ct);
+            await s.Host.Quotas.TryConsumeAsync(agent, owner, QuotaKind.Attestations, start, end, limit.Agent, limit.Owner, null, Ct);
         }
 
         (await s.AttestAsync(agent)).Error!.Code.ShouldBe(QxErrorCodes.QuotaExceeded);
