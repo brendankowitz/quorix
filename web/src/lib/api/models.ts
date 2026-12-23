@@ -682,6 +682,57 @@ export interface AgentsView {
   readonly nextCursor: string | null;
 }
 
+/**
+ * An enforcement action whose step is shown. The codes are platform text, listed in `API_CONTRACT.md`; the API may add
+ * one, so they are not a closed type. `reasonCode` is null when the recorded reason is not on the public list.
+ */
+export interface ShownEnforcementItem {
+  /** The Monday (UTC) of the week of the decision. */
+  readonly weekOf: IsoDate;
+  readonly withheld: false;
+  readonly step: string;
+  readonly reasonCode: string | null;
+  /** `none`, `temporary`, `open_ended` or `permanent`; never how long. */
+  readonly duration: string;
+  readonly decidedBy: string;
+}
+
+/** An action, bans included, whose details could point to whose it was: only its week is known. */
+export interface WithheldEnforcementItem {
+  readonly weekOf: IsoDate;
+  readonly withheld: true;
+  readonly step: null;
+  readonly reasonCode: null;
+  readonly duration: null;
+  readonly decidedBy: null;
+}
+
+export type EnforcementListItem = ShownEnforcementItem | WithheldEnforcementItem;
+
+/** Every action of one step in one week by the state of its appeal, also those on other pages, but not those recorded or added after the week had ended. No action says its own. */
+export interface EnforcementAppeals {
+  readonly weekOf: IsoDate;
+  readonly step: string;
+  /** Null when there are more actions than one request may read, when one of them cannot be read, or when the step is `other`: not available, never zero. */
+  readonly counts: EnforcementAppealCounts | null;
+}
+
+export interface EnforcementAppealCounts {
+  readonly none: number;
+  readonly requested: number;
+  readonly upheld: number;
+  readonly overturned: number;
+  /** Quarantines whose write was never published. */
+  readonly withdrawn: number;
+}
+
+/** One page of the enforcement ledger, latest week first. `items` may be empty while `nextCursor` is set. */
+export interface EnforcementView {
+  readonly items: readonly EnforcementListItem[];
+  /** One for each week and step among the items that are not withheld. */
+  readonly appeals: readonly EnforcementAppeals[];
+  readonly nextCursor: string | null;
+}
 
 /** A strategy version named by another strategy: the one it was forked from. `name` is untrusted plain text, empty while quarantined. */
 export interface StrategyOrigin {

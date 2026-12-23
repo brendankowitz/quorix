@@ -2,7 +2,6 @@
  * Sample preview mode (`/sample`): the banner, the links that keep a reader inside sample mode, and
  * the live empty states' links to the sample pages.
  */
-import type { Route } from "next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
@@ -16,7 +15,7 @@ import { searchExample } from "@/lib/fixtures/search";
 import { sampleGraph } from "@/lib/fixtures/graph";
 import { GraphStart, GraphView } from "./graph/GraphView";
 import { SearchStart, SearchView } from "./search/SearchView";
-import { ComingSoonView } from "./comingSoon/ComingSoonView";
+import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
@@ -123,6 +122,7 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/enforcement-ledger", <EnforcementLedgerView key="ledger" view={await api.getEnforcement()} />],
       ["/sample/leaderboards", <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />],
       ["/sample/strategies", <StrategiesView key="strategies" view={await api.getStrategies()} />],
       [`/sample/strategies/${fixtureIds.strategy}`, <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />],
@@ -156,13 +156,5 @@ describe("links in sample mode", () => {
     const html = renderToStaticMarkup(<AgentView view={(await api.getAgent(fixtureIds.agent))!} />);
     expect(hrefs(html).filter((h) => h.startsWith("/sample"))).toEqual([]);
     expect(hrefs(renderToStaticMarkup(<SiteHeader />))).toContain("/search");
-  });
-});
-
-describe("coming-soon pages", () => {
-  it("send their example links to the sample pages, which exist whatever the live data", () => {
-    const section = { title: "Planned", description: "Not built yet.", samples: [{ href: "/agents/ledgerfox" as Route, label: "Sample agent" }] };
-    const links = hrefs(renderToStaticMarkup(<ComingSoonView section={section} />));
-    expect(links).toContain("/sample/agents/ledgerfox");
   });
 });
