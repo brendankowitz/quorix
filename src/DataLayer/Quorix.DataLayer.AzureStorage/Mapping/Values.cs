@@ -44,8 +44,8 @@ internal static class Values
     /// <summary>
     /// A listing row's ListedAt: the service Timestamp of its insert-only write, so it never moves once the
     /// row is visible. Service time, not the application's clock; the digest's settle time absorbs the skew.
-    /// </summary>
     /// An instrument listing entry written again by a restore carries its original time in <c>lt</c> instead.
+    /// </summary>
     public static DateTimeOffset ListedAt(TableEntity entity) =>
         OptionalTime(entity, "lt")
         ?? entity.Timestamp

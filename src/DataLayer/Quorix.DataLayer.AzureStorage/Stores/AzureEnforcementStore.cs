@@ -13,13 +13,14 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <summary>
 /// <see cref="IEnforcementStore"/> over the <c>Enforcement</c> table. Each action is first inserted under
 /// its own reference (<c>ea_{id}</c>/<c>head</c>), which makes it unique by ID; then it is listed under its
-/// subject with a reverse-time row key, newest first. The list row is rewritten on every replay. A
-/// successor is first reserved, whole, in the superseded action's partition (<c>ea_{id}</c>/<c>successor</c>)
-/// with an insert that fails if the row exists, so one successor wins per action.
+/// subject with a reverse-time row key, newest first. A replay adds a missing list row and repairs one that
+/// differs, but never moves the time it was first listed (<c>lt</c>). A successor is first reserved, whole, in the superseded
+/// action's partition (<c>ea_{id}</c>/<c>successor</c>) with an insert that fails if the row exists, so one successor wins per action.
 /// </summary>
-public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementStore
+public sealed class AzureEnforcementStore(StorageTables tables, TimeProvider? timeProvider = null) : IEnforcementStore
 {
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
@@ -29,7 +30,7 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
         if (outcome != WriteOutcome.Conflict)
         {
             TableEntity listed = GraphEntities.Enforcement(action, StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id));
-            await _tables.Enforcement.UpsertEntityAsync(listed, TableUpdateMode.Replace, cancellationToken);
+            await ListOnceAsync(listed, cancellationToken);
         }
 
         return outcome;
@@ -72,7 +73,48 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
 
     public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        Page<RecordedEnforcementAction> page = await ListRecordedAsync(subject, limit, continuationToken, cancellationToken);
+        return new Page<EnforcementAction>([.. page.Items.Select(r => r.Action)], page.ContinuationToken);
+    }
+
+    public async Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
         Page<TableEntity> page = await _tables.Enforcement.QueryPageAsync(StorageKeys.NodePartition(subject), null, limit, continuationToken, cancellationToken);
-        return new Page<EnforcementAction>([.. page.Items.Where(r => r.RowKey != StorageKeys.Head).Select(GraphEntities.ToEnforcement)], page.ContinuationToken);
+        return new Page<RecordedEnforcementAction>(
+            [.. page.Items.Where(r => r.RowKey != StorageKeys.Head).Select(ToRecorded)],
+            page.ContinuationToken);
+    }
+
+    // "lt" is when this row was first written, by this process's clock. A row without it was written by an earlier build,
+    // which replaced rows on every replay: its service time tells nothing, so it counts from when it was decided.
+    private static RecordedEnforcementAction ToRecorded(TableEntity row)
+    {
+        EnforcementAction action = GraphEntities.ToEnforcement(row);
+        return new RecordedEnforcementAction(action, Values.OptionalTime(row, "lt") ?? action.Id.Timestamp);
+    }
+
+    private async Task ListOnceAsync(TableEntity listed, CancellationToken cancellationToken)
+    {
+        listed["lt"] = Values.Ticks(_time.GetUtcNow());
+        if (await _tables.Enforcement.TryAddAsync(listed, cancellationToken) is not null)
+        {
+            return;
+        }
+
+        TableEntity stored = await _tables.Enforcement.GetAsync(listed.PartitionKey, listed.RowKey, cancellationToken)
+            ?? throw new InvalidOperationException($"{listed.PartitionKey}/{listed.RowKey} reported as existing but cannot be read.");
+        if (stored.TryGetValue("lt", out object? first))
+        {
+            listed["lt"] = first;
+        }
+        else
+        {
+            listed.Remove("lt");
+        }
+
+        if (!TableOperations.SameContent(stored, listed))
+        {
+            await _tables.Enforcement.UpsertEntityAsync(listed, TableUpdateMode.Replace, cancellationToken);
+        }
     }
 }

@@ -30,7 +30,7 @@ public sealed class InMemoryEnforcementListStore(InMemoryDatabase database) : IE
                 $"enforcement-list:{first}:{end}",
                 _db.EnforcementList
                     .Where(r => string.CompareOrdinal(r.Key, first) >= 0 && string.CompareOrdinal(r.Key, end) < 0)
-                    .Select(r => (r.Key, new StoredEnforcementListEntry(r.Key, r.Value.ListingId, r.Value))),
+                    .Select(r => (r.Key, new StoredEnforcementListEntry(r.Key, new EnforcementListPlace(r.Value.ListingId, r.Value.Tiebreak), r.Value))),
                 limit,
                 continuationToken));
         }

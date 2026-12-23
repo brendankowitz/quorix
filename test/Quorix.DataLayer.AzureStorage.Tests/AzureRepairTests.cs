@@ -7,6 +7,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Time.Testing;
+using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Queues;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -300,12 +301,57 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, upheld.Id)), StorageKeys.Head, ETag.All, Ct);
         await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), ETag.All, Ct);
 
+        DateTimeOffset crashed = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
+        await Task.Delay(20, Ct);
+
         // Act
         EnforcementAction winner = (await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct)).Winner;
 
         // Assert
         winner.ShouldBeEquivalentJson(upheld);
         (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.Select(a => a.Id).ShouldBe([upheld.Id, appealed.Id]);
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items[0].RecordedAt.ShouldBeGreaterThan(crashed, "it is dated by the call that completed it");
+    }
+
+    [Fact]
+    public async Task GivenAHistoryRowOfAnEarlierBuild_WhenTheActionIsAppendedAgain_ThenItCountsFromItsDecision()
+    {
+        // Arrange: such a build wrote no first-recorded time, and replaced the row on every replay.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject);
+        await storage.Enforcement.AppendAsync(action, Ct);
+        await fixture.Tables.Enforcement.UpsertEntityAsync(GraphEntities.Enforcement(action, StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id)), TableUpdateMode.Replace, Ct);
+
+        // Act
+        await storage.Enforcement.AppendAsync(action, Ct);
+
+        // Assert
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(action.Id.Timestamp);
+    }
+
+    [Fact]
+    public async Task GivenAHistoryRowThatWasChanged_WhenTheActionIsAppendedAgain_ThenItIsRepairedAndKeepsItsTime()
+    {
+        // Arrange
+        await using StorageHarness storage = await fixture.CreateAsync();
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction action = Samples.Enforcement(subject);
+        await storage.Enforcement.AppendAsync(action, Ct);
+        TableEntity row = await fixture.Tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+        row["rc"] = "changed";
+        await fixture.Tables.Enforcement.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
+        DateTimeOffset recorded = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
+        await Task.Delay(20, Ct);
+
+        // Act: twice, so that the repaired row is read too.
+        await storage.Enforcement.AppendAsync(action, Ct);
+        await storage.Enforcement.AppendAsync(action, Ct);
+
+        // Assert
+        RecordedEnforcementAction repaired = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        repaired.Action.ShouldBeEquivalentJson(action);
+        repaired.RecordedAt.ShouldBe(recorded);
     }
 
     [Fact]

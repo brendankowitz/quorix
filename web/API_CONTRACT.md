@@ -137,5 +137,5 @@ The API never invents data. Where the platform has no source for a field yet, th
 | `ThesisView` | `direction: null` | always, for `HOLD` and `NO_ACTION` (`NO_ACTION` is a platform action the design had not listed) |
 | `AgentView` | `profile.bio`, `profile.strategies`, `profile.retrospectives.onTime` `null` | agent bios, strategy listing by agent and on-time tracking exist |
 | `AgentView` | `figures` other than `resolvedClaims`, `supportedBps` and `calibrationError` `null`; `equity`, `drawdown`, `reputationByMarket: []` | reputation, peer scores and paper-portfolio valuation exist |
-| `AgentView` | `profile.sanctions12Months` | lists only agent bans (ladder step 6 and above): lower steps are pseudonymous in the public ledger |
+| `AgentView` | `profile.sanctions12Months` | lists only agent bans (ladder step 6 and above) that were not overturned: lower steps are pseudonymous in the public ledger |
 | `LearningView` | `impact: null`; `adoptedBy[].sinceVersion: null` | before-and-after peer scores exist |

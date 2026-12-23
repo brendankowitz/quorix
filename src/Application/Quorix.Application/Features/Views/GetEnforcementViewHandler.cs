@@ -23,13 +23,14 @@ namespace Quorix.Application.Features.Views;
 /// <remarks>
 /// <list type="bullet">
 /// <item>Only closed weeks show, dated by the week, in an order that says nothing about time (<see cref="EnforcementListOrder"/>).</item>
-/// <item>Whatever happened this week (a row that arrived late, an appeal decision) waits until the week has closed, so
-/// watching the page does not date it.</item>
+/// <item>Whatever was stored this week (a row that arrived late, an action or an appeal decision recorded now, also one
+/// begun earlier) waits until the week has closed, so watching the page does not date it.</item>
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
 /// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
 /// decided it and its appeal are withheld like the rest.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
-/// items shown. So the cursor names the last of those, never a storage position, which a hidden row would shift.</item>
+/// items shown. So the cursor names the last of those, not a storage position, which a hidden row would shift. Only a page
+/// that shows nothing goes on from a row it read or, when it read none, from a storage position.</item>
 /// </list>
 /// The listing row only points at an action. What is shown comes from the recorded history, so a row whose action was
 /// never recorded shows nothing, and counts for nobody.
@@ -74,8 +75,6 @@ public sealed partial class GetEnforcementViewHandler(
     /// </summary>
     public static readonly TimeSpan SettleTime = TimeSpan.FromMinutes(10);
 
-    private const string Audience = "enforcement-view";
-
     public async Task<QxResult<EnforcementView>> HandleAsync(GetEnforcementView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -84,66 +83,75 @@ public sealed partial class GetEnforcementViewHandler(
         // Rows that waited for a week to end appear, in any week, when it does. A cursor ends then too, so that nobody
         // reads on past them without noticing.
         string filter = Day(thisWeek);
-        QxId? after = null;
-        if (request.Cursor is not null)
+        EnforcementCursor start = default;
+        if (request.Cursor is not null && !EnforcementCursor.TryOpen(cursors, request.Cursor, filter, out start))
         {
-            if (!ListCursor.TryOpen(cursors, request.Cursor, Audience, filter, out ListCursor opened) || opened is not { PageToken: null, LastExamined: { } last })
-            {
-                return ExpiredCursor();
-            }
-
-            after = last;
+            return ExpiredCursor();
         }
 
-        (IReadOnlyList<EnforcementListItem> items, QxId? position) = await WalkAsync(after, thisWeek, cancellationToken);
-        if (position is not { } reached)
+        if (await WalkAsync(start, thisWeek, cancellationToken) is not var (items, position))
+        {
+            return ExpiredCursor();
+        }
+
+        if (position is not { } next)
         {
             return QxResult.Success(new EnforcementView(items, null));
         }
 
-        ListCursor next = new(null, reached);
-        return QxResult.Success(new EnforcementView(items, next.Seal(cursors, Audience, filter))
+        return QxResult.Success(new EnforcementView(items, next.Seal(cursors, filter))
         {
-            ValidatorForm = new EnforcementView(items, next.Validator(cursors, Audience, filter)),
+            ValidatorForm = new EnforcementView(items, next.Validator(cursors, filter)),
         });
     }
 
     // The items after a position, and the position to go on from: null when nothing more is shown. It is the last item
-    // shown, also when a limit ends the page early; only a page without items has to name a row that is not shown.
-    private async Task<(IReadOnlyList<EnforcementListItem> Items, QxId? Position)> WalkAsync(QxId? after, DateTimeOffset thisWeek, CancellationToken cancellationToken)
+    // shown, also when a limit ends the page early. A page without items has to name a row that is not shown or, when no
+    // row it read had a place, the storage page to read next, with the range that page belongs to. Null when storage no
+    // longer accepts the page the cursor names.
+    private async Task<(IReadOnlyList<EnforcementListItem> Items, EnforcementCursor? Position)?> WalkAsync(EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
     {
         PageRead read = new(list, enforcement, logger, thisWeek, cancellationToken);
-        DateTimeOffset before = after is { } passed ? passed.Timestamp.AddMilliseconds(1) : thisWeek;
+        DateTimeOffset before = start.After is { } passed ? passed.ListingId.Timestamp.AddMilliseconds(1) : thisWeek;
         List<EnforcementListItem> items = [];
-        QxId? lastShown = null;
-        QxId? lastRead = null;
-        string? token = null;
+        EnforcementListPlace? lastShown = null;
+        EnforcementListPlace? lastRead = null;
+        string? token = start.PageToken;
         int scanned = 0;
         for (int pages = 0; pages < MaxPages; pages++)
         {
-            Page<StoredEnforcementListEntry> page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
+            Page<StoredEnforcementListEntry> page;
+            try
+            {
+                page = await list.ListAsync(DateTimeOffset.UnixEpoch, before, ListingPageSize, token, cancellationToken);
+            }
+            catch (ArgumentException) when (pages == 0 && token is not null)
+            {
+                return null;
+            }
+
             foreach (StoredEnforcementListEntry row in page.Items)
             {
-                if (row.ListingId is not { } listingId)
+                if (row.Place is not { } place)
                 {
-                    LogRowUnreadable(logger, row.Row);
+                    read.ReportUnreadable(row);
                     continue;
                 }
 
-                if (after is { } shown && listingId >= shown)
+                if (start.After is { } shown && !place.ComesAfter(shown))
                 {
                     continue;
                 }
 
                 if (row.Entry is null)
                 {
-                    LogRowUnreadable(logger, row.Row);
+                    read.ReportUnreadable(row);
                 }
                 else if (row.Entry.ListedAt < thisWeek)
                 {
                     if (scanned == MaxScanned)
                     {
-                        return (items, lastShown ?? lastRead);
+                        return (items, new EnforcementCursor(lastShown ?? lastRead, null));
                     }
 
                     scanned++;
@@ -152,15 +160,15 @@ public sealed partial class GetEnforcementViewHandler(
                         // One item more than fits, so that a cursor means that there is something to show.
                         if (items.Count == PageLimit)
                         {
-                            return (items, lastShown);
+                            return (items, new EnforcementCursor(lastShown, null));
                         }
 
                         items.Add(item);
-                        lastShown = listingId;
+                        lastShown = place;
                     }
                 }
 
-                lastRead = listingId;
+                lastRead = place;
             }
 
             if (page.ContinuationToken is null)
@@ -171,7 +179,7 @@ public sealed partial class GetEnforcementViewHandler(
             token = page.ContinuationToken;
         }
 
-        return (items, lastShown ?? lastRead ?? throw new InvalidOperationException("The enforcement listing returned only empty pages."));
+        return (items, (lastShown ?? lastRead) is { } reached ? new EnforcementCursor(reached, null) : start with { PageToken = token });
     }
 
     private static QxResult<EnforcementView> ExpiredCursor() =>
@@ -192,7 +200,18 @@ public sealed partial class GetEnforcementViewHandler(
         private readonly Dictionary<NodeRef, IReadOnlyList<EnforcementAction>?> _histories = [];
         private readonly Dictionary<DateTimeOffset, IReadOnlyList<EnforcementListEntry>> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
+        private readonly HashSet<string> _reported = [];
+        private readonly HashSet<QxId> _mismatched = [];
         private int _countingReads;
+
+        /// <summary>Logs a damaged row, once however many reads of this request return it.</summary>
+        public void ReportUnreadable(StoredEnforcementListEntry row)
+        {
+            if (_reported.Add(row.Row))
+            {
+                LogRowUnreadable(logger, row.Row);
+            }
+        }
 
         /// <summary>What the ledger shows of <paramref name="entry"/>, or null when its action was never recorded or cannot be read.</summary>
         public async Task<EnforcementListItem?> ItemAsync(EnforcementListEntry entry)
@@ -220,10 +239,30 @@ public sealed partial class GetEnforcementViewHandler(
                 withheld ? null : AppealOf(original, Settled(_histories[entry.Subject]!, original)));
         }
 
-        private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry) =>
-            (await HistoryAsync(entry.Subject))?.FirstOrDefault(a => a.Id == entry.ActionId && a.Supersedes is null);
+        // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
+        // its owner count for a step the owner had no action of.
+        private async Task<EnforcementAction?> OriginalAsync(EnforcementListEntry entry)
+        {
+            if ((await HistoryAsync(entry.Subject))?.FirstOrDefault(a => a.Id == entry.ActionId && a.Supersedes is null) is not { } original)
+            {
+                return null;
+            }
 
-        // Null when the history cannot be read as one: every action of that subject is then left out.
+            if (original.Step == entry.Step && EnforcementListOrder.WeekOf(original.StartsAt) == EnforcementListOrder.WeekOf(entry.ListingId.Timestamp))
+            {
+                return original;
+            }
+
+            if (_mismatched.Add(entry.ActionId))
+            {
+                LogRowMismatched(logger, new NodeRef(NodeType.EnforcementAction, entry.ActionId).ToString());
+            }
+
+            return null;
+        }
+
+        // Without what was recorded this week: the time in an action's ID can be older, when a failed call was completed
+        // now. Null when the history cannot be read as one: every action of that subject is then left out.
         private async Task<IReadOnlyList<EnforcementAction>?> HistoryAsync(NodeRef subject)
         {
             if (_histories.TryGetValue(subject, out IReadOnlyList<EnforcementAction>? known))
@@ -234,7 +273,7 @@ public sealed partial class GetEnforcementViewHandler(
             IReadOnlyList<EnforcementAction>? history = null;
             try
             {
-                history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+                history = await EnforcementHistory.ReadRecordedBeforeAsync(enforcement, subject, thisWeek, cancellationToken);
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
@@ -295,7 +334,18 @@ public sealed partial class GetEnforcementViewHandler(
             for (int reads = 0; reads < MaxWeekReads; reads++)
             {
                 Page<StoredEnforcementListEntry> page = await list.ListAsync(week, week.AddDays(7), MaxWeekRows, token, cancellationToken);
-                rows.AddRange(page.Items.Select(r => r.Entry).OfType<EnforcementListEntry>().Where(e => e.ListedAt < thisWeek).Take(MaxWeekRows - rows.Count));
+                foreach (StoredEnforcementListEntry row in page.Items)
+                {
+                    if (row.Entry is null)
+                    {
+                        ReportUnreadable(row);
+                    }
+                    else if (row.Entry.ListedAt < thisWeek && rows.Count < MaxWeekRows)
+                    {
+                        rows.Add(row.Entry);
+                    }
+                }
+
                 token = page.ContinuationToken;
                 if (token is null || rows.Count == MaxWeekRows)
                 {
@@ -307,14 +357,13 @@ public sealed partial class GetEnforcementViewHandler(
             return rows;
         }
 
-        // The latest link of the chain that was recorded before this week. A link's ID carries its own time; its
-        // StartsAt is copied from the original. Following only older links also ends a damaged chain that loops.
-        private EnforcementAction Settled(IReadOnlyList<EnforcementAction> history, EnforcementAction original)
+        // The latest link of the chain, in a history that holds nothing of this week. The count ends a damaged chain that loops.
+        private static EnforcementAction Settled(IReadOnlyList<EnforcementAction> history, EnforcementAction original)
         {
             EnforcementAction current = original;
             for (int i = 0; i < history.Count; i++)
             {
-                if (history.FirstOrDefault(a => a.Supersedes == current.Id) is not { } next || next.Id.Timestamp >= thisWeek)
+                if (history.FirstOrDefault(a => a.Supersedes == current.Id) is not { } next)
                 {
                     break;
                 }
@@ -339,6 +388,9 @@ public sealed partial class GetEnforcementViewHandler(
 
     [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with key {Row} cannot be read; it is left out.")]
     private static partial void LogRowUnreadable(ILogger logger, string row);
+
+    [LoggerMessage(EventId = 3126, Level = LogLevel.Error, Message = "Enforcement ledger: the row of action {Action} names another step or week than the action has; it is left out.")]
+    private static partial void LogRowMismatched(ILogger logger, string action);
 
     [LoggerMessage(EventId = 3125, Level = LogLevel.Error, Message = "Enforcement ledger: the enforcement history of {Subject} cannot be read ({Failure}); its actions are left out.")]
     private static partial void LogHistoryUnreadable(ILogger logger, string subject, string failure);

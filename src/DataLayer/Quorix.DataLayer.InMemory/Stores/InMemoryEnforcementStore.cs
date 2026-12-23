@@ -17,13 +17,7 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
         ArgumentNullException.ThrowIfNull(action);
         lock (_db.Gate)
         {
-            if (_db.Enforcement.TryGetValue(action.Id, out EnforcementAction? stored))
-            {
-                return Task.FromResult(Structural.Same(stored, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict);
-            }
-
-            _db.Enforcement[action.Id] = action;
-            return Task.FromResult(WriteOutcome.Created);
+            return Task.FromResult(Append(action));
         }
     }
 
@@ -39,17 +33,7 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
                 _db.EnforcementSuccessors[superseded] = winner;
             }
 
-            WriteOutcome outcome = WriteOutcome.Created;
-            if (_db.Enforcement.TryGetValue(winner.Id, out EnforcementAction? stored))
-            {
-                outcome = Structural.Same(stored, winner) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
-            }
-            else
-            {
-                _db.Enforcement[winner.Id] = winner;
-            }
-
-            return Task.FromResult(new SuccessorAppend(winner, outcome));
+            return Task.FromResult(new SuccessorAppend(winner, Append(winner)));
         }
     }
 
@@ -57,19 +41,37 @@ public sealed class InMemoryEnforcementStore(InMemoryDatabase database) : IEnfor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(Paging.Read("enforcement-all", _db.Enforcement.Values.Select(a => (a.Id.ToString(), new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a))), limit, continuationToken));
+            return Task.FromResult(Paging.Read("enforcement-all", _db.Enforcement.Values.Select(r => r.Action).Select(a => (a.Id.ToString(), new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a))), limit, continuationToken));
         }
     }
 
-    public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<RecordedEnforcementAction> page = await ListRecordedAsync(subject, limit, continuationToken, cancellationToken);
+        return new Page<EnforcementAction>([.. page.Items.Select(r => r.Action)], page.ContinuationToken);
+    }
+
+    public Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
                 $"enforcement:{subject}",
-                _db.Enforcement.Values.Where(a => a.Subject == subject).Select(a => (OrderKeys.ReverseTime(a.Id), a)),
+                _db.Enforcement.Values.Where(r => r.Action.Subject == subject).Select(r => (OrderKeys.ReverseTime(r.Action.Id), r)),
                 limit,
                 continuationToken));
         }
+    }
+
+    // The caller holds the gate.
+    private WriteOutcome Append(EnforcementAction action)
+    {
+        if (_db.Enforcement.TryGetValue(action.Id, out RecordedEnforcementAction? stored))
+        {
+            return Structural.Same(stored.Action, action) ? WriteOutcome.AlreadyExists : WriteOutcome.Conflict;
+        }
+
+        _db.Enforcement[action.Id] = new RecordedEnforcementAction(action, _db.Clock.GetUtcNow());
+        return WriteOutcome.Created;
     }
 }
