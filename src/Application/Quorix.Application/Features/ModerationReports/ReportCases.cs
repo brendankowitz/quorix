@@ -25,9 +25,13 @@ public sealed class ReportCases(IReportCaseStore cases, IAgentStore agents, Enfo
         }
     }
 
-    /// <summary>True while a moderator's removal of <paramref name="node"/> stands.</summary>
+    /// <summary>
+    /// True while a moderator's removal of <paramref name="node"/> stands. An agent cannot be removed, so its history
+    /// is not read: a history too long to read must not refuse the report on that agent.
+    /// </summary>
     public async Task<bool> IsRemovedAsync(NodeRef node, CancellationToken cancellationToken) =>
-        ContentRemovals.InForce(await histories.ReadAllAsync(node, cancellationToken), timeProvider.GetUtcNow());
+        node.Type != NodeType.Agent
+        && ContentRemovals.InForce(await histories.ReadAllAsync(node, cancellationToken), timeProvider.GetUtcNow());
 
     /// <summary>
     /// True when the reported node is the moderator's own case: their agent, content one of their agents wrote, or
