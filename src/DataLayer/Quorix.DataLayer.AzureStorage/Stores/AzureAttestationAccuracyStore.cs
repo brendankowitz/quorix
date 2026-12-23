@@ -33,7 +33,8 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
             TableEntity? stored = await _tables.Aggregates.GetAsync(partition, ContributionPrefix + claimId, cancellationToken);
             bool? before = stored is null ? null : Values.Bool(stored, "r");
             AttestationAccuracy sum = ToAccuracy(total);
-            bool damaged = total is null || sum.Scored < (stored is null ? 0 : 1) || sum.Right < (before == true ? 1 : 0) || sum.Right > sum.Scored;
+            // The stored score is one of those right, or one of the others.
+            bool damaged = total is null || sum.Right < (before == true ? 1 : 0) || sum.Scored - sum.Right < (before == false ? 1 : 0);
             if (damaged)
             {
                 // Every contribution is written with the total, so the write below fails if one lands after the total was read.

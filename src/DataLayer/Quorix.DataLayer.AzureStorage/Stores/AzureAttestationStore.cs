@@ -21,7 +21,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// with a copy of the closure. A change to what counts, or the closure, is one transaction conditional on the state,
 /// tally and counts rows it read. A write moves those rows by the difference it makes, so it first checks that the ones it
 /// read agree with each other and with the agent's history; when one was lost or damaged, the claim is computed again
-/// from its histories (<see cref="RecountAsync"/>) before anything is written.
+/// from its histories (<see cref="RecountAsync"/>) before anything is written. A recount of several transactions marks
+/// <c>~n</c> as unfinished until its last one, so one that stops half-way is finished by the next write.
 /// </summary>
 public sealed class AzureAttestationStore(StorageTables tables) : IAttestationStore
 {
@@ -166,11 +167,12 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         {
             TableEntity? row = await Claims.GetAsync(partition, CountsRow, cancellationToken);
             AttestationCounts counts = ToCounts(row);
+            bool unfinished = IsUnfinished(row);
             bool marked = await Claims.GetAsync(partition, ClosedRow, cancellationToken) is not null;
 
             // The marker goes in only with the counts row replaced, whatever its copy says: that is what refuses a report
             // that read the claim as open.
-            List<TableTransactionAction> actions = marked && counts.Closed ? [] : [Save(ToRow(partition, counts with { Closed = true }), row)];
+            List<TableTransactionAction> actions = marked && counts.Closed ? [] : [Save(ToRow(partition, counts with { Closed = true }, unfinished), row)];
             if (!marked)
             {
                 actions.Add(new TableTransactionAction(TableTransactionActionType.Add, new TableEntity(partition, ClosedRow)));
@@ -178,7 +180,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
             if (actions.Count == 0 || await Claims.TrySubmitAsync(actions, cancellationToken))
             {
-                if (counts.Reports > 0)
+                if (counts.Reports > 0 && !unfinished)
                 {
                     return true;
                 }
@@ -186,7 +188,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 // Without the counts row, or with one made again since it was lost, the reports themselves tell. The
                 // closure stands already; the counts are repaired after it, and by the next decision if this one is outrun.
                 bool attested = await HasReportsAsync(partition, cancellationToken);
-                if (attested)
+                if (attested || unfinished)
                 {
                     await RecountAsync(claimId, cancellationToken);
                 }
@@ -280,17 +282,18 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 .Select(o => Save(o.Value.ToRow(partition, o.Key), ownerRows.GetValueOrDefault(o.Key))),
             .. ownerRows.Values.Where(r => !expected.ContainsKey(r.RowKey)).Select(r => new TableTransactionAction(TableTransactionActionType.Delete, r, r.ETag)),
         ];
-        if (fixes.Count == 0 && correct == stored)
+        if (fixes.Count == 0 && correct == stored && !IsUnfinished(countsRow))
         {
             return (await Claims.GetAsync(partition, CountsRow, cancellationToken))?.ETag == countsRow?.ETag;
         }
 
-        // The correct counts go with the last corrections; until then the row is replaced as it was.
+        // The correct counts go with the last corrections; until then the row is replaced as it was, marked as unfinished:
+        // the corrections made so far can remove the very contradiction that would tell a later write of the rest.
         const int MaxFixes = TableBatch.MaxEntities - 1;
         do
         {
             bool last = fixes.Count <= MaxFixes;
-            TableEntity counts = ToRow(partition, last ? correct : stored with { Closed = closed });
+            TableEntity counts = ToRow(partition, last ? correct : stored with { Closed = closed }, unfinished: !last);
             if (await Claims.SubmitOrLoseAsync([.. fixes.Take(MaxFixes), Save(counts, countsRow)], cancellationToken) is not { } responses)
             {
                 return false;
@@ -368,7 +371,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     // Writes the state with the history row, and moves the owner's tally and the counts by what the change of side does.
     // False when the caller must read again: another write won, or the rows read were damaged and have been repaired. No
-    // state to write is damage too: a stored report always has one.
+    // state to write is damage too: a stored report always has one. The counts written here need no mark: rows with an
+    // unfinished recount do not agree.
     private async Task<bool> SubmitAsync(Derived read, AttesterState? after, TableEntity? history, bool newReport, CancellationToken cancellationToken)
     {
         // The first report of a claim makes the counts row, so without one there must be no other report either.
@@ -516,13 +520,17 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Values.Long(row, "g"),
         Values.Bool(row, "w"));
 
-    private static TableEntity ToRow(string partition, AttestationCounts c) => new(partition, CountsRow)
+    private static TableEntity ToRow(string partition, AttestationCounts c, bool unfinished = false) => new TableEntity(partition, CountsRow)
     {
         ["pc"] = c.Confirm,
         ["pd"] = c.Dispute,
         ["n"] = c.Reports,
         ["x"] = c.Closed,
-    };
+        ["u"] = unfinished ? true : null,
+    }.Pruned();
+
+    // Whether a recount of several transactions stopped, or still is, before its last.
+    private static bool IsUnfinished(TableEntity? countsRow) => countsRow?.GetBoolean("u") == true;
 
     private static AttestationCounts ToCounts(TableEntity? row) =>
         row is null ? AttestationCounts.None : new AttestationCounts(Values.Int(row, "pc"), Values.Int(row, "pd"), Values.Int(row, "n"), Values.Bool(row, "x"));
@@ -537,10 +545,11 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
         /// <summary>
         /// Whether the attester's state repeats its history, and the counts can be right with it: they hold this report,
-        /// and no more owners than reports. False also when a write landed between the reads.
+        /// and no more owners than reports. False also while a recount is unfinished, and when a write landed between the reads.
         /// </summary>
         public bool Agrees =>
-            (State?.OwnerId, State?.Stance, State?.Withdrawn ?? false) == (History?.First.OwnerId, History?.First.Report.Stance, History?.Withdrawal is not null)
+            !IsUnfinished(CountsRow)
+            && (State?.OwnerId, State?.Stance, State?.Withdrawn ?? false) == (History?.First.OwnerId, History?.First.Report.Stance, History?.Withdrawal is not null)
             && Counts is { Confirm: >= 0, Dispute: >= 0 }
             && Counts.Reports >= Math.Max(Counts.Confirm + Counts.Dispute, History is null ? 0 : 1);
     }

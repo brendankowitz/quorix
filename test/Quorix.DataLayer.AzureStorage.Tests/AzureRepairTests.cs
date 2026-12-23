@@ -39,8 +39,9 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
         (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
 
-        // Act and assert; publishing again, as a replay does, brings the lookup row back.
+        // Act and assert; publishing again, as a replay does, brings the lookup row back (finding the claim may have, too).
         (await store.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct)).ShouldBe(thesis.Ref);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
         (await store.PublishAsync(thesis, Samples.Hash("v1"), Ct)).ShouldBe(WriteOutcome.AlreadyExists);
         (await fixture.Tables.Theses.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), cancellationToken: Ct)).HasValue.ShouldBeTrue();
     }

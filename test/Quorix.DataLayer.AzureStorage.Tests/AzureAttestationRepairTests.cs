@@ -238,20 +238,40 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
 
     [Theory]
     [InlineData("none", 1)]
-    [InlineData("uncounted withdrawal", 1)]
+    [InlineData("uncounted withdrawal read before", 1)]
+    [InlineData("uncounted withdrawal", 2)]
     [InlineData("report", 2)]
     public async Task GivenARepairOfSeveralBatches_WhenItRuns_ThenItReadsTheClaimAgainOnlyAfterAWriteThatMovesTheTotals(string between, int scans)
     {
-        // Arrange: 250 tallies of owners that have no report take three batches; one report counts and one does not.
+        // Arrange: 250 tallies of owners that have no report take three batches; one report counts and one does not. A
+        // withdrawal of the latter moves no total; one that finds the repair unfinished finishes it, so this one starts again.
         AzureAttestationStore store = new(fixture.Tables);
         Attestation report = await ReportedAsync(store);
         Attestation uncounted = report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
         (await store.TryAddAsync(uncounted, false, 0, Ct)).ShouldBe(AttestationWrite.Written);
         TableClient table = fixture.Tables.Attestations;
         await AddFalseTalliesAsync(report.ClaimId);
+        TaskCompletionSource read = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<AttestationWrite>? early = null;
+        if (between == "uncounted withdrawal read before")
+        {
+            early = RacedStore(async () =>
+            {
+                read.SetResult();
+                await released.Task;
+            }).TryWithdrawAsync(report.ClaimId, uncounted.AgentId, report.AttestedAt, "s", Ct);
+            await read.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        }
+
         RequestProbe probe = new((_, transactions) => transactions == 2, async () =>
         {
-            if (between == "report")
+            if (early is not null)
+            {
+                released.SetResult();
+                (await early).ShouldBe(AttestationWrite.Written);
+            }
+            else if (between == "report")
             {
                 await AlsoReportedAsync(store, report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
             }
@@ -294,6 +314,143 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Theory]
+    [InlineData("withdraw", 0, 1)]
+    [InlineData("correct", 1, 1)]
+    [InlineData("decide", 1, 1)]
+    [InlineData("decide as before", 0, 1)]
+    [InlineData("report", 1, 2)]
+    [InlineData("close", 0, 1)]
+    [InlineData("recount", 0, 1)]
+    public async Task GivenARepairStoppedAfterItsFirstBatch_WhenTheClaimIsWrittenNext_ThenTheRepairIsFinishedFirst(string next, int confirming, int reports)
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await StoppedRepairAsync(store);
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false), "the counts stay as they were until the last batch");
+
+        // Act
+        switch (next)
+        {
+            case "withdraw":
+                (await store.TryWithdrawAsync(report.ClaimId, report.AgentId, report.AttestedAt, "s", Ct)).ShouldBe(AttestationWrite.Written);
+                break;
+            case "correct":
+                (await store.TryCorrectAsync(report.ClaimId, report.AgentId, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s"), Ct)).ShouldBe(AttestationWrite.Written);
+                (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+                await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+                break;
+            case "decide":
+                await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+                break;
+            case "decide as before":
+                await store.DecideAsync(report.ClaimId, report.AgentId, false, -1, Ct);
+                break;
+            case "report":
+                await AlsoReportedAsync(store, report with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() });
+                break;
+            case "close":
+                (await store.CloseAsync(report.ClaimId, Ct)).ShouldBeTrue();
+                break;
+            default:
+                (await store.RecountAsync(report.ClaimId, Ct)).ShouldBeTrue();
+                break;
+        }
+
+        // Assert
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(confirming, 0, reports, next == "close"));
+        await ShouldTallyAsync(report, next == "report" ? 0 : confirming);
+        (await TalliesAsync(report.ClaimId)).ShouldBe(confirming);
+        (await UnfinishedAsync(report.ClaimId)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenARepairStoppedAfterItsFirstBatch_WhenTheClosureIsStoppedToo_ThenTheClaimIsClosedAndTheRepairStillOwed()
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await StoppedRepairAsync(store);
+        RequestProbe probe = StopAt(transaction: 2);
+
+        // Act: the closure is the first transaction, before any repair.
+        await Should.ThrowAsync<StoppedException>(() => new AzureAttestationStore(probe.Tables(fixture)).CloseAsync(report.ClaimId, Ct));
+
+        // Assert
+        (await store.TryAddAsync(report with { AgentId = Samples.NewId() }, true, 0, Ct)).ShouldBe(AttestationWrite.Closed);
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, true));
+        (await UnfinishedAsync(report.ClaimId)).ShouldBe(true);
+
+        // Act: the verdict is applied again.
+        bool attested = await store.CloseAsync(report.ClaimId, Ct);
+
+        // Assert
+        attested.ShouldBeTrue();
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(0, 0, 1, true));
+        (await TalliesAsync(report.ClaimId)).ShouldBe(0);
+        (await UnfinishedAsync(report.ClaimId)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenARepairMarkedAsUnfinishedWithNothingLeftToCorrect_WhenTheClaimIsRecounted_ThenOnlyTheMarkIsRemoved()
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        TableEntity counts = await fixture.Tables.Attestations.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), "~n", cancellationToken: Ct);
+        TableEntity marked = new(counts) { ["u"] = true };
+        await fixture.Tables.Attestations.UpdateEntityAsync(marked, ETag.All, TableUpdateMode.Replace, Ct);
+
+        // Act
+        bool recounted = await store.RecountAsync(report.ClaimId, Ct);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        TableEntity after = await fixture.Tables.Attestations.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), "~n", cancellationToken: Ct);
+        TableOperations.SameContent(after, counts).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenARepairOfOneBatch_WhenItRuns_ThenItIsNeverMarkedAsUnfinished()
+    {
+        // Arrange: the state lost, so there is one row to correct, one tally to remove and the counts.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await fixture.Tables.Attestations.DeleteEntityAsync(report.ClaimId.ToString(), $"~s:{report.AgentId}", ETag.All, Ct);
+        RequestProbe probe = new();
+
+        // Act
+        bool recounted = await new AzureAttestationStore(probe.Tables(fixture)).RecountAsync(report.ClaimId, Ct);
+
+        // Assert: the only transaction left no mark.
+        recounted.ShouldBeTrue();
+        probe.Transactions.ShouldBe(1);
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(0, 0, 1, false));
+        (await UnfinishedAsync(report.ClaimId)).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false, 1, 1, false)]
+    [InlineData(false, 1, 1, true)]
+    [InlineData(true, 1, 0, true)]
+    [InlineData(true, 1, 0, false)]
+    [InlineData(true, 0, 0, false)]
+    [InlineData(false, 0, 0, true)]
+    public async Task GivenATotalThatCannotHoldAStoredScore_WhenThatScoreIsAppliedAgain_ThenTheTotalIsAddedUpFromTheScores(bool stored, int scored, int right, bool applied)
+    {
+        // Arrange: the total says something the stored score rules out.
+        AzureAttestationAccuracyStore store = new(fixture.Tables);
+        QxId agent = Samples.NewId();
+        QxId claim = Samples.NewId();
+        await store.ApplyAsync(agent, claim, stored, Ct);
+        await fixture.Tables.Aggregates.UpsertEntityAsync(new TableEntity($"aa:{agent}", "t") { ["s"] = scored, ["r"] = right }, TableUpdateMode.Replace, Ct);
+
+        // Act: a replay of the score, or its replacement.
+        await store.ApplyAsync(agent, claim, applied, Ct);
+
+        // Assert
+        (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, applied ? 1 : 0));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task GivenAnAgentsTotalLost_WhenAScoreIsApplied_ThenTheTotalIsAddedUpFromItsScores(bool same)
@@ -314,10 +471,13 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     }
 
     [Theory]
-    [InlineData("st", (int)AttestationStance.Dispute)]
-    [InlineData("w", true)]
-    [InlineData("ow", "00000000000AA")]
-    public async Task GivenAStateRowThatContradictsItsHistory_WhenTheClaimIsRecounted_ThenItIsCorrectedFromTheHistory(string column, object wrong)
+    [InlineData("st", (int)AttestationStance.Dispute, false)]
+    [InlineData("w", true, false)]
+    [InlineData("ow", "00000000000AA", false)]
+    [InlineData("st", (int)AttestationStance.Dispute, true)]
+    [InlineData("w", true, true)]
+    [InlineData("ow", "00000000000AA", true)]
+    public async Task GivenAStateRowThatContradictsItsHistory_WhenTheClaimIsRecountedOrDecided_ThenItIsCorrectedFromTheHistory(string column, object wrong, bool decided)
     {
         // Arrange
         AzureAttestationStore store = new(fixture.Tables);
@@ -328,12 +488,17 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         row[column] = wrong;
         await table.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
 
-        // Act: the decision of a rebuild is not a newer one, so it changes nothing.
-        await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
-        bool recounted = await store.RecountAsync(report.ClaimId, Ct);
+        // Act: each on its own, as either alone must correct it; the decision is the one stored already.
+        if (decided)
+        {
+            await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+        }
+        else
+        {
+            (await store.RecountAsync(report.ClaimId, Ct)).ShouldBeTrue();
+        }
 
         // Assert
-        recounted.ShouldBeTrue();
         TableEntity stored = await table.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), $"~s:{report.AgentId}", cancellationToken: Ct);
         TableOperations.SameContent(stored, right).ShouldBeTrue();
         TableEntity tally = await table.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), $"~o:{report.OwnerId}", cancellationToken: Ct);
@@ -440,10 +605,12 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         // Act: generation 0 is that of an agent with no enforcement history.
         AttestationWrite corrected = await store.TryCorrectAsync(report.ClaimId, report.AgentId, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s1"), Ct);
         await store.DecideAsync(report.ClaimId, report.AgentId, true, 0, Ct);
+        AttestationCounts decided = await store.GetCountsAsync(report.ClaimId, Ct);
         await store.RecountAsync(report.ClaimId, Ct);
 
-        // Assert
+        // Assert: right before the recount, and unchanged by it.
         corrected.ShouldBe(AttestationWrite.Written);
+        decided.ShouldBe(new AttestationCounts(1, 0, 1, false));
         (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 1, false));
     }
 
@@ -458,6 +625,28 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
 
     private static async Task AlsoReportedAsync(AzureAttestationStore store, Attestation report) =>
         (await store.TryAddAsync(report, true, 0, Ct)).ShouldBe(AttestationWrite.Written);
+
+    // A counted report whose state and tallies were damaged, and a repair stopped before its second batch of three: the
+    // first restored the state, undecided, so it agrees with the history beside counts and a tally that are still wrong.
+    private async Task<Attestation> StoppedRepairAsync(AzureAttestationStore store)
+    {
+        Attestation report = await ReportedAsync(store);
+        await AddFalseTalliesAsync(report.ClaimId);
+        await fixture.Tables.Attestations.DeleteEntityAsync(report.ClaimId.ToString(), $"~s:{report.AgentId}", ETag.All, Ct);
+        await Should.ThrowAsync<StoppedException>(() => new AzureAttestationStore(StopAt(transaction: 2).Tables(fixture)).RecountAsync(report.ClaimId, Ct));
+        TableEntity state = await fixture.Tables.Attestations.GetEntityAsync<TableEntity>(report.ClaimId.ToString(), $"~s:{report.AgentId}", cancellationToken: Ct);
+        (state.GetString("ow"), state.GetInt64("g")).ShouldBe((report.OwnerId.ToString(), -1L));
+        return report;
+    }
+
+    // Stops the process, as it were, right before a transaction.
+    private static RequestProbe StopAt(int transaction) => new((_, transactions) => transactions == transaction, () => throw new StoppedException());
+
+    private async Task<int> TalliesAsync(QxId claim) =>
+        await fixture.Tables.Attestations.QueryAsync<TableEntity>(TableClient.CreateQueryFilter($"PartitionKey eq {claim.ToString()} and RowKey ge {"~o:"} and RowKey lt {"~o;"}"), cancellationToken: Ct).CountAsync(Ct);
+
+    private async Task<bool?> UnfinishedAsync(QxId claim) =>
+        (await fixture.Tables.Attestations.GetEntityAsync<TableEntity>(claim.ToString(), "~n", cancellationToken: Ct)).Value.GetBoolean("u");
 
     // Tallies of 250 owners that have no report: three batches to remove.
     private async Task AddFalseTalliesAsync(QxId claim)
@@ -478,6 +667,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     // A store whose first transaction is preceded by another writer's, after everything it reads was read.
     private AzureAttestationStore RacedStore(Func<Task> other) =>
         new(new RequestProbe((_, transactions) => transactions == 1, other).Tables(fixture));
+
+    private sealed class StoppedException : Exception;
 
     // Another writer's write before every transaction, and the time between a transaction's end and the next request.
     private sealed class BeforeEveryBatch(Func<Task> other) : HttpPipelinePolicy
