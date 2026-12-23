@@ -23,6 +23,7 @@ public sealed class ProposeLearningHandler(
     ILearningStore learnings,
     LearningStateService states,
     IQxIdGenerator ids,
+    QuotaCharger quota,
     WriteCommitter committer,
     Projector projector,
     TimeProvider timeProvider) : IRequestHandler<ProposeLearning, QxResult<WriteReceipt>>
@@ -42,6 +43,11 @@ public sealed class ProposeLearningHandler(
             {
                 return Fail(QxError.Invalid($"derived_from[{i}]", "Derive a learning only from your own retrospectives; another agent's owner can link theirs as evidence."));
             }
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Learnings, cancellationToken) is { } refusal)
+        {
+            return Fail(refusal);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
