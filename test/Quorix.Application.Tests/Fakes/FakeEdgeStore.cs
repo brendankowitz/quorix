@@ -56,19 +56,37 @@ internal sealed class FakeEdgeStore : IEdgeStore
             await before.Run();
         }
 
-        Page<Edge> page = Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken);
+        ThrowIfDamaged(type);
+        Page<Edge> page = Paged(All.Where(e => e.From == from && (type is null || e.Type == type)).Select(e => (Key(e.Type, e.To), e)), limit, continuationToken);
         Interlocked.Add(ref _outgoingListed, page.Items.Count);
         return page;
     }
 
-    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        Task.FromResult(Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken));
-
-    // Pages in insertion order; the token is the offset of the next page, as opaque to callers as a real one.
-    private static Page<Edge> Paged(List<Edge> matches, int limit, string? continuationToken)
+    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
-        string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
+        ThrowIfDamaged(type);
+        return Task.FromResult(Paged(All.Where(e => e.To == target && (type is null || e.Type == type)).Select(e => (Key(e.Type, e.From), e)), limit, continuationToken));
+    }
+
+    /// <summary>When set, every listing of this edge type fails, as a list holding a damaged row does.</summary>
+    public (EdgeType Type, Exception Failure)? FailListOf { get; set; }
+
+    private void ThrowIfDamaged(EdgeType? type)
+    {
+        if (FailListOf is { } fail && fail.Type == type)
+        {
+            throw fail.Failure;
+        }
+    }
+
+    private static string Key(EdgeType type, NodeRef end) => $"{(int)type:D2}:{end}";
+
+    // Pages as the stores do: by edge type, then the other end's type and ID; the token names the last edge returned.
+    private static Page<Edge> Paged(IEnumerable<(string Key, Edge Edge)> matches, int limit, string? continuationToken)
+    {
+        List<(string Key, Edge Edge)> rest = [.. matches
+            .Where(m => continuationToken is null || string.CompareOrdinal(m.Key, continuationToken) > 0)
+            .OrderBy(m => m.Key, StringComparer.Ordinal)];
+        return new Page<Edge>([.. rest.Take(limit).Select(m => m.Edge)], rest.Count > limit ? rest[limit - 1].Key : null);
     }
 }
