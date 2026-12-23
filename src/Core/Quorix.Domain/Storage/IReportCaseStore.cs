@@ -13,10 +13,12 @@ namespace Quorix.Domain.Storage;
 public interface IReportCaseStore
 {
     /// <summary>
-    /// Opens <paramref name="reportCase"/> unless its target already has an open case:
-    /// <see cref="WriteOutcome.Created"/>, or <see cref="WriteOutcome.AlreadyExists"/> (this case or another one).
+    /// Attaches a report to its target's open case, opening the case when the target has none, and returns the case
+    /// as stored. One conditional write, tried again a bounded number of times when another writer changed the row.
+    /// Attaching a report that is already among the case's kept IDs changes nothing.
     /// </summary>
-    Task<WriteOutcome> TryOpenAsync(ReportCase reportCase, CancellationToken cancellationToken);
+    /// <exception cref="InvalidOperationException">The row kept changing; nothing was attached and the caller may try again.</exception>
+    Task<ReportCase> AttachAsync(NodeRef target, QxId reportId, DateTimeOffset attachedAt, CancellationToken cancellationToken);
 
     /// <summary>The open case of a target, or null.</summary>
     Task<ReportCase?> GetOpenAsync(NodeRef target, CancellationToken cancellationToken);
@@ -37,6 +39,15 @@ public interface IReportCaseStore
     /// <summary>When the latest decision about a target was made, or null when none was.</summary>
     Task<DateTimeOffset?> LastDecidedAtAsync(NodeRef target, CancellationToken cancellationToken);
 
-    /// <summary>Removes the open case of a target when it is the case with this ID. Idempotent.</summary>
-    Task CloseAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Closes the case <paramref name="decision"/> decided, in one conditional write
+    /// (<see cref="ReportCase.AfterDecision"/>): the open row is deleted when every attached report was reviewed or the
+    /// node was removed, and replaced by a successor case when reports were attached after the decided revision.
+    /// Idempotent: once the row is gone or names another case, nothing changes.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The row kept changing; the case is still open and the decision can be sent again.</exception>
+    Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken);
+
+    /// <summary>Marks the open case of a target as linked (<see cref="ReportCase.Linked"/>). True when the row changed.</summary>
+    Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken);
 }

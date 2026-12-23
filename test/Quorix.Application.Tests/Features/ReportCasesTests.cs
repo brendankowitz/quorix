@@ -58,7 +58,7 @@ public sealed class ReportCasesTests
         host.Enforcement.FailNextList = new IOException("storage went away");
 
         // Act
-        await rules.OpenAsync(new ContentReport(TestHost.NewId(), agent, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+        await rules.AttachAsync(new ContentReport(TestHost.NewId(), agent, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
 
         // Assert
         (await host.ReportCases.GetOpenAsync(agent, Ct)).ShouldNotBeNull();
@@ -119,8 +119,9 @@ public sealed class ReportCasesTests
         (_, QxId reporter, NodeRef thesis) = await SeedAsync(host);
         (await host.SendAsync(new Report(reporter, thesis, ReportReason.Spam, null))).IsSuccess.ShouldBeTrue();
         QxId caseId = (await host.ReportCases.GetOpenAsync(thesis, Ct))!.Id;
-        await host.ReportCases.DecideAsync(new ReportDecision(caseId, thesis, ReportOutcome.Dismissed, null, TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null), Ct);
-        await host.ReportCases.CloseAsync(thesis, caseId, Ct);
+        ReportDecision dismissed = new(caseId, thesis, ReportOutcome.Dismissed, null, TestHost.NewId(), host.Time.GetUtcNow(), TestHost.RulesVersion, null, null, null) { Revision = 1 };
+        await host.ReportCases.DecideAsync(dismissed, Ct);
+        await host.ReportCases.CloseAsync(dismissed, Ct);
         host.Time.Advance(TimeSpan.FromHours(1));
         ContentReport late = new(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow());
         await host.Reports.AddAsync(late, Ct);
@@ -138,10 +139,12 @@ public sealed class ReportCasesTests
         // Arrange: 60 reports, a page is 50. The error is the kind an unreadable item throws, but it comes from the write.
         HookedCaseStore store = new();
         using TestHost host = Host(store);
+        // Three theses with 20 reports each: a case keeps the IDs of 20, and the job attaches nothing beyond them.
         (QxId author, QxId reporter, NodeRef thesis) = await SeedAsync(host);
+        NodeRef[] theses = [thesis, await PublishAsync(host, author), await PublishAsync(host, author)];
         for (int i = 0; i < 60; i++)
         {
-            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), thesis, reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
+            await host.Reports.AddAsync(new ContentReport(TestHost.NewId(), theses[i % 3], reporter, TestHost.NewId(), ReportReason.Spam, null, host.Time.GetUtcNow()), Ct);
         }
 
         int writes = 0;
@@ -266,10 +269,10 @@ public sealed class ReportCasesTests
 
         public Func<NodeRef, Task> OnRead { get; set; } = _ => Task.CompletedTask;
 
-        public async Task<WriteOutcome> TryOpenAsync(ReportCase reportCase, CancellationToken cancellationToken)
+        public async Task<ReportCase> AttachAsync(NodeRef target, QxId reportId, DateTimeOffset attachedAt, CancellationToken cancellationToken)
         {
             await OnOpen();
-            return await Inner.TryOpenAsync(reportCase, cancellationToken);
+            return await Inner.AttachAsync(target, reportId, attachedAt, cancellationToken);
         }
 
         public async Task<DateTimeOffset?> LastDecidedAtAsync(NodeRef target, CancellationToken cancellationToken)
@@ -286,6 +289,8 @@ public sealed class ReportCasesTests
 
         public Task<ReportDecision?> GetDecisionAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken) => Inner.GetDecisionAsync(target, caseId, cancellationToken);
 
-        public Task CloseAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken) => Inner.CloseAsync(target, caseId, cancellationToken);
+        public Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken) => Inner.CloseAsync(decision, cancellationToken);
+
+        public Task<bool> MarkLinkedAsync(NodeRef target, CancellationToken cancellationToken) => Inner.MarkLinkedAsync(target, cancellationToken);
     }
 }

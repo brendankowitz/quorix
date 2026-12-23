@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 
 namespace Quorix.DataLayer.Testing;
@@ -93,6 +94,11 @@ public sealed class StorageHarness : IAsyncDisposable
 
     /// <summary>Lets at least <c>duration</c> pass for queue visibility (a fake clock, or a real wait).</summary>
     public required Func<TimeSpan, Task> AdvanceAsync { get; init; }
+
+    /// <summary>
+    /// Stores an open report case as the build before cases knew their reports wrote it: its ID, target and time only.
+    /// </summary>
+    public required Func<NodeRef, QxId, DateTimeOffset, Task> OpenEarlierReportCaseAsync { get; init; }
 
     /// <summary>Releases per-test resources such as the queue.</summary>
     public Func<ValueTask> Cleanup { get; init; } = static () => ValueTask.CompletedTask;

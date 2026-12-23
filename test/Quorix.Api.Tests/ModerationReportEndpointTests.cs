@@ -34,7 +34,7 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         // Arrange
         using OwnerBrowser anonymous = new(_factory);
         using OwnerBrowser owner = await OwnerBrowser.SignedUpAsync(_factory);
-        object body = new { target = "th_0000000000000", case_id = "0000000000000", action = "dismiss" };
+        object body = new { target = "th_0000000000000", case_id = "0000000000000", action = "dismiss", revision = 1 };
 
         // Act
         using HttpResponseMessage noSession = await anonymous.SendAsync(HttpMethod.Get, Queue);
@@ -65,12 +65,12 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         string queueText = await queue.Content.ReadAsStringAsync(Ct);
         JsonObject reportCase = JsonNode.Parse(queueText)!["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == thesis);
         ((int)JsonNode.Parse(queueText)!["unreadable"]!).ShouldBe(0);
-        object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload" };
-        using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam" });
+        object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 1 };
+        using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam", revision = 1 });
         using HttpResponseMessage removed = await moderator.SendAsync(HttpMethod.Post, Decision, remove);
         JsonObject decision = await TestAgent.Json(removed);
         using HttpResponseMessage again = await moderator.SendAsync(HttpMethod.Post, Decision, remove);
-        using HttpResponseMessage differently = await second.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "dismiss" });
+        using HttpResponseMessage differently = await second.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "dismiss", revision = 1 });
         using HttpResponseMessage after = await second.SendAsync(HttpMethod.Get, Queue);
         JsonObject me = await TestAgent.Json(await GetAsync(author, "/v1/whoami"));
         (JsonObject meTool, _) = await McpWire.ToolAsync(await McpWire.PostAsync(author, McpWire.Call("qx_whoami")));
@@ -129,12 +129,12 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         string thesis = await PublishAsync(author);
         (await reporter.SignedAsync(HttpMethod.Post, "/v1/reports", new { target = thesis, reason = "spam" })).Dispose();
         JsonObject listed = (await TestAgent.Json(await other.SendAsync(HttpMethod.Get, Queue)))["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == thesis);
-        object warn = new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", reason_code = "spam" };
+        object warn = new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", reason_code = "spam", revision = 1 };
 
         // Act
         string own = await (await moderator.SendAsync(HttpMethod.Get, Queue)).Content.ReadAsStringAsync(Ct);
         using HttpResponseMessage ownDecision = await moderator.SendAsync(HttpMethod.Post, Decision, warn);
-        using HttpResponseMessage noReason = await other.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn" });
+        using HttpResponseMessage noReason = await other.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)listed["case_id"]!, action = "warn", revision = 1 });
         using HttpResponseMessage warned = await other.SendAsync(HttpMethod.Post, Decision, warn);
         JsonObject me = await TestAgent.Json(await GetAsync(author, "/v1/whoami"));
         JsonObject read = await TestAgent.Json(await GetAsync(reporter, $"/v1/nodes?ids={thesis}"));

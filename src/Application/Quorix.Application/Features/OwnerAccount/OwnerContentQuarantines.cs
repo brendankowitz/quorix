@@ -181,7 +181,10 @@ public sealed partial class OwnerContentQuarantines(
             return null;
         }
 
-        PublicAuthor? visible = await visibility.AuthorAsync(agent.Id, cancellationToken);
+        // The author as public reads decide it: a thesis or retrospective also stays hidden while the removal of
+        // its thesis hides the symbol it repeats.
+        visibility.Remember(pointer.Subject, history);
+        PublicAuthor? visible = await nodes.AuthorAsync(node, cancellationToken);
         bool textVisible = visible is not null
             && (node.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(visible, filed.OwnerId, cancellationToken))
             && !visibility.IsWithheld(visible, history);
