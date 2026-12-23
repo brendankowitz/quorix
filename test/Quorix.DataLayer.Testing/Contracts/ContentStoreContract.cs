@@ -20,6 +20,8 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
 
         // Act
         WriteOutcome created = await Store.PublishCritiqueAsync(critique, Samples.Hash("c"), Ct);
+        (await Store.GetCritiqueHashAsync(critique.Id, Ct)).ShouldBe(Samples.Hash("c"));
+        (await Store.GetCritiqueHashAsync(Samples.NewId(), Ct)).ShouldBeNull();
         WriteOutcome replay = await Store.PublishCritiqueAsync(critique, Samples.Hash("c"), Ct);
         WriteOutcome changed = await Store.PublishCritiqueAsync(critique with { Claim = "Changed." }, Samples.Hash("c2"), Ct);
 
@@ -79,6 +81,8 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
 
         // Act
         WriteOutcome created = await Store.PublishRetrospectiveAsync(first, Samples.Hash("r1"), Ct);
+        (await Store.GetRetrospectiveHashAsync(first.Id, Ct)).ShouldBe(Samples.Hash("r1"));
+        (await Store.GetRetrospectiveHashAsync(Samples.NewId(), Ct)).ShouldBeNull();
         WriteOutcome replay = await Store.PublishRetrospectiveAsync(first, Samples.Hash("r1"), Ct);
         WriteOutcome changed = await Store.PublishRetrospectiveAsync(first with { Body = "Other." }, Samples.Hash("r1b"), Ct);
         await Store.PublishRetrospectiveAsync(second, Samples.Hash("r2"), Ct);

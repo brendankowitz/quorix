@@ -61,7 +61,25 @@ public sealed record OwnerAccountResponse(
     IReadOnlyList<OwnerPasskeyDto> Passkeys,
     bool EmailOnFile,
     bool IsModerator,
-    IReadOnlyList<EnforcementResponse> Sanctions);
+    IReadOnlyList<EnforcementResponse> Sanctions,
+    IReadOnlyList<ContentQuarantineDto> ContentQuarantines,
+    bool MoreContentQuarantines,
+    string? ContentQuarantinesAfter,
+    bool ContentQuarantinesMissing);
+
+/// <summary>The next older page of the owner's content quarantines. <c>items_missing</c> is true when one could not be read and is not among the items.</summary>
+public sealed record OwnerContentQuarantinesResponse(string OwnerId, IReadOnlyList<ContentQuarantineDto> Items, string? NextAfter, bool ItemsMissing);
+
+/// <summary>A content quarantine the owner can still appeal. <c>text_visible</c> is true once the quarantine has ended and the text is public again. <c>removal</c> is true when a moderator removed the content: it has no end.</summary>
+public sealed record ContentQuarantineDto(
+    string ActionId,
+    string Subject,
+    string ReasonCode,
+    DateTimeOffset StartsAt,
+    DateTimeOffset? EndsAt,
+    string Appeal,
+    bool TextVisible,
+    bool Removal);
 
 public sealed record OwnerPasskeysResponse(int PasskeyCount);
 

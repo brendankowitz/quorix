@@ -71,7 +71,10 @@ public sealed class PublishStrategyHandler(
                 hash,
                 now,
                 ct => strategies.PublishAsync(strategy, hash, ct),
-                ct => projector.ProjectStrategyAsync(strategy, ct)),
+                ct => projector.ProjectStrategyAsync(strategy, ct))
+            {
+                AuthorAgentId = strategy.AgentId,
+            },
             cancellationToken);
         return result is { IsSuccess: false, Error.Code: QxErrorCodes.Conflict } && request.Amends is not null
             ? Fail(QxError.Conflict("This strategy was amended at the same time; read the latest version and amend that."))

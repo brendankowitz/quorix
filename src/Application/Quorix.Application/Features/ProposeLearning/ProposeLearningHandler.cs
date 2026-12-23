@@ -72,7 +72,10 @@ public sealed class ProposeLearningHandler(
                     hash,
                     now,
                     ct => learnings.PublishAsync(learning, hash, ct),
-                    ProjectAsync),
+                    ProjectAsync)
+                {
+                    AuthorAgentId = learning.AgentId,
+                },
                 cancellationToken);
         }
         catch (InvalidOperationException) when (refreshError is not null)

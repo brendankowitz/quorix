@@ -7,7 +7,9 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Appeals;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ModerationReports;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
@@ -163,6 +165,42 @@ public sealed class InstrumentRemovalTests
         InstrumentListed listed = (await host.SendAsync(new ProposeInstrument(world.Reader, "ASX", Symbol, "Another name", null))).Value;
         (listed.Created, listed.Node).ShouldBe((false, world.Instrument));
         (await host.SendAsync(new PublishThesis(world.Author, Bhp, host.Thesis(await host.SeedStrategyAsync(world.Author, world.AuthorOwner))))).IsSuccess.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenARemovedInstrument_WhenItsProposersOwnerAndAModeratorLookForIt_ThenItIsListedForAppealAndItsWordingCanBeRead()
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId removal = (await world.RemoveAsync()).RemovalId!.Value;
+
+        // Act
+        ContentQuarantineListing listed = (await host.SendAsync(new GetOwnerAccount(world.ProposerOwner))).Value.ContentQuarantines.ShouldHaveSingleItem();
+        IReadOnlyList<ContentQuarantineListing> others = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.ContentQuarantines;
+        QxResult<QuarantinedContent> shown = await host.SendAsync(new GetQuarantinedContent(world.Instrument, removal));
+
+        // Assert
+        (listed.ActionId, listed.Subject, listed.Removal, listed.TextVisible).ShouldBe((removal, world.Instrument, true, false));
+        others.ShouldBeEmpty("the authors of theses on it carry no sanction");
+        shown.IsSuccess.ShouldBeTrue(shown.Error?.ToString());
+        shown.Value.Texts.Select(t => (t.Field, t.Text.Text)).ShouldBe([("symbol", "ASX:BHP"), ("name", Name)]);
+    }
+
+    [Fact]
+    public async Task GivenARemovedInstrumentWithNoPointerUnderItsProposer_WhenThePointerRebuildRuns_ThenTheOwnerFindsIt()
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        EnforcementAction removal = await host.ApplySanctionAsync(new SanctionDecision(world.Instrument, SanctionStep.ContentRemoval, "injection_payload", [world.Instrument], DecisionMaker.Human, [world.Moderator], null));
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildQuarantinePointers());
+
+        // Assert
+        run.Value.Processed.ShouldBe(1);
+        (await host.SendAsync(new GetOwnerAccount(world.ProposerOwner))).Value.ContentQuarantines.ShouldHaveSingleItem().ActionId.ShouldBe(removal.Id);
     }
 
     [Fact]

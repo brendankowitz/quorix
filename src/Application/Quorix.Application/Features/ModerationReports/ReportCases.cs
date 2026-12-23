@@ -31,12 +31,17 @@ public sealed class ReportCases(IReportCaseStore cases, IAgentStore agents, Enfo
 
     /// <summary>
     /// True when the reported node is the moderator's own case: their agent, content one of their agents wrote, or
-    /// content filed under their account. Such a case is hidden from them and they cannot decide it.
+    /// content filed under their account. Such a case is hidden from them and they cannot decide it. Null when the
+    /// node or its author's agent row cannot be read: whose case it is cannot be told, so it may be anyone's own, and
+    /// no moderator is shown it or decides it until it can.
     /// </summary>
-    public async Task<bool> IsOwnAsync(QxId moderatorId, NodeSnapshot snapshot, CancellationToken cancellationToken)
+    public async Task<bool?> IsOwnAsync(QxId moderatorId, NodeSnapshot? snapshot, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(snapshot);
-        return snapshot.OwnerId == moderatorId
-            || (await agents.GetAsync(snapshot.AuthorAgentId, cancellationToken))?.Value.OwnerId == moderatorId;
+        if (snapshot is null || await agents.GetAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+        {
+            return null;
+        }
+
+        return snapshot.OwnerId == moderatorId || author.Value.OwnerId == moderatorId;
     }
 }

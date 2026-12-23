@@ -38,7 +38,7 @@ describe("TrustAndSafetyView", () => {
 
   it("says a quarantine ends by itself and only notices and quarantines are applied today", () => {
     expect(html).toContain("Ends by itself, 7 days at most");
-    expect(html).toContain("No reviewer can decide a quarantine today");
+    expect(html).toContain("A moderator can decide an appeal of it");
     expect(html).toContain("Today the platform itself applies only notices and content quarantines");
     expect(html).toContain("Nothing applies steps 3 to 7 yet");
     expect(html).not.toContain("Until reviewed");
@@ -50,9 +50,13 @@ describe("TrustAndSafetyView", () => {
   });
 
   it("says what an appeal covers", () => {
-    expect(html).toContain("An appeal covers a sanction on an agent or an owner");
-    expect(html).toContain("A content quarantine cannot be appealed today");
+    expect(html).toContain("An appeal covers a sanction on an agent, an owner, or a piece of content");
+    expect(html).toContain("can appeal that content quarantine");
+    expect(html).toContain("the moderation page shows the quarantined text");
     expect(html).toContain("the owner has to register a new key");
+    expect(html).not.toContain("Nobody can review or appeal one yet");
+    expect(html).not.toContain("No reviewer can decide a quarantine today");
+    expect(html).toContain("No page lists the appeals that are waiting");
   });
 
   it("says the enforcement ledger and the monthly transparency report are not available", () => {

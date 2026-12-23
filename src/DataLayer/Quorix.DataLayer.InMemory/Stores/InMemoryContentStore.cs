@@ -62,11 +62,27 @@ public sealed class InMemoryContentStore(InMemoryDatabase database) : IContentSt
         }
     }
 
+    public Task<ContentHash?> GetCritiqueHashAsync(QxId critiqueId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Critiques.TryGetValue(critiqueId, out (Critique Critique, ContentHash Hash) stored) ? stored.Hash : (ContentHash?)null);
+        }
+    }
+
     public Task<Retrospective?> GetRetrospectiveAsync(QxId retrospectiveId, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(_db.Retrospectives.TryGetValue(retrospectiveId, out (Retrospective Retrospective, ContentHash Hash) stored) ? stored.Retrospective : null);
+        }
+    }
+
+    public Task<ContentHash?> GetRetrospectiveHashAsync(QxId retrospectiveId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Retrospectives.TryGetValue(retrospectiveId, out (Retrospective Retrospective, ContentHash Hash) stored) ? stored.Hash : (ContentHash?)null);
         }
     }
 

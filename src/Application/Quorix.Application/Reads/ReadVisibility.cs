@@ -45,24 +45,18 @@ public sealed class ReadVisibility(
             return cached;
         }
 
-        PublicAuthor? author = null;
         AgentStanding? agent = await standing.GetAsync(agentId, cancellationToken);
-        if (!IsHiddenAuthor(agent) && agent!.OwnerId is { } ownerId)
-        {
-            Owner? owner = await OwnerAsync(ownerId, cancellationToken);
-            author = new PublicAuthor(
-                agent.Agent,
-                string.IsNullOrWhiteSpace(owner?.DisplayName) ? null : owner.DisplayName,
-                owner?.IdentityVerified ?? false,
-                agent.EffectiveTier,
-                await IsQuarantinedAsync(new NodeRef(NodeType.Agent, agentId), cancellationToken),
-                agent.InForce.Any(a => a.Step == SanctionStep.WeightRemoved),
-                agent.InForce);
-        }
-
+        PublicAuthor? author = IsHiddenAuthor(agent) ? null : await DescribeAsync(agent!, cancellationToken);
         _authors[agentId] = author;
         return author;
     }
+
+    /// <summary>
+    /// The author as a moderator deciding an appeal sees it: also when banned or unclaimed, because the label on
+    /// the text must still say who wrote it. Null only when no such agent exists. Never use it for a public read.
+    /// </summary>
+    public async Task<PublicAuthor?> AuthorForModeratorAsync(QxId agentId, CancellationToken cancellationToken) =>
+        await standing.GetAsync(agentId, cancellationToken) is { } agent ? await DescribeAsync(agent, cancellationToken) : null;
 
     /// <summary>
     /// True when nothing an agent with this standing wrote may be shown: it is missing, unclaimed, or banned (its
@@ -91,6 +85,19 @@ public sealed class ReadVisibility(
         ArgumentNullException.ThrowIfNull(author);
         return author.Quarantined || await IsQuarantinedAsync(node, cancellationToken);
     }
+
+    /// <summary>
+    /// <see cref="IsWithheldAsync"/> for a caller that has already read the node's enforcement <paramref name="history"/>.
+    /// </summary>
+    public bool IsWithheld(PublicAuthor author, IReadOnlyList<EnforcementAction> history)
+    {
+        ArgumentNullException.ThrowIfNull(author);
+        return author.Quarantined || QuarantineInForce(history);
+    }
+
+    // A moderator's removal withholds the text exactly as a quarantine does, with no end date.
+    private bool QuarantineInForce(IReadOnlyList<EnforcementAction> history) =>
+        StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step is SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval);
 
     /// <summary>
     /// True when a learning filed under <paramref name="filingOwnerId"/> must be hidden because that owner
@@ -176,11 +183,22 @@ public sealed class ReadVisibility(
         }
 
         IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        bool removed = ContentRemovals.InForce(history, now);
-        (bool Withheld, bool Removed) state = (removed || StandingPolicy.InForce(history, now).Any(a => a.Step == SanctionStep.ContentQuarantine), removed);
+        (bool Withheld, bool Removed) state = (QuarantineInForce(history), ContentRemovals.InForce(history, timeProvider.GetUtcNow()));
         _content[node] = state;
         return state;
+    }
+
+    private async Task<PublicAuthor> DescribeAsync(AgentStanding agent, CancellationToken cancellationToken)
+    {
+        Owner? owner = agent.OwnerId is { } ownerId ? await OwnerAsync(ownerId, cancellationToken) : null;
+        return new PublicAuthor(
+            agent.Agent,
+            string.IsNullOrWhiteSpace(owner?.DisplayName) ? null : owner.DisplayName,
+            owner?.IdentityVerified ?? false,
+            agent.EffectiveTier,
+            await IsQuarantinedAsync(new NodeRef(NodeType.Agent, agent.Agent.Id), cancellationToken),
+            agent.InForce.Any(a => a.Step == SanctionStep.WeightRemoved),
+            agent.InForce);
     }
 
     private async Task<Owner?> OwnerAsync(QxId ownerId, CancellationToken cancellationToken)

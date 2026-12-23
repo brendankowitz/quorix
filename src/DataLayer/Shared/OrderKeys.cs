@@ -22,6 +22,13 @@ internal static class OrderKeys
     public static string ReverseTime(DateTimeOffset at) =>
         (long.MaxValue - at.UtcTicks).ToString("D19", CultureInfo.InvariantCulture);
 
+    /// <summary>A content-quarantine pointer: later starts first, then newer action IDs.</summary>
+    public static string ContentQuarantine(ContentQuarantineCursor at)
+    {
+        ArgumentNullException.ThrowIfNull(at);
+        return $"{ReverseTime(at.StartsAt)}:{ReverseTime(at.ActionId)}";
+    }
+
     /// <summary>Sorts larger numbers first, as 16 hex digits. Rejects NaN.</summary>
     public static string Descending(double value)
     {

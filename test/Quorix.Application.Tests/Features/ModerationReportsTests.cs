@@ -198,8 +198,10 @@ public sealed class ModerationReportsTests
         QxResult<EnforcementAction> overturned = await host.SendAsync(new DecideAppeal(TestHost.NewId(), world.Thesis, removalId, Overturn: true));
 
         // Assert
-        account.Sanctions.Select(s => s.Step).ShouldBe([SanctionStep.Notice, SanctionStep.ContentRemoval], ignoreOrder: true);
-        account.Sanctions.Single(s => s.Step == SanctionStep.ContentRemoval).Id.ShouldBe(removalId, "the owner appeals by this ID");
+        account.Sanctions.ShouldHaveSingleItem().Step.ShouldBe(SanctionStep.Notice);
+        ContentQuarantineListing listed = account.ContentQuarantines.ShouldHaveSingleItem();
+        (listed.ActionId, listed.Subject, listed.Removal, listed.ReasonCode, listed.EndsAt, listed.Appeal, listed.TextVisible)
+            .ShouldBe((removalId, world.Thesis, true, "injection_payload", null, AppealState.None, false), "the owner finds the removal where content quarantines are listed, and appeals by this ID");
         stranger.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
         appealed.IsSuccess.ShouldBeTrue(appealed.Error?.ToString());
         same.Error!.Code.ShouldBe(QxErrorCodes.Forbidden, "the moderator who removed it cannot decide its appeal");
@@ -208,7 +210,72 @@ public sealed class ModerationReportsTests
         (await world.ReadAsync()).UntrustedText!.Text["summary"].ShouldBe(Summary);
         (await host.SendAsync(new WhoAmI(world.Author))).Value.Sanctions.ShouldBeEmpty();
         host.Enforcement.All.Count(a => a.Step == SanctionStep.Notice).ShouldBe(1, "the notice stays in the history; nothing was written to end it");
-        (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.Sanctions.Single(s => s.Step == SanctionStep.ContentRemoval).Appeal.ShouldBe(AppealState.Overturned);
+        ContentQuarantineListing after = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.ContentQuarantines.ShouldHaveSingleItem();
+        (after.Appeal, after.TextVisible).ShouldBe((AppealState.Overturned, true));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealedRemoval_WhenAModeratorOpensIt_ThenTheRemovedTextIsShownAsItIsForAQuarantine()
+    {
+        // Arrange
+        using TestHost host = new();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        QxId removalId = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value.RemovalId!.Value;
+        (await host.SendAsync(new RequestAppeal(world.AuthorOwner, world.Thesis, removalId))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<QuarantinedContent> shown = await host.SendAsync(new GetQuarantinedContent(world.Thesis, removalId));
+
+        // Assert
+        shown.IsSuccess.ShouldBeTrue(shown.Error?.ToString());
+        shown.Value.Action.Step.ShouldBe(SanctionStep.ContentRemoval);
+        shown.Value.Texts.Single(t => t.Field.EndsWith("summary", StringComparison.Ordinal)).Text.Text.ShouldBe(Summary);
+    }
+
+    [Fact]
+    public async Task GivenARemovalWithNoPointerUnderItsAuthor_WhenThePointerRebuildRuns_ThenTheOwnerFindsItOnTheAccount()
+    {
+        // Arrange: the removal is recorded and the server stopped before the pointer was written.
+        using TestHost host = new();
+        World world = await World.CreateAsync(host);
+        EnforcementAction removal = await host.ApplySanctionAsync(new SanctionDecision(world.Thesis, SanctionStep.ContentRemoval, "injection_payload", [world.Thesis], DecisionMaker.Human, [world.Moderator], null));
+        IReadOnlyList<ContentQuarantineListing> before = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.ContentQuarantines;
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildQuarantinePointers());
+
+        // Assert
+        before.ShouldBeEmpty();
+        run.Value.Processed.ShouldBe(1);
+        ContentQuarantineListing listed = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value.ContentQuarantines.ShouldHaveSingleItem();
+        (listed.ActionId, listed.Removal).ShouldBe((removal.Id, true));
+    }
+
+    [Fact]
+    public async Task GivenAReportedNodeWhoseAuthorCannotBeRead_WhenAnyModeratorReadsOrDecidesTheCase_ThenItIsLeftOutAndRefusedForAll()
+    {
+        // Arrange: whose content it is cannot be told, so it may be the moderator's own.
+        using TestHost host = new();
+        World world = await World.CreateAsync(host);
+        Thesis stored = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!;
+        Thesis orphan = stored with { Id = TestHost.NewId(), AgentId = TestHost.NewId() };
+        await host.Theses.PublishAsync(orphan, ContentHash.Of("{}"u8), Ct);
+        NodeRef target = new(NodeType.Thesis, orphan.Id);
+        QxId caseId = TestHost.NewId();
+        await host.ReportCases.TryOpenAsync(new ReportCase(caseId, target, host.Time.GetUtcNow()), Ct);
+
+        // Act
+        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
+        QxResult<ReportDecision> dismissed = await host.SendAsync(new DecideReportCase(world.Moderator, target, caseId, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> removed = await host.SendAsync(new DecideReportCase(TestHost.NewId(), target, caseId, ReportOutcome.Removed, "spam"));
+
+        // Assert
+        queue.Cases.ShouldBeEmpty();
+        dismissed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        removed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        (await host.ReportCases.GetOpenAsync(target, Ct)).ShouldNotBeNull("the case waits until its author can be read");
+        host.Enforcement.All.ShouldBeEmpty();
     }
 
     [Fact]

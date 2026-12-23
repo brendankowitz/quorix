@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using Quorix.Application.Appeals;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -41,11 +42,7 @@ public static class RemovalNotices
         }
 
         IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
-        EnforcementAction? current = history.FirstOrDefault(a => a.Id == removalId);
-        while (current is not null && history.FirstOrDefault(a => a.Supersedes == current.Id) is { } newer)
-        {
-            current = newer;
-        }
+        EnforcementAction? current = ContentQuarantineLinks.Current(history, removalId);
 
         return current;
     }

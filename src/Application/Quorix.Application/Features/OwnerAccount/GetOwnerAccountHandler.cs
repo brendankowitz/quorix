@@ -2,7 +2,6 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
-using Quorix.Application.Enforcement;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
@@ -11,13 +10,16 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.OwnerAccount;
 
-/// <summary>
-/// Reads the owner, its agents (an owner holds a handful) and the enforcement history of each. A removal of content
-/// one of its agents wrote is recorded against the content, so it is found through the notice the agent got
-/// (<see cref="RemovalNotices"/>) and listed with its current appeal state, where the owner can appeal it.
-/// </summary>
-public sealed class GetOwnerAccountHandler(IOwnerStore owners, IAgentStore agents, IEnforcementStore enforcement, EnforcementHistoryReader histories) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
+/// <summary>Reads the owner, its agents (an owner holds a handful) and the enforcement history of each.</summary>
+public sealed class GetOwnerAccountHandler(
+    IOwnerStore owners,
+    IAgentStore agents,
+    IEnforcementStore enforcement,
+    OwnerContentQuarantines content) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
 {
+    /// <summary>The most content quarantines the account page shows.</summary>
+    public const int MaxContentQuarantines = OwnerContentQuarantines.PageSize;
+
     public async Task<QxResult<OwnerAccountView>> HandleAsync(GetOwnerAccount request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -34,17 +36,14 @@ public sealed class GetOwnerAccountHandler(IOwnerStore owners, IAgentStore agent
             sanctions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken));
         }
 
-        foreach (EnforcementAction notice in sanctions.ToArray())
-        {
-            if (await RemovalNotices.RemovalAsync(histories, notice, cancellationToken) is { } removal)
-            {
-                sanctions.Add(removal);
-            }
-        }
-
+        OwnerContentQuarantinePage page = await content.ReadAsync(mine, after: null, cancellationToken);
         return QxResult.Success(new OwnerAccountView(
             owner,
             [.. mine],
-            [.. sanctions.OrderByDescending(s => s.Id)]));
+            [.. sanctions.OrderByDescending(s => s.Id)],
+            [.. page.Items],
+            page.NextAfter is not null,
+            page.NextAfter,
+            page.ItemsMissing));
     }
 }

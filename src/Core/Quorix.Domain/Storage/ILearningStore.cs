@@ -16,6 +16,9 @@ public interface ILearningStore
     /// <summary>Reads a learning, or null.</summary>
     Task<Learning?> GetAsync(QxId learningId, CancellationToken cancellationToken);
 
+    /// <summary>The hash the learning was accepted with, or null when it or its hash is absent. Reads only the stored hash.</summary>
+    Task<ContentHash?> GetHashAsync(QxId learningId, CancellationToken cancellationToken);
+
     /// <summary>
     /// One page of every stored learning, in no set order, for the rebuild jobs. A page may be empty while a token is
     /// returned. Storage contract: a filtered scan of the head rows, so a page costs one service call.

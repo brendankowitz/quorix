@@ -44,6 +44,25 @@ public sealed class AzureStrategyStore(StorageTables tables) : IStrategyStore
             : null;
     }
 
+    public async Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        string partitionKey = StorageKeys.ObjectPartition(strategyId);
+        if (version is null)
+        {
+            TableEntity? head = await _tables.Strategies.GetAsync(partitionKey, StorageKeys.Head, ["v"], cancellationToken);
+            if (head is null)
+            {
+                return null;
+            }
+
+            version = Values.Int(head, "v");
+        }
+
+        return await _tables.Strategies.GetAsync(partitionKey, StorageKeys.VersionRow(version.Value), ["h"], cancellationToken) is { } row
+            ? Values.OptionalHash(row, "h")
+            : null;
+    }
+
     public async Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(contextHash);

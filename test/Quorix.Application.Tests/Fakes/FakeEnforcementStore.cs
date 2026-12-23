@@ -93,6 +93,36 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         }
     }
 
+    /// <summary>How many empty pages <see cref="ListAllAsync"/> still returns before the stored actions.</summary>
+    public int EmptyPages { get; set; }
+
+    /// <summary>The most actions one <see cref="ListAllAsync"/> page holds, whatever the caller asks for.</summary>
+    public int ListAllPageCap { get; set; } = int.MaxValue;
+
+    /// <summary>How many <see cref="ListAllAsync"/> calls ran.</summary>
+    public int ListAllReads { get; private set; }
+
+    /// <summary>An action whose row <see cref="ListAllAsync"/> returns as damaged.</summary>
+    public QxId? DamagedAction { get; set; }
+
+    public Task<Page<StoredEnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ListAllReads++;
+        if (EmptyPages > 0 && continuationToken is null or "empty")
+        {
+            EmptyPages--;
+            return Task.FromResult(new Page<StoredEnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty"));
+        }
+
+        string? token = continuationToken == "after-empty" ? null : continuationToken;
+        EnforcementAction[] matching = [.. All];
+        int offset = token is null ? 0 : int.Parse(token, System.Globalization.CultureInfo.InvariantCulture);
+        StoredEnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))
+            .Select(a => new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a.Id == DamagedAction ? null : a))];
+        int next = offset + items.Length;
+        return Task.FromResult(new Page<StoredEnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
+
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {

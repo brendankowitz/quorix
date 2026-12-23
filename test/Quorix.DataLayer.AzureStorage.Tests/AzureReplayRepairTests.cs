@@ -5,6 +5,7 @@ using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Quorix.Application.Appeals;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.ReplayAcceptedWrite;
@@ -131,7 +132,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
         EnforcementService enforcement = new(
-            storage.Enforcement, storage.Agents, storage.Owners, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
+            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, new ContentAuthors(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments), new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         StandingReader standing = new(storage.Agents, new EnforcementHistoryReader(storage.Enforcement), clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
@@ -145,6 +146,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Log,
             storage.Accepted,
             enforcement,
+            storage.ContentQuarantines,
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);

@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { wholeMinutes } from "./ModerationPanel";
+import { showStillCurrent, wholeMinutes } from "./ModerationPanel";
+
+describe("showStillCurrent", () => {
+  it("ignores a Show that answers after the decision advanced the request", () => {
+    const asked = 4;
+    const afterDecision = asked + 1;
+    expect(showStillCurrent(asked, asked)).toBe(true);
+    expect(showStillCurrent(asked, afterDecision)).toBe(false);
+  });
+});
 
 describe("wholeMinutes", () => {
   it.each([
