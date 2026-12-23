@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.Text.Json;
 using Autofac;
 using Microsoft.Extensions.Logging;
@@ -368,13 +369,96 @@ public sealed class EnforcementListViewTests
     {
         using TestHost host = new();
         await RecordAsync(host, SanctionStep.AgentBan, null);
-        host.Time.Advance(EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(7) + GetEnforcementViewHandler.SettleTime - TimeSpan.FromTicks(1) - host.Time.GetUtcNow());
+        DateTimeOffset closes = new(2026, 3, 9, 0, 10, 0, TimeSpan.Zero);
+        host.Time.Advance(closes.AddTicks(-1) - host.Time.GetUtcNow());
 
         IReadOnlyList<EnforcementListItem> before = (await ReadAsync(host)).Items;
         host.Time.Advance(TimeSpan.FromTicks(1));
         IReadOnlyList<EnforcementListItem> after = (await ReadAsync(host)).Items;
 
         (before.Count, after.Count).ShouldBe((0, 1));
+    }
+
+    [Fact]
+    public async Task GivenAWeekWithMoreRowsThanAreCounted_WhenLateRowsArrive_ThenTheyPushOutNoOwner()
+    {
+        // Arrange: a hundred rows on time. The third suspended owner comes late among them.
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MaxWeekRows; i++)
+        {
+            await PlaceAsync(host, i is 0 or 1 or 75 ? SanctionStep.Suspension : SanctionStep.Notice, minute: 1_000 + (2 * i));
+        }
+
+        NextWeek(host);
+        string before = JsonSerializer.Serialize((await ReadAllAsync(host)).Select(p => p.Items));
+
+        // Act and assert: late rows land before them and among them, at last more than one read holds.
+        for (int late = 0; late < 120; late++)
+        {
+            await PlaceAsync(host, SanctionStep.Notice, minute: late % 2 == 0 ? late : 1_000 + late, week: FirstWeek);
+            if (late is 0 or 1 or 50 or 119)
+            {
+                JsonSerializer.Serialize((await ReadAllAsync(host)).Select(p => p.Items)).ShouldBe(before);
+            }
+        }
+
+        before.ShouldContain("suspension");
+    }
+
+    [Fact]
+    public async Task GivenMoreLateRowsThanTheReadsHold_WhenOwnersAreCounted_ThenTheReadsAreBoundedAndTheDetailsWithheld()
+    {
+        // Arrange: one row that shows, then more waiting rows than the reads of a week hold, then two more owners.
+        using TestHost host = new();
+        int waiting = GetEnforcementViewHandler.MaxWeekReads * GetEnforcementViewHandler.MaxWeekRows;
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 0);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: waiting + 1);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: waiting + 2);
+        NextWeek(host);
+        for (int i = 1; i <= waiting; i++)
+        {
+            await PlaceAsync(host, SanctionStep.Suspension, minute: i, week: FirstWeek);
+        }
+
+        host.EnforcementList.Reads.Clear();
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.ShouldBe([Withheld(FirstWeek)]);
+        host.EnforcementList.Reads.Count.ShouldBe(GetEnforcementViewHandler.MaxPages + GetEnforcementViewHandler.MaxWeekReads);
+    }
+
+    [Fact]
+    public async Task GivenShownRowsBeforeManyFailedOnes_WhenTheLookupsRunOut_ThenTheCursorNamesTheLastItemShown()
+    {
+        // Arrange
+        using TestHost host = new();
+        for (int i = 0; i < 3; i++)
+        {
+            await PlaceAsync(host, SanctionStep.Suspension, minute: i);
+        }
+
+        for (int i = 0; i < GetEnforcementViewHandler.MaxScanned + 10; i++)
+        {
+            await PlaceAsync(host, SanctionStep.Suspension, minute: 100 + i, recorded: false);
+        }
+
+        await PlaceAsync(host, SanctionStep.AgentBan, minute: 1_000);
+        DateTimeOffset decided = host.Time.GetUtcNow();
+        NextWeek(host);
+
+        // Act: one more failed row, just behind the items shown, shifts every row that is only looked up.
+        EnforcementView before = await ReadAsync(host);
+        await PlaceAsync(host, SanctionStep.Suspension, minute: 50, recorded: false, week: FirstWeek, listedAt: decided);
+        EnforcementView after = await ReadAsync(host);
+
+        // Assert
+        before.Items.Count.ShouldBe(3);
+        before.NextCursor.ShouldNotBeNull();
+        JsonSerializer.Serialize(after.ValidatorForm).ShouldBe(JsonSerializer.Serialize(before.ValidatorForm));
+        (await ReadAllAsync(host)).SelectMany(p => p.Items).Count().ShouldBe(4);
     }
 
     [Fact]
@@ -516,6 +600,21 @@ public sealed class EnforcementListViewTests
         }
 
         return action;
+    }
+
+    // Lists an action at a known place: a higher minute comes later in the ledger. Its week is this one unless given.
+    private static async Task PlaceAsync(TestHost host, SanctionStep step, int minute, bool recorded = true, string? week = null, DateTimeOffset? listedAt = null)
+    {
+        DateTimeOffset start = week is null
+            ? EnforcementListOrder.WeekOf(host.Time.GetUtcNow())
+            : DateTimeOffset.ParseExact(week, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
+        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step, null, start);
+        await host.EnforcementList.TryAddAsync(
+            new(QxId.Create(start.AddDays(6).AddMinutes(-minute).ToUnixTimeMilliseconds(), 0, 0), 0, action.Id, action.Subject, step, TestHost.NewId(), listedAt ?? host.Time.GetUtcNow()), Ct);
+        if (recorded)
+        {
+            await host.Enforcement.AppendAsync(action, Ct);
+        }
     }
 
     private static async Task ListAsync(TestHost host, EnforcementAction action, QxId? ownerId, DateTimeOffset listedAt)
