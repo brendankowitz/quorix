@@ -1316,25 +1316,29 @@ public sealed class ContentQuarantineAppealTests
         logger.Entries.ShouldAllBe(entry => entry.EventId.Id == 3051 && entry.Message.Contains(action.Subject.ToString()));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GivenAPointerReadThatFails_WhenTheOwnerReadsTheAccount_ThenOnlyAFailureOfTheDataIsIsolated(bool storageFault)
+    [Fact]
+    public async Task GivenAMalformedPointerRow_WhenTheOwnerReadsTheAccount_ThenTheAccountIsShownAndTheListSaysItIsIncomplete()
     {
-        Exception failure = storageFault ? new IOException("The storage call failed.") : new InvalidDataException("Property 's' is malformed.");
-        using TestHost host = new(builder => builder.RegisterInstance(new FailingPointerStore(failure)).As<IContentQuarantineStore>());
+        using TestHost host = new(builder => builder.RegisterInstance(new FailingPointerStore(new InvalidDataException("Property 's' is malformed."))).As<IContentQuarantineStore>());
         (_, QxId ownerId) = await host.SeedAgentAsync();
 
-        Task<QxResult<OwnerAccountView>> read = host.SendAsync(new GetOwnerAccount(ownerId));
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
 
-        if (storageFault)
-        {
-            await Should.ThrowAsync<IOException>(() => read);
-        }
-        else
-        {
-            (await read).Value.ContentQuarantinesMissing.ShouldBeTrue();
-        }
+        account.Agents.ShouldHaveSingleItem();
+        account.ContentQuarantinesMissing.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(OperationCanceledException))]
+    public async Task GivenAStorageFaultOrACancellation_WhenTheOwnerReadsTheAccount_ThenTheReadFails(Type failure)
+    {
+        using TestHost host = new(builder => builder.RegisterInstance(new FailingPointerStore((Exception)Activator.CreateInstance(failure)!)).As<IContentQuarantineStore>());
+        (_, QxId ownerId) = await host.SeedAgentAsync();
+
+        Exception? thrown = await Record.ExceptionAsync(() => host.SendAsync(new GetOwnerAccount(ownerId)));
+
+        thrown.ShouldNotBeNull().ShouldBeOfType(failure);
     }
 
     [Fact]
