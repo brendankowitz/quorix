@@ -12,6 +12,7 @@ namespace Quorix.Api.Tests.Infrastructure;
 public sealed class ProcessStop
 {
     private Func<string, object?[], bool>? _at;
+    private Func<string, object?[], bool>? _fault;
     private bool _after;
     private bool _dead;
 
@@ -23,6 +24,9 @@ public sealed class ProcessStop
     /// anything, or with <paramref name="after"/> once it has taken effect and before its caller hears of it.
     /// </summary>
     public void Arm(Func<string, object?[], bool> at, bool after) => (_at, _after, Reached) = (at, after, false);
+
+    /// <summary>Makes the next call that <paramref name="at"/> matches fail before it does anything; the process and its stores go on.</summary>
+    public void FailOnce(Func<string, object?[], bool> at) => (_fault, Reached) = (at, false);
 
     /// <summary>The next process: the stores answer again.</summary>
     public void Restart() => (_at, _dead) = (null, false);
@@ -39,6 +43,12 @@ public sealed class ProcessStop
 
     private object? Call(object inner, MethodInfo method, object?[] arguments)
     {
+        if (_fault?.Invoke(method.Name, arguments) == true)
+        {
+            (_fault, Reached) = (null, true);
+            throw new IOException("The call failed.");
+        }
+
         bool here = !_dead && _at?.Invoke(method.Name, arguments) == true;
         (_dead, Reached) = (_dead || here, Reached || here);
         if (_dead && !(here && _after))

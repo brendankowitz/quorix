@@ -128,9 +128,18 @@ internal static class IdempotentRequests
         switch (replay.Value)
         {
             case ReplayOutcome.Completed:
-                RenderedResponse response = await RenderedResponse.RenderAsync(await AnswerAsync(services, earlier, cancellationToken), services, CancellationToken.None);
-                await CompleteAsync(journal, response.ToRecorded(), timeProvider);
-                return new IdempotentOutcome.Executed(response);
+                try
+                {
+                    RenderedResponse response = await RenderedResponse.RenderAsync(await AnswerAsync(services, earlier, cancellationToken), services, CancellationToken.None);
+                    await CompleteAsync(journal, response.ToRecorded(), timeProvider);
+                    return new IdempotentOutcome.Executed(response);
+                }
+                catch
+                {
+                    // The write is done and its answer is not: a retry builds it again, without waiting for this lease to end.
+                    await ReleaseAsync(journal, store, timeProvider);
+                    throw;
+                }
 
             case ReplayOutcome.Deferred:
                 // The home row is absent but the first attempt's write may still land: answer only once it

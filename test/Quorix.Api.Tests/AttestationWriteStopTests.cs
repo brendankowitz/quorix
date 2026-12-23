@@ -175,6 +175,28 @@ public sealed class AttestationWriteStopTests : IDisposable
         await ShouldLogExactlyTheHistoryAsync(claim, agent);
     }
 
+    [Theory]
+    [InlineData(nameof(IAttestationStore.GetAsync), 2)]
+    [InlineData(nameof(IIdempotencyStore.CompleteAsync), 1)]
+    public async Task GivenAStoredRecord_WhenARetryFailsWhileItsAnswerIsBuiltOrRecorded_ThenTheNextRetryIsAnsweredAtOnce(string failing, int call)
+    {
+        // Arrange: the first request died after its record was stored; the retry finishes the write and then meets a fault.
+        (TestAgent agent, QxId claim, object request, _, _) = await StopAsync("attest", WriteStep.Log, after: true);
+        using TestAgent attester = agent;
+        _factory.Clock.Advance(Quorix.Api.Idempotency.IdempotentRequests.PendingLease);
+        int seen = 0;
+        _process.FailOnce((method, arguments) => method == failing && (failing != nameof(IIdempotencyStore.CompleteAsync) || arguments[0] is IdempotencyRecord { Response: not null }) && ++seen == call);
+        await RetryAsync(agent, request, HttpStatusCode.InternalServerError);
+        _process.Reached.ShouldBeTrue();
+
+        // Act: no time passes, so a lease that was kept would still refuse this.
+        JsonObject answer = await RetryAsync(agent, request, HttpStatusCode.OK);
+
+        // Assert
+        await ShouldBeTheFirstAnswerAsync(answer, "attest", claim, agent);
+        await ShouldLogExactlyTheHistoryAsync(claim, agent);
+    }
+
     // Everything before the stop: a due claim, an attester, for a correction or a withdrawal its report, and the request
     // that dies at the step. Also how many leaves the claim had before that request.
     private async Task<(TestAgent Agent, QxId Claim, object Request, int Leaves, DateTimeOffset By)> StopAsync(string action, WriteStep step, bool after)
