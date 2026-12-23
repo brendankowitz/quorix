@@ -138,6 +138,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "withdrawal wrong")]
     [InlineData("withdraw", "owner wrong")]
     [InlineData("withdraw", "tally over the reports")]
+    [InlineData("withdraw", "tally past any count")]
     [InlineData("withdraw", "owners over the reports")]
     [InlineData("withdraw", "counts of no report")]
     [InlineData("withdraw", "owner unreadable")]
@@ -147,6 +148,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData("withdraw", "unfinished")]
     [InlineData("correct", "state lost", true)]
     [InlineData("correct", "counts lost")]
+    [InlineData("correct", "counts past any count")]
+    [InlineData("correct", "counts below zero")]
     [InlineData("correct", "unfinished")]
     [InlineData("decide", "state lost", true)]
     [InlineData("decide", "counts lost")]
@@ -390,6 +393,8 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
     [InlineData(false, 1, 1, false)]
     [InlineData(false, 1, 1, true)]
     [InlineData(true, 1, 0, true)]
+    [InlineData(true, int.MinValue, 1, true)]
+    [InlineData(false, int.MaxValue, -1, false)]
     [InlineData(true, 1, 0, false)]
     [InlineData(true, 0, 0, false)]
     [InlineData(false, 0, 0, true)]
@@ -604,6 +609,9 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             "owner unreadable" => (state, "ow", "no owner"),
             "decision unreadable" => (state, "g", null),
             "tally over the reports" => (tally, "c", 4),
+            "tally past any count" => (tally, "c", int.MaxValue),
+            "counts past any count" => ("~n", "pc", int.MaxValue),
+            "counts below zero" => ("~n", "pd", -1),
             "tally unreadable" => (tally, "d", "none"),
             "owners over the reports" => ("~n", "pc", 4),
             "counts of no report" => ("~n", "n", 0),
@@ -612,6 +620,11 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
             _ => throw new ArgumentOutOfRangeException(nameof(damage), damage, null),
         };
         await SpoilAsync(table, partition, spoiled, column, value);
+        if (value is int.MaxValue)
+        {
+            // With one on the other side too, their sum does not fit an int.
+            await SpoilAsync(table, partition, spoiled, column == "c" ? "d" : "pd", 1);
+        }
     }
 
     private static async Task SpoilAsync(TableClient table, string partition, string row, string column, object? value)

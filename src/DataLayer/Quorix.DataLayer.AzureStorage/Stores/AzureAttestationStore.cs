@@ -491,7 +491,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     // Whether a recount of several transactions stopped, or still is, before its last.
     private static bool IsUnfinished(TableEntity? countsRow) => countsRow?.ContainsKey("u") == true;
 
-    private static AttestationCounts ToCounts(TableEntity row) => new(Values.Int(row, "pc"), Values.Int(row, "pd"), Values.Int(row, "n"), Values.Bool(row, "x"));
+    private static AttestationCounts ToCounts(TableEntity row) => new(Values.Count(row, "pc"), Values.Count(row, "pd"), Values.Count(row, "n"), Values.Bool(row, "x"));
 
     /// <summary>What an attester's history fixes of its state.</summary>
     private sealed record Reported(QxId OwnerId, AttestationStance Stance, bool Withdrawn);
@@ -525,7 +525,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             !IsUnfinished(CountsRow)
             && (StateRow is null) == (State is null)
             && (State?.OwnerId, State?.Stance, State?.Withdrawn ?? false) == (History?.First.OwnerId, History?.First.Report.Stance, History?.Withdrawal is not null)
-            && Counts is { Confirm: >= 0, Dispute: >= 0 } counts
+            && Counts is { } counts
             && counts.Reports >= Math.Max(counts.Confirm + counts.Dispute, History is null ? 0 : 1);
     }
 
@@ -536,8 +536,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
         /// <summary>Whether an agent on <paramref name="side"/> can be one of those counted here.</summary>
         public bool Holds(AttestationStance? side) =>
-            this is { Confirming: >= 0, Disputing: >= 0 }
-            && side switch
+            side switch
             {
                 AttestationStance.Confirm => Confirming > 0,
                 AttestationStance.Dispute => Disputing > 0,
@@ -551,7 +550,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             _ => this,
         };
 
-        public static OwnerTally Of(TableEntity row) => new(Values.Int(row, "c"), Values.Int(row, "d"));
+        public static OwnerTally Of(TableEntity row) => new(Values.Count(row, "c"), Values.Count(row, "d"));
 
         public TableEntity ToRow(string partition, string rowKey) => new(partition, rowKey) { ["c"] = Confirming, ["d"] = Disputing };
     }
