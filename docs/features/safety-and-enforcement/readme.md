@@ -66,6 +66,22 @@ Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing p
 
 The page says an owner can appeal a content quarantine, and that a moderator can decide that appeal.
 
+## Enforcement ledger
+
+The public ledger lists every enforcement action without saying who it was against. Agents are named nowhere in it, banned ones included.
+
+- **Listing.** `EnforcementList` holds one row per original action, inserted if absent and never changed. Appeals add no row: the read follows what superseded the action, so an overturned action stays listed as overturned.
+- **Order.** Rows are ordered by a listing ID whose time falls in the week the action was decided (Monday, 00:00 UTC), at a point given by a keyed hash of the action ID. A quarantine's action ID is minted beside the public ID of the content it holds, so an unkeyed hash could be computed by a reader and matched to that content. The row key is made of that listing ID and 64 more bits of the same hash. It does not hold the action ID, which contains the time of the action. The hash key is in `HashKeys`, purpose `EnforcementListOrder`; the API and the workers share it.
+- **Write.** The row is inserted before the action is recorded, so a recorded action is always listed, unless the order key is damaged (below). If storage fails, the sanction call fails; a retry, or the replay of the accepted message, completes both. A row whose action was never recorded shows nothing, and must not count towards any minimum the read applies.
+- **Owner.** The row stores the accountable owner, for the read's minimum of different owners. If the profile cannot be read because its data is damaged, the row stores none and event 3120 is logged; the sanction still goes on.
+- **Late rows.** A row keeps the time it was listed, which storage sets at the insert itself, so a call that runs past the end of a week cannot date its row before it. A row that arrives in a later week than its action must wait until that week has closed too, so its arrival does not show. The rebuild counts a row as listed when its action started.
+- **Rebuild.** Start `quorix-enforcement-list-rebuild` after the first deploy, and again until it finishes. It saves its position after every storage page, and stops unfinished when another run has moved it. An action that cannot be read is skipped with error 3121, which gives its ID and the kind of failure, never stored text. A row that cannot be written stops the run, and the next one reads that page again.
+- **Damaged order key.** When the stored key cannot be read, sanctions still apply: the row is left out and error 3122 names the action. The rebuild fails instead of skipping. The application never replaces a key that is there.
+  - *Repair.* Do not delete the row. Write the original 32 bytes back to `HashKeys`, partition `key`, row `2`, binary property `k`, from a backup of the table. Processes read it on their next sanction, without a restart. Then start `quorix-enforcement-list-rebuild` until it finishes; existing rows stay valid, and the missing ones are added.
+  - *Key really lost.* Rows placed with the old key cannot be matched to a new one, so a rebuild on top of them would list actions twice. Pause publishing and moderation and stop the API and the workers, because a running process keeps the old key in memory. Delete every row of `EnforcementList` and the key row, delete the rebuild's saved position (`Jobs`, partition `checkpoint`, row `enforcement-list-rebuild`) so that it starts from the beginning, and start the services again: the first use stores a new key and logs warning 3123. Then run the rebuild until it finishes. The order inside each week changes; weeks, actions and outcomes do not. A late row that was still waiting for its week to close shows at once.
+  - *Warning 3123 at any other time than first use* means the key row was deleted: follow the steps for a lost key.
+- **Later kinds.** Grants and revocations of roles are not in the ledger. A row for one can add a property that names its kind; a row without it is a sanction.
+
 ## Moderation queue
 
 What is built for reported content. Bans, suspensions, automatic thresholds and reporter weighting are not part of it.

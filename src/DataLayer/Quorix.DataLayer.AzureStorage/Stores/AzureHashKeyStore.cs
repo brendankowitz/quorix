@@ -45,8 +45,9 @@ public sealed class AzureHashKeyStore(StorageTables tables) : IHashKeyStore
             ?? throw new InvalidDataException($"Hash key {row} was added by another caller and then removed."));
     }
 
+    // Read untyped: GetBinary throws an invalid operation for a value of another type, which is damage like any other.
     private static byte[] KeyOf(TableEntity row) =>
-        row.GetBinary(KeyColumn) is { Length: IHashKeyStore.KeyLength } key
+        row.TryGetValue(KeyColumn, out object? value) && value is byte[] { Length: IHashKeyStore.KeyLength } key
             ? key
             : throw new InvalidDataException($"Hash key {row.RowKey} is not {IHashKeyStore.KeyLength} bytes.");
 }

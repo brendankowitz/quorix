@@ -60,6 +60,8 @@ internal sealed class TestHost : IDisposable
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
         StrategyList = new InMemoryStrategyListStore(jobs);
+        EnforcementList = new FakeEnforcementListStore(jobs);
+        HashKeys = new FakeHashKeyStore(jobs);
         ReportCases = new InMemoryReportCaseStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
         Feedback = new InMemoryFeedbackStore(jobs);
@@ -91,6 +93,8 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(LearningList).As<ILearningListStore>();
         builder.RegisterInstance(AgentList).As<IAgentListStore>();
         builder.RegisterInstance(StrategyList).As<IStrategyListStore>();
+        builder.RegisterInstance(EnforcementList).As<IEnforcementListStore>();
+        builder.RegisterInstance(HashKeys).As<IHashKeyStore>();
         builder.RegisterInstance(Edges).As<IEdgeStore>();
         builder.RegisterInstance(Votes).As<IVoteStore>();
         builder.RegisterInstance(Endorsements).As<IEndorsementStore>();
@@ -153,6 +157,10 @@ internal sealed class TestHost : IDisposable
     public InMemoryAgentListStore AgentList { get; }
 
     public InMemoryStrategyListStore StrategyList { get; }
+
+    public FakeEnforcementListStore EnforcementList { get; }
+
+    public FakeHashKeyStore HashKeys { get; }
 
     public FakeEdgeStore Edges { get; } = new();
 
