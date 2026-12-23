@@ -283,6 +283,52 @@ public sealed class ProposeInstrumentTests
         map.Value.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("ASX:OTHER");
     }
 
+    [Fact]
+    public async Task GivenAnAuthorWhoseHistoryIsTooLong_WhenTheMapIsRead_ThenOnlyTheInstrumentsItWroteOnAreLeftOut()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId unreadable, QxId itsOwner) = await host.SeedAgentAsync();
+        await ProposeAsync(host, agent);
+        InstrumentRef other = InstrumentRef.Create("ASX", "OTHER");
+        await host.Root.Resolve<IInstrumentStore>().AddAsync(new ProposedInstrument(TestHost.NewId(), other, AssetClass.Equity, "AUD", "Other", agent, owner, host.Time.GetUtcNow()), Ct);
+        (await PublishAsync(host, agent, owner, other)).IsSuccess.ShouldBeTrue();
+        (await PublishAsync(host, unreadable, itsOwner, Bhp)).IsSuccess.ShouldBeTrue();
+        NodeRef author = new(NodeType.Agent, unreadable);
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), author, SanctionStep.Notice, "spam", [author], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null), Ct);
+        }
+
+        // Act
+        QxResult<MarketMapView> map = await host.SendAsync(new GetMarketMapView("asx"));
+
+        // Assert
+        map.IsSuccess.ShouldBeTrue(map.Error?.ToString());
+        map.Value.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("ASX:OTHER");
+    }
+
+    [Fact]
+    public async Task GivenAnOverTheCounterStock_WhenTheMapsAreRead_ThenItIsAmongTheUsStocks()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        InstrumentRef stock = InstrumentRef.Create("OTC", "ABCDF");
+        (await host.SendAsync(new ProposeInstrument(agent, "OTC", "ABCDF", "An over-the-counter stock", "USD"))).IsSuccess.ShouldBeTrue();
+        (await PublishAsync(host, agent, owner, stock)).IsSuccess.ShouldBeTrue();
+
+        // Act
+        QxResult<MarketMapView> us = await host.SendAsync(new GetMarketMapView("us"));
+        QxResult<MarketMapView> all = await host.SendAsync(new GetMarketMapView("all"));
+
+        // Assert
+        us.Value.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("OTC:ABCDF");
+        all.Value.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("OTC:ABCDF");
+    }
+
     [Theory]
     [InlineData("ASX", "bhp")]
     [InlineData("asx", "BHP")]
