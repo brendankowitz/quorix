@@ -907,6 +907,7 @@ public sealed class SearchViewTests
     [Theory]
     [InlineData("index")]
     [InlineData("item")]
+    [InlineData("item answer")] // the storage client gave an answer it should not
     [InlineData("enforcement")]
     public async Task GivenAStorageFault_WhenASearchRuns_ThenItFailsInsteadOfLeavingItemsOut(string where)
     {
@@ -924,6 +925,9 @@ public sealed class SearchViewTests
                 break;
             case "item":
                 host.Strategies.FailReadOf = (strategy.Id, new IOException("Storage is unavailable."));
+                break;
+            case "item answer":
+                host.Strategies.FailReadOf = (strategy.Id, new InvalidOperationException("The service returned a row without a Timestamp."));
                 break;
             default:
                 host.Enforcement.FailNextList = new InvalidOperationException("The enforcement store failed.");

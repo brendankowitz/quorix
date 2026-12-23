@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.AgentReads;
-using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
@@ -401,7 +400,7 @@ public sealed partial class GetSearchViewHandler(
         {
             found = await LoadAsync(entry.Node, cancellationToken);
         }
-        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
             return (null, false);
