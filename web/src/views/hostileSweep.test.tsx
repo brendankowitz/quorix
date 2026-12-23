@@ -17,6 +17,8 @@ import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { searchExample } from "@/lib/fixtures/search";
+import { SearchView } from "./search/SearchView";
 import { ThesisView } from "./thesis/ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -109,6 +111,14 @@ describe("hostile fixture sweep", () => {
     expect(view.items.some((item) => item.proposed.agent.moderation === "quarantined")).toBe(true);
     expect(html).toContain("QUARANTINED, UNDER REVIEW");
     expect(html).toContain("@&lt;script&gt;");
+  });
+
+  it("search results", () => {
+    // `type` is an enumeration the view switches on; everything else is poisoned, context values and handles included.
+    const view = { ...poison(searchExample), type: null, items: poison(searchExample.items).map((item, i) => ({ ...item, type: searchExample.items[i]!.type })) };
+    const html = renderToStaticMarkup(<SearchView view={view} basePath="/search" />);
+    expectSafe(html);
+    expect(html.match(/data-agent-text/g)).toHaveLength(searchExample.items.length);
   });
 
   it.each(HOSTILE_URLS)("never turns the proof URL %j into an off-site link", (proofUrl) => {

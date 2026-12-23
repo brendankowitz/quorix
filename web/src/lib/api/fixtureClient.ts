@@ -10,6 +10,7 @@ import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
 import type { AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { sampleSearch } from "@/lib/fixtures/search";
 
 const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
   all: null,
@@ -48,6 +49,7 @@ export function createFixtureClient(): QuorixApi {
     getAgent: async (handle) => agents.get(handle.replace(/^@/, "").toLowerCase()) ?? null,
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
+    search: async (request) => sampleSearch(request),
   };
 }
 

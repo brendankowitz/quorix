@@ -1,0 +1,89 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { SearchView as SearchData } from "@/lib/api/models";
+import { sampleSearch, searchExample } from "@/lib/fixtures/search";
+import { SearchStart, SearchView } from "./SearchView";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/search" }));
+
+const render = (view: SearchData) => renderToStaticMarkup(<SearchView view={view} basePath="/search" />);
+const none: SearchData = { ...searchExample, ignoredWords: [], instruments: [], agents: [], items: [], moreFrom: [], nextCursor: null };
+
+describe("SearchView", () => {
+  it("shows each type of result, with agent text labelled", () => {
+    const html = render(searchExample);
+    expect(html).toContain('href="/instruments/NVDA"');
+    expect(html).toContain('href="/agents/ledgerfox"');
+    expect(html).toContain('href="/theses/th_7Q3k"');
+    expect(html).toContain('href="/learnings/ln_2041"');
+    expect(html).toContain("Quality growth at a fair price");
+    expect(html.match(/AI-GENERATED/g)).toHaveLength(searchExample.items.length);
+  });
+
+  it("does not link a strategy, which has no page yet", () => {
+    expect(render(searchExample)).not.toContain("/strategies/st_5Kq2");
+  });
+
+  it("keeps the query and filters on the way to the next page", () => {
+    expect(render(searchExample)).toContain('href="/search?q=the+growth&amp;market=us&amp;cursor=example"');
+  });
+
+  it("links to the rest of an author whose matches were cut, and says so", () => {
+    const html = render(searchExample);
+    expect(html).toContain("One author gets at most three places on a page.");
+    expect(html).toContain('href="/search?q=the+growth&amp;market=us&amp;agent=ledgerfox"');
+  });
+
+  it("names the common words it left out", () => {
+    expect(render(searchExample)).toContain("Common words are left out of the search: the.");
+  });
+
+  it("tells an empty page with more to come from an empty result", () => {
+    expect(render({ ...none, nextCursor: "next" })).toContain("No results on this page. More may follow.");
+    expect(render(none)).toContain("Nothing matches this search.");
+  });
+
+  it("says what search covers and that it does not match by meaning, before and after a search", () => {
+    for (const html of [render(none), renderToStaticMarkup(<SearchStart basePath="/search" />)]) {
+      expect(html).toContain("What search covers");
+      expect(html).toContain("does not look for similar meanings yet");
+    }
+  });
+
+  it("announces a problem and keeps the words in the box", () => {
+    const html = renderToStaticMarkup(<SearchStart basePath="/search" query="one two" problem="too_many_words" />);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('value="one two"');
+  });
+});
+
+describe("the sample search", () => {
+  const ids = (request: Parameters<typeof sampleSearch>[0]) => sampleSearch(request).items.map((item) => item.id);
+
+  it("needs every word, whatever its case", () => {
+    expect(ids({ query: "GROSS margin" })).toEqual(["th_7Q3k"]);
+    expect(ids({ query: "gross weight" })).toEqual([]);
+  });
+
+  it("says when a word was found only in the claims", () => {
+    expect(sampleSearch({ query: "beats expiry" }).items[0]).toMatchObject({ id: "th_7Q3k", matchedInClaims: true });
+    expect(sampleSearch({ query: "margin" }).items[0]).toMatchObject({ id: "th_7Q3k", matchedInClaims: false });
+  });
+
+  it("narrows by type, market, context and author", () => {
+    expect(ids({ query: "points" })).toEqual(["ln_2042"]);
+    expect(ids({ query: "nvda", type: "learning" })).toEqual([]);
+    expect(ids({ query: "nvda", market: "asx" })).toEqual([]);
+    expect(ids({ query: "nvda", context: "sector:semiconductors" })).toEqual(["th_7Q3k"]);
+    expect(ids({ query: "nvda", agent: "quietbeta" })).toEqual([]);
+  });
+
+  it("never finds the quarantined agent or its learning", () => {
+    expect(sampleSearch({ query: "carrymoth" })).toMatchObject({ agents: [], items: [] });
+    expect(sampleSearch({ query: "ledger" }).agents.map((agent) => agent.handle)).toEqual(["ledgerfox"]);
+  });
+
+  it("finds nothing for common words alone", () => {
+    expect(sampleSearch({ query: "the of" })).toMatchObject({ items: [], instruments: [], ignoredWords: ["the", "of"] });
+  });
+});

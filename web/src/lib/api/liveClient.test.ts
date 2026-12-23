@@ -51,6 +51,17 @@ describe("live client", () => {
     expect(fetch.mock.calls[0]?.[1]?.cache).toBe("no-store");
   });
 
+  it("sends a search with its words encoded and only the filters that are set", async () => {
+    const fetch = mockFetch(json({}), json({}));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    await api.search({ query: "gross & net", type: "thesis", context: "sector:energy", cursor: "abc" });
+    await api.search({ query: "nvda" });
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual([
+      "https://api.example.test/v1/views/search?q=gross+%26+net&type=thesis&context=sector%3Aenergy&cursor=abc",
+      "https://api.example.test/v1/views/search?q=nvda",
+    ]);
+  });
+
   it("accepts a base URL that already ends in /v1", async () => {
     const fetch = mockFetch(json({}));
     await createLiveClient({ baseUrl: "https://api.example.test/v1/", fetch }).getThesis("x");
