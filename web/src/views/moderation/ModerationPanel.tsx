@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { AgentText } from "@/components/ui/AgentText";
-import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
+import { accessLost, createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
+import { ReportQueue } from "./ReportQueue";
 
 type Stage =
   | { readonly kind: "loading" }
@@ -149,6 +150,12 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
   }
 
+  // The queue was refused after a click: its own words leave the page with it, so the panel says them.
+  function queueRefused(error: unknown) {
+    setOutcome({ at: "session", problem: describeFailure(error), done: null });
+    void refresh();
+  }
+
   const messages = (at: string) =>
     outcome === null || outcome.at !== at ? null : (
       <>
@@ -215,9 +222,11 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
   return (
     <>
+      <ReportQueue apiOrigin={apiOrigin} onAccessLost={queueRefused} />
+
       <Panel title="Decide an appeal">
         <p className={styles.note}>
-          Enter the subject and action ID from the appeal. For a content quarantine, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
+          Enter the subject and action ID from the appeal. For a content quarantine or content a moderator removed, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
         <AppealForm
           busy={busy}
@@ -524,11 +533,6 @@ function NetworkForm({
 
 function sameReferences(one: AppealDraft, other: AppealDraft): boolean {
   return one.subject === other.subject && one.actionId === other.actionId;
-}
-
-/** True when a refusal means the session ended or the account is no longer a moderator. */
-function accessLost(error: unknown): boolean {
-  return error instanceof OwnerApiError && (error.status === 401 || error.status === 403);
 }
 
 /** True when an answer still belongs to the latest request. */

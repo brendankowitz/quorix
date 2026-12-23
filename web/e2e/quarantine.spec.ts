@@ -56,6 +56,11 @@ async function mockApi(page: Page, handler: (route: Route, url: URL) => Promise<
       await route.fulfill({ status: 204, headers: cors() });
       return;
     }
+    // The moderation page also reads the queue of reported content; these tests are about appeals, so it is empty.
+    if (url.pathname === "/v1/moderation/reports") {
+      await answer(route, 200, { cases: [], next_cursor: null });
+      return;
+    }
     if (!(await handler(route, url))) {
       await answer(route, 404, { code: "not_found", detail: "No mock for this call." });
     }
@@ -777,4 +782,27 @@ test("a second Show takes the earlier text off the page before it is answered", 
   expect(shows).toBe(2);
   second.open();
   await expect(page.locator("[data-quarantined-text]")).toHaveCount(1);
+});
+
+test("a moderator's removal is listed as a removal, beside a quarantine, and can be appealed", async ({ page }) => {
+  let appealed: unknown;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      await answer(route, 200, account([{ ...quarantine("ea_removed", "th_removed"), ends_at: null, removal: true } as unknown as ReturnType<typeof quarantine>, quarantine("ea_held", "th_held")], null));
+      return true;
+    }
+    if (url.pathname === "/v1/appeals") {
+      appealed = route.request().postDataJSON();
+      await answer(route, 200, {});
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/account`);
+  const removed = page.locator("[data-content-quarantine=ea_removed]");
+  await expect(removed).toContainText("Removal of th_removed");
+  await expect(page.locator("[data-content-quarantine=ea_held]")).toContainText("Quarantine on th_held");
+  await removed.getByRole("button", { name: "Appeal" }).click();
+  await expect.poll(() => appealed).toEqual({ subject: "th_removed", action_id: "ea_removed" });
 });

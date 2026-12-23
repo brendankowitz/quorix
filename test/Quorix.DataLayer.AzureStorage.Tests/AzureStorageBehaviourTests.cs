@@ -27,6 +27,27 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task GivenAnAccountOnWhichTheRebuildNeverFinished_WhenAsked_ThenItsCasesAreNotAllLinked()
+    {
+        // A table of its own: the mark is one row for the whole account, and other tests set it.
+        StorageTables tables = new(fixture.Clients.Tables, fixture.Prefix + "l" + Guid.NewGuid().ToString("N")[..8]);
+        await tables.ReportCases.CreateAsync(Ct);
+        try
+        {
+            AzureReportCaseStore store = new(tables);
+
+            bool before = await store.AllLinkedAsync(Ct);
+            await store.MarkAllLinkedAsync(Ct);
+
+            (before, await store.AllLinkedAsync(Ct)).ShouldBe((false, true));
+        }
+        finally
+        {
+            await tables.ReportCases.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GivenAFailingEntityInsideThePublishBatch_WhenPublishing_ThenNothingOfTheVersionIsStored()
     {
         // INV-12: inject a failure inside the transaction by planting one of the claim rows first.
@@ -212,7 +233,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Owners.BindOperatorOwnerAsync(OperatorOwnerLabel.TryParse($"Owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException(), owner.Id, Ct);
         await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
         await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
-        await storage.ReportCases.TryOpenAsync(new ReportCase(Samples.NewId(), thesisRef, Samples.Now), Ct);
+        await storage.ReportCases.AttachAsync(thesisRef, Samples.NewId(), Samples.Now, Ct);
         await storage.ReportCases.DecideAsync(new ReportDecision(Samples.NewId(), thesisRef, ReportOutcome.Removed, "spam", owner.Id, Samples.Now, "2026-01", agent.Id, Samples.NewId(), Samples.NewId()), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
         await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
