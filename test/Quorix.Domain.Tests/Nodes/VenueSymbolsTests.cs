@@ -48,6 +48,22 @@ public sealed class VenueSymbolsTests
         }
     }
 
+    [Theory]
+    [InlineData("HKEX:00700", "00700", "0700", "700")]
+    [InlineData("SZSE:000001", "000001", "00001", "0001", "001", "01", "1")]
+    [InlineData("SZSE:000000", "000000", "00000", "0000", "000", "00", "0")]
+    [InlineData("SSE:600519", "600519")]
+    [InlineData("KRX:0126Z0", "0126Z0")]
+    [InlineData("TWSE:0050", "0050")]
+    [InlineData("NYSE:BRK.B", "BRK.B")]
+    public void GivenASymbol_WhenItsSpellingsAreListed_ThenEachIsReadAsTheSameKey(string canonical, params string[] spellings)
+    {
+        InstrumentRef.TryParse(canonical, out InstrumentRef instrument).ShouldBeTrue();
+
+        VenueSymbols.Spellings(instrument).ShouldBe(spellings);
+        spellings.ShouldAllBe(s => InstrumentRef.Create(instrument.Market, s) == instrument);
+    }
+
     [Fact]
     public void GivenAnySpellingAMarketTakes_WhenItsKeyIsParsedAgain_ThenItIsTheSameKey()
     {

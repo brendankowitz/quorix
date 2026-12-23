@@ -22,9 +22,7 @@ public sealed class GetInstrumentConsensusHandler(InstrumentDirectory directory,
 
         if (await directory.ResolveAsync(request.Instrument, cancellationToken) is not { } instrument)
         {
-            return QxResult.Failure<InstrumentConsensusResult>(await directory.IsRemovedAsync(request.Instrument, cancellationToken)
-                ? QxError.NotFound(InstrumentDirectory.Removed)
-                : ProposeInstrument.ProposeInstrument.NotListed(request.Instrument));
+            return QxResult.Failure<InstrumentConsensusResult>(ProposeInstrument.ProposeInstrument.NotListed(request.Instrument));
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();

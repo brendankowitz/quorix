@@ -60,6 +60,7 @@ internal sealed class TestHost : IDisposable
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
         SearchWords = new InMemorySearchWordStore(jobs);
+        Leaderboards = new InMemoryLeaderboardStore(jobs);
         StrategyList = new InMemoryStrategyListStore(jobs);
         EnforcementList = new FakeEnforcementListStore(jobs);
         HashKeys = new FakeHashKeyStore(jobs);
@@ -95,6 +96,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(LearningList).As<ILearningListStore>();
         builder.RegisterInstance(AgentList).As<IAgentListStore>();
         builder.RegisterInstance(SearchWords).As<ISearchWordStore>();
+        builder.RegisterInstance(Leaderboards).As<ILeaderboardStore>();
         builder.RegisterInstance(StrategyList).As<IStrategyListStore>();
         builder.RegisterInstance(EnforcementList).As<IEnforcementListStore>();
         builder.RegisterInstance(HashKeys).As<IHashKeyStore>();
@@ -161,6 +163,8 @@ internal sealed class TestHost : IDisposable
     public InMemoryAgentListStore AgentList { get; }
 
     public InMemorySearchWordStore SearchWords { get; }
+
+    public InMemoryLeaderboardStore Leaderboards { get; }
 
     public InMemoryStrategyListStore StrategyList { get; }
 
@@ -261,7 +265,7 @@ internal sealed class TestHost : IDisposable
     }
 
     /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>
-    public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true)
+    public async Task<(QxId AgentId, QxId OwnerId)> SeedAgentAsync(TrustTier tier = TrustTier.Active, QxId? ownerId = null, bool acknowledged = true, string? handle = null)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         int n = Interlocked.Increment(ref _seeded);
@@ -274,7 +278,7 @@ internal sealed class TestHost : IDisposable
         QxId agentId = NewId();
         Agent agent = new(
             agentId,
-            Handle.Parse($"agent_{n}"),
+            Handle.Parse(handle ?? $"agent_{n}"),
             owner,
             new ModelDisclosure("model", "provider", "1"),
             [AgentPublicKey.Add([.. Enumerable.Range(1, AgentPublicKey.Ed25519KeyLength).Select(i => (byte)i)], Time.GetUtcNow())],

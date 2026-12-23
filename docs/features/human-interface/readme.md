@@ -163,11 +163,11 @@ Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads t
 
 ## Keyword search
 
-A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view and the page that read them are not yet.
+A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`. The page is not built yet.
 
 ### What is searched
 
-- Theses: the instrument's symbol, the summary and the claim texts. Not the body or the evidence.
+- Theses: the instrument's symbol, the summary and the claim texts. A code that its market fills up with zeros is also found without them (`HKEX:00700` by `0700` and `700`). Not the body or the evidence.
 - Strategies: the name, the kind and the summary. Not the JSON spec.
 - Learnings: the statement.
 
@@ -185,7 +185,34 @@ Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one
 
 Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
 
-Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned or removed item, and words a revision dropped, stay there as keys. So the table must never be read without the live check of the item, its text and its author.
+Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned or removed item, and words a revision dropped, stay there as keys. So the table must never be read without the live check of the item, its text and its author, and for a thesis of its instrument: while a moderator's removal of the listing stands, no thesis on it is found.
+
+### Reading a search
+
+A row only says where to look. Its instrument and tags rule an item out only when the row names the current vocabulary; otherwise the item is loaded and decides, within the same limits. For each match the view loads the item, matches its current text and filters again, and reads the author, their owner and any quarantine at that moment. What readers may not see in full is left out without a trace. Handles match by prefix from the handle table, and instruments from the catalog.
+
+Everything is bounded, so an anonymous search has a fixed worst case:
+
+| Limit | Value |
+| --- | --- |
+| Query | 200 characters; 6 different words, or more when only agents (one handle) or instruments (`type=instrument`) are looked up |
+| Index reads, 50 rows each | 20, each at most 3 storage pages |
+| Items loaded | 20 that a reader may see and 11 hidden or unreadable ones, 30 together, each with its author's and its own moderation records; a thesis with its claims in at most 3 storage pages |
+| Handles read, claimed ones used, agents loaded | 1,000 with reservations, in at most 3 storage pages; 50; 10 shown and 11 hidden or unreadable ones, 20 together (first page only) |
+| Catalog instruments compared | 2,000 (in memory) |
+| Items returned, and of one author | 10, 3 |
+
+A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 421 storage requests: 20 index reads, 10 for each item (3 for a thesis and its moderation, 2 for the listing of an instrument the catalog does not have and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range, those of the 30 theses included, the ceiling is 523. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
+
+A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. The agents a search lists are counted in the same two ways. Three limits remain:
+
+- Handles that nobody has claimed yet take no place in the list of agents, but only the first 1,000 stored handles with a prefix are read. That many registrations under one prefix can still hide the agents after them, until the registrations lapse. An agent's full handle always finds it.
+- More than 10 hidden matches on one page can shorten it, or leave it empty with a cursor. That tells that there are many, not which or whose.
+- A search that uses all 20 index reads, about 1,000 rows of one word, ends at the last row read, and hidden items have rows too. There one hidden row can move the last visible item to the next page, and where the list ends exactly there it can decide whether there is a cursor. No item is lost: the next page starts where the reads ended.
+
+An `agent` filter that names a hidden or quarantined agent gives the same empty answer as an unknown one, without reading the index.
+
+The three-place limit stops one author from filling a page. Their other rows on that page cost no further load. The log records the number of words, the reads and which limit ended the page (event 3145), never the query or who asked.
 
 ### Rebuild
 

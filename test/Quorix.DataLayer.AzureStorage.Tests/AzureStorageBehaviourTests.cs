@@ -210,6 +210,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
         await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), 1, learning.AgentId, null, Context.Any, "v1"), ["1:dividend"], Ct);
+        await storage.Leaderboards.TrySavePeerAsync(new PeerLeaderboard(Samples.Now, 1, 0, [], [new AgentClaimCount(agent.Id, 1, false)]), Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
         await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
@@ -253,6 +254,11 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.JobCheckpoints.SaveAsync(job, "position", null, Ct);
         await storage.JobCheckpoints.RecordObligationAsync(job, new JobObligation(Samples.Unique(), "value"), Ct);
         await storage.VisibilityOutbox.MarkAsync(new NodeRef(NodeType.Agent, agent.Id), null, true, Samples.Now, Ct);
+
+        // The Instruments table likewise: only a proposal writes it.
+        await storage.Instruments.AddAsync(
+            new ProposedInstrument(Samples.NewId(), InstrumentRef.Create("ASX", "RAW" + Samples.Unique(4).ToUpperInvariant()), AssetClass.Equity, "AUD", "Raw names", agent.Id, owner.Id, Samples.Now),
+            Ct);
 
         // The Feedback table likewise: no other write in this test reaches it, so a fresh emulator left it empty.
         await storage.Feedback.SubmitAsync(

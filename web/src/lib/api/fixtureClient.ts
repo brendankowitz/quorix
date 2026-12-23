@@ -8,8 +8,9 @@ import { nvdaView } from "@/lib/fixtures/nvda";
 import { sampleStrategies, sampleStrategyPages } from "@/lib/fixtures/strategies";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
-import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
+import type { AgentsView, AgentView, InstrumentView, LeaderboardsView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, StrategiesView, StrategyView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
+import { sampleLeaderboards } from "@/lib/fixtures/leaderboards";
 
 const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
   all: null,
@@ -46,6 +47,7 @@ export function createFixtureClient(): QuorixApi {
     getAgents: async (cursor?: string): Promise<AgentsView> => sampleAgents(cursor),
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
+    getLeaderboards: async (): Promise<LeaderboardsView> => sampleLeaderboards,
     getStrategy: async (id) => strategies.get(id) ?? null,
     getStrategies: async (cursor?: string): Promise<StrategiesView> => sampleStrategies(cursor),
   };

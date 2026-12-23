@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/DataLayer/Quorix.DataLayer.MarketData/Quorix.DataLayer.MarketData.csproj" />
+    <ProjectReference Include="../../src/Core/Quorix.Scoring/Quorix.Scoring.csproj" />
   </ItemGroup>
 
   <ItemGroup>

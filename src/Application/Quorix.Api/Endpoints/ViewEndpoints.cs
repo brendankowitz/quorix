@@ -57,9 +57,13 @@ internal static class ViewEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
         Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
+        Describe<LeaderboardsView>(views.MapMethods("/leaderboards", Methods, LeaderboardsAsync), "GetLeaderboardsView", "The leaderboards, as last computed.");
         Describe<StrategiesView>(views.MapMethods("/strategies", Methods, StrategiesAsync), "GetStrategiesView", "The public strategies list.")
             .ProducesProblem(StatusCodes.Status410Gone);
         Describe<StrategyView>(views.MapMethods("/strategies/{id}", Methods, StrategyAsync), "GetStrategyView", "A strategy page.");
+        Describe<SearchView>(views.MapMethods("/search", Methods, SearchAsync), "GetSearchView", "Keyword search over theses, strategies, learnings, agents and instruments.")
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status410Gone);
         return app;
     }
 
@@ -133,11 +137,20 @@ internal static class ViewEndpoints
     private static Task<IResult> LearningAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetLearningView(i), mediator, cancellationToken);
 
+    private static Task<IResult> LeaderboardsAsync(IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetLeaderboardsView(), cancellationToken);
+
     private static Task<IResult> StrategiesAsync(string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
         SendAsync(mediator, new GetStrategiesView(string.IsNullOrEmpty(cursor) ? null : cursor), cancellationToken);
 
     private static Task<IResult> StrategyAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetStrategyView(i), mediator, cancellationToken);
+
+    private static Task<IResult> SearchAsync(string? q, string? type, string? market, string? context, string? agent, string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetSearchView(Given(q), Given(type), Given(market), Given(context), Given(agent), Given(cursor)), cancellationToken);
+
+    /// <summary>An empty parameter, as a form sends for a filter left open, is none.</summary>
+    private static string? Given(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
     private static Task<IResult> Lookup<TView>(string identifier, Func<string, IRequest<QxResult<TView>>> query, IMediator mediator, CancellationToken cancellationToken) =>
         IsIdentifier(identifier)

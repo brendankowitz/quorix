@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -10,6 +11,8 @@ namespace Quorix.DataLayer.InMemory.Stores;
 /// <summary>In-memory <see cref="ITrackRecordStore"/>: one lock makes each update one transaction.</summary>
 public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrackRecordStore
 {
+    private const int MaxPageSize = 1_000;
+
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
     public Task<bool> ApplyToAgentAsync(QxId agentId, VersionRef thesis, QxId claimId, ClaimContribution contribution, CancellationToken cancellationToken)
@@ -96,6 +99,25 @@ public sealed class InMemoryTrackRecordStore(InMemoryDatabase database) : ITrack
         lock (_db.Gate)
         {
             return Task.FromResult(_db.InstrumentTallies.GetValueOrDefault(instrument, ResolutionTally.Empty));
+        }
+    }
+
+    public Task<InstrumentContributionPage> ListInstrumentContributionsAsync(
+        InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaxPageSize);
+        lock (_db.Gate)
+        {
+            Page<InstrumentContribution> page = Paging.Read(
+                $"instrument-contributions:{instrument}",
+                _db.Contributions
+                    .Where(c => c.Key.Instrument == instrument)
+                    .Select(c => (
+                        string.Create(CultureInfo.InvariantCulture, $"{c.Key.Agent}:{c.Key.Thesis.Id}:{c.Key.Thesis.Version:D6}:{c.Key.Claim}"),
+                        new InstrumentContribution(c.Key.Agent, c.Key.Thesis, c.Key.Claim, c.Value))),
+                limit,
+                continuationToken);
+            return Task.FromResult(new InstrumentContributionPage(page.Items, [], page.ContinuationToken));
         }
     }
 

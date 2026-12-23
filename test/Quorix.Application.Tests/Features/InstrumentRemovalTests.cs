@@ -84,51 +84,103 @@ public sealed class InstrumentRemovalTests
     }
 
     [Theory]
+    [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
-    public async Task GivenARemovedListingLastOnItsPage_WhenTheMarketIsRead_ThenTheMarkerOfTheNextPageDoesNotNameIt(int page)
+    public async Task GivenARemovedListingAfterAFullOrNearlyFullPage_WhenTheMarketIsRead_ThenThePagesAreThoseOfAMarketThatNeverListedIt(int missing)
     {
-        // Arrange: BHP is the last row of the given page, and more follow.
+        // Arrange: BHP sorts after every other listing.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        for (int i = 0; i < GetMarketsHandler.ProposedPageSize - missing; i++)
+        {
+            await AddAsync(host, world, $"A{i:D2}");
+        }
+
+        // Act
+        MarketInfo before = await ReadAsync(host, world, null);
+        await world.RemoveAsync();
+        MarketInfo after = await ReadAsync(host, world, null);
+
+        // Assert
+        (before.Proposed!.Count + (before.NextProposed is null ? 0 : 1)).ShouldBe(GetMarketsHandler.ProposedPageSize - missing + 1, "BHP was on the page, or a marker told of it");
+        after.Proposed!.Count.ShouldBe(GetMarketsHandler.ProposedPageSize - missing);
+        after.NextProposed.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task GivenARemovedListingWithinAPage_WhenTheMarketIsRead_ThenThePageIsFullAndTheMarkerWorksOnlyForItsReader(int page)
+    {
+        // Arrange: BHP sorts between the listings of the given page, and one more listing follows that page.
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         for (int i = 0; i < (page * GetMarketsHandler.ProposedPageSize) - 1; i++)
         {
-            await AddAsync($"A{i:D2}");
+            await AddAsync(host, world, $"A{i:D2}");
         }
 
-        await AddAsync("CBA");
+        await AddAsync(host, world, "CBA");
+        await AddAsync(host, world, "CSL");
         await world.RemoveAsync();
 
         // Act
-        string? after = null;
-        for (int read = 1; read < page; read++)
-        {
-            after = (await ReadAsync(after)).Markets[0].NextProposed;
-        }
-
-        MarketsResult boundary = await ReadAsync(after);
-        MarketsResult next = await ReadAsync(boundary.Markets[0].NextProposed);
-        MarketsResult same = await ReadAsync(after);
+        string? after = page == 1 ? null : (await ReadAsync(host, world, null)).NextProposed.ShouldNotBeNull();
+        MarketsResult boundary = await ResultAsync(host, world, after);
+        MarketsResult same = await ResultAsync(host, world, after);
+        MarketInfo next = await ReadAsync(host, world, boundary.Markets[0].NextProposed);
         QxResult<MarketsResult> bySymbol = await host.SendAsync(new GetMarkets(world.Reader, "ASX", null, "BHP"));
         QxResult<MarketsResult> byAnother = await host.SendAsync(new GetMarkets(world.Author, "ASX", null, boundary.Markets[0].NextProposed));
 
         // Assert
-        boundary.Markets[0].Proposed!.Count.ShouldBe(GetMarketsHandler.ProposedPageSize - 1);
-        string marker = boundary.Markets[0].NextProposed.ShouldNotBeNull();
-        System.Text.Encoding.UTF8.GetString(System.Buffers.Text.Base64Url.DecodeFromChars(marker)).ShouldNotContain(Symbol);
-        next.Markets[0].Proposed!.Select(p => p.Symbol).ShouldBe(["CBA"]);
+        boundary.Markets[0].Proposed!.Count.ShouldBe(GetMarketsHandler.ProposedPageSize);
+        boundary.Markets[0].Proposed![^1].Symbol.ShouldBe("CBA");
+        next.Proposed!.Select(p => p.Symbol).ShouldBe(["CSL"]);
+        next.NextProposed.ShouldBeNull();
         Validator(same).ShouldBe(Validator(boundary), "an unchanged page keeps its ETag");
-        Validator(boundary).ShouldNotContain(Symbol);
         bySymbol.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-        byAnother.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-
-        async Task AddAsync(string symbol) =>
-            await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), InstrumentRef.Create("ASX", symbol), AssetClass.Equity, "AUD", "Some company", world.Proposer, world.ProposerOwner, host.Time.GetUtcNow()), Ct);
-
-        async Task<MarketsResult> ReadAsync(string? from) => (await host.SendAsync(new GetMarkets(world.Reader, "ASX", null, from))).Value;
-
-        static string Validator(MarketsResult result) => ((MarketsResult)result.ValidatorForm!).Markets[0].NextProposed!;
+        byAnother.Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        byAnother.Error.Message.ShouldContain("without after");
     }
+
+    [Fact]
+    public async Task GivenMoreHiddenListingsThanOnePageMayRead_WhenTheMarketIsRead_ThenItsMarkerNamesNoneAndLeadsToTheListingBehindThem()
+    {
+        // Arrange: the proposer of the hidden ones does not exist, so none may be shown.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        for (int i = 0; i < GetMarketsHandler.MaxProposedReads * GetMarketsHandler.ProposedPageSize; i++)
+        {
+            await host.Instruments.AddAsync(Listing(host, $"A{i:D3}", TestHost.NewId(), TestHost.NewId()), Ct);
+        }
+
+        // Act
+        MarketsResult first = await ResultAsync(host, world, null);
+        MarketInfo second = await ReadAsync(host, world, first.Markets[0].NextProposed);
+
+        // Assert
+        first.Markets[0].Proposed!.ShouldBeEmpty();
+        string marker = first.Markets[0].NextProposed.ShouldNotBeNull();
+        string last = $"A{(GetMarketsHandler.MaxProposedReads * GetMarketsHandler.ProposedPageSize) - 1:D3}";
+        System.Text.Encoding.UTF8.GetString(System.Buffers.Text.Base64Url.DecodeFromChars(marker)).ShouldNotContain(last);
+        Validator(first).ShouldNotContain(last);
+        second.Proposed!.Select(p => p.Symbol).ShouldBe([Symbol]);
+        second.NextProposed.ShouldBeNull();
+    }
+
+    private static ProposedInstrument Listing(TestHost host, string symbol, QxId proposer, QxId owner) =>
+        new(TestHost.NewId(), InstrumentRef.Create("ASX", symbol), AssetClass.Equity, "AUD", "Some company", proposer, owner, host.Time.GetUtcNow());
+
+    private static async Task AddAsync(TestHost host, World world, string symbol) =>
+        await host.Instruments.AddAsync(Listing(host, symbol, world.Proposer, world.ProposerOwner), Ct);
+
+    private static async Task<MarketsResult> ResultAsync(TestHost host, World world, string? after) =>
+        (await host.SendAsync(new GetMarkets(world.Reader, "ASX", null, after))).Value;
+
+    private static async Task<MarketInfo> ReadAsync(TestHost host, World world, string? after) => (await ResultAsync(host, world, after)).Markets[0];
+
+    private static string Validator(MarketsResult result) => ((MarketsResult)result.ValidatorForm!).Markets[0].NextProposed!;
 
     [Fact]
     public async Task GivenARemovedInstrument_WhenEveryReadIsAsked_ThenNoneServesItsSymbolOrNameAndItReadsAsNotListed()
@@ -174,14 +226,11 @@ public sealed class InstrumentRemovalTests
         QxError published = (await host.SendAsync(new PublishThesis(world.Author, Bhp, host.Thesis(strategy)))).Error!;
         QxError revised = (await host.SendAsync(new ReviseThesis(world.Author, world.Thesis.Id, Bhp, host.Thesis(strategy)))).Error!;
         QxError moved = (await host.SendAsync(new ReviseThesis(world.Author, world.Thesis.Id, InstrumentRef.Create("ASX", "CBA"), host.Thesis(strategy)))).Error!;
-        QxError consensus = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:BHP", 90))).Error!;
-        QxError priorArt = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:BHP", null, 5))).Error!;
 
         // Assert
         (again.Code, other.Code).ShouldBe((QxErrorCodes.Conflict, QxErrorCodes.Conflict));
         (published.Code, revised.Code, moved.Code).ShouldBe((QxErrorCodes.Invalid, QxErrorCodes.Invalid, QxErrorCodes.Invalid));
-        (consensus.Code, priorArt.Code).ShouldBe((QxErrorCodes.NotFound, QxErrorCodes.NotFound));
-        foreach (QxError error in new[] { again, other, published, revised, moved, consensus, priorArt })
+        foreach (QxError error in new[] { again, other, published, revised, moved })
         {
             string said = error.ToString() + string.Join(' ', error.Details.Select(d => d.Message));
             said.ShouldContain("A moderator removed this instrument's listing");
@@ -191,6 +240,25 @@ public sealed class InstrumentRemovalTests
         }
 
         (await host.Instruments.GetAsync(Bhp, Ct))!.ProposedName.ShouldBe(Name, "the refused proposals stored nothing");
+    }
+
+    [Fact]
+    public async Task GivenARemovedInstrument_WhenItsConsensusOrPriorArtIsRead_ThenTheAnswerIsThatOfASymbolNobodyListed()
+    {
+        // Arrange
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        await world.RemoveAsync();
+
+        // Act
+        QxError consensus = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:BHP", 90))).Error!;
+        QxError priorArt = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:BHP", null, 5))).Error!;
+        QxError consensusOfNone = (await host.SendAsync(new GetInstrumentConsensus(world.Reader, "ASX:CBA", 90))).Error!;
+        QxError priorArtOfNone = (await host.SendAsync(new GetPriorArt(world.Reader, "ASX:CBA", null, 5))).Error!;
+
+        // Assert
+        (consensus.Code, consensus.Message).ShouldBe((QxErrorCodes.NotFound, consensusOfNone.Message));
+        (priorArt.Code, priorArt.Message).ShouldBe((QxErrorCodes.NotFound, priorArtOfNone.Message));
     }
 
     [Fact]
