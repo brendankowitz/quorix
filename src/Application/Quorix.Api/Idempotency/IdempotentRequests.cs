@@ -59,7 +59,8 @@ internal static class IdempotentRequests
         IIdempotencyStore store = services.GetRequiredService<IIdempotencyStore>();
         TimeProvider timeProvider = services.GetRequiredService<TimeProvider>();
         DateTimeOffset now = timeProvider.GetUtcNow();
-        IdempotencyStart start = await store.TryStartAsync(new IdempotencyRecord(agentId, KeyHash(key), requestHash, now, now + PendingLease), now, cancellationToken);
+        Guid chargeId = Guid.NewGuid();
+        IdempotencyStart start = await store.TryStartAsync(new IdempotencyRecord(agentId, KeyHash(key), requestHash, now, now + PendingLease) { ChargeId = chargeId }, now, cancellationToken);
         if (!start.Started)
         {
             IdempotencyRecord stored = start.Record.Value;
@@ -71,7 +72,7 @@ internal static class IdempotentRequests
         }
 
         IdempotencyJournal journal = services.GetRequiredService<IdempotencyJournal>();
-        journal.Begin(start.Record);
+        journal.Begin(start.Record, chargeId);
         if (start.Record.Value.Write is { } earlier && await ResumeAsync(services, journal, earlier, timeProvider, cancellationToken) is { } resumed)
         {
             return resumed;
@@ -143,7 +144,8 @@ internal static class IdempotentRequests
                 return new IdempotentOutcome.Refused(Problems.Codes.IdempotencyConflict, "The first request with this Idempotency-Key is still settling its write; retry with the same key after Retry-After.", ReplayWait);
 
             default:
-                // Discarded: the earlier write never landed and never will, so this request writes afresh.
+                // Discarded: the earlier write never landed and never will, so this request writes afresh, on the
+                // charge that write was made under: the record keeps its charge ID.
                 if (!await journal.TryUpdateAsync(journal.Record!.Value with { Write = null }, CancellationToken.None))
                 {
                     throw new IdempotencyKeyLostException();
@@ -204,12 +206,12 @@ internal static class IdempotentRequests
     private static Task<bool> CompleteAsync(IdempotencyJournal journal, IdempotentResponse response, TimeProvider timeProvider) =>
         journal.TryUpdateAsync(journal.Record!.Value with { Response = response, ExpiresAt = timeProvider.GetUtcNow() + IdempotencyRecord.Retention }, CancellationToken.None);
 
-    // Frees the key for a retry: deletes the record, or, once a write was noted, ends its lease and keeps
-    // the write so the retry resumes it rather than writing again.
+    // Frees the key for a retry: deletes the record, or, once a write was noted or a unit of quota may have been
+    // taken, ends its lease and keeps it, so the retry resumes the write and is not charged again.
     private static async Task ReleaseAsync(IdempotencyJournal journal, IIdempotencyStore store, TimeProvider timeProvider)
     {
         Versioned<IdempotencyRecord> current = journal.Record!;
-        if (current.Value.Write is null)
+        if (current.Value.Write is null && !journal.MayHoldCharge)
         {
             await store.AbandonAsync(current.Value.AgentId, current.Value.Key, current.Version, CancellationToken.None);
         }

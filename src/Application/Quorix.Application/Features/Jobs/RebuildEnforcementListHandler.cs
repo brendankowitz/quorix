@@ -10,8 +10,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
-/// Scans every recorded enforcement action and lists the original ones. A row it inserts counts as listed when the
-/// action started, so past weeks show at once.
+/// Scans every recorded enforcement action and lists the original ones. A row it inserts is dated by storage
+/// like any other, so it shows once the week of the rebuild has closed, and a rebuild changes no page before then.
 /// </summary>
 public sealed partial class RebuildEnforcementListHandler(
     IEnforcementStore enforcement,
@@ -86,7 +86,7 @@ public sealed partial class RebuildEnforcementListHandler(
 
         try
         {
-            return await lister.EntryAsync(action, authorId: null, action.StartsAt, cancellationToken);
+            return await lister.EntryAsync(action, authorId: null, cancellationToken);
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {

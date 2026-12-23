@@ -178,6 +178,57 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenRecordedActions_WhenTheyAreAppendedAgain_ThenEachKeepsTheTimeItWasFirstRecorded()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction original = Samples.Enforcement(subject);
+        EnforcementAction successor = original with { Id = Samples.NewId(), Supersedes = original.Id, Appeal = AppealState.Requested };
+        await Storage.Enforcement.AppendAsync(original, Ct);
+        await Task.Delay(20, Ct);
+        await Storage.Enforcement.AppendSuccessorAsync(successor, Ct);
+        List<RecordedEnforcementAction> first = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListRecordedAsync(subject, 1, t, Ct));
+
+        // Act
+        await Task.Delay(20, Ct);
+        await Storage.Enforcement.AppendAsync(original, Ct);
+        await Storage.Enforcement.AppendSuccessorAsync(successor, Ct);
+        List<RecordedEnforcementAction> again = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListRecordedAsync(subject, 1, t, Ct));
+
+        // Assert
+        first.Select(r => r.Action.Id).ShouldBe([successor.Id, original.Id]);
+        first[0].RecordedAt.ShouldBeGreaterThan(first[1].RecordedAt);
+        again.Select(r => (r.Action.Id, r.RecordedAt)).ShouldBe(first.Select(r => (r.Action.Id, r.RecordedAt)));
+    }
+
+    [Fact]
+    public async Task GivenRecordedActions_WhenOneIsRead_ThenItIsWhatTheHistoryHoldsAndOnlyUnderItsOwnSubject()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction original = Samples.Enforcement(subject);
+        EnforcementAction successor = original with { Id = Samples.NewId(), Supersedes = original.Id, Appeal = AppealState.Requested };
+        await Storage.Enforcement.AppendAsync(original, Ct);
+        await Task.Delay(20, Ct);
+        await Storage.Enforcement.AppendSuccessorAsync(successor, Ct);
+
+        // Act
+        List<RecordedEnforcementAction> history = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListRecordedAsync(subject, 10, t, Ct));
+
+        // Assert
+        history.Count.ShouldBe(2);
+        foreach (RecordedEnforcementAction recorded in history)
+        {
+            RecordedEnforcementAction read = (await Storage.Enforcement.GetRecordedAsync(subject, recorded.Action.Id, Ct)).ShouldNotBeNull();
+            read.Action.ShouldBeEquivalentJson(recorded.Action);
+            read.RecordedAt.ShouldBe(recorded.RecordedAt);
+        }
+
+        (await Storage.Enforcement.GetRecordedAsync(subject, Samples.NewId(), Ct)).ShouldBeNull();
+        (await Storage.Enforcement.GetRecordedAsync(new NodeRef(NodeType.Agent, Samples.NewId()), original.Id, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenSuccessorsRacingForOneAction_WhenAppended_ThenExactlyOneWinsAndEveryCallerIsToldWhich()
     {
         for (int round = 0; round < 5; round++)

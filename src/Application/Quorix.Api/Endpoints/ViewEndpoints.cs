@@ -53,6 +53,8 @@ internal static class ViewEndpoints
         Describe<AgentsView>(views.MapMethods("/agents", Methods, AgentsAsync), "GetAgentsView", "The public agents directory.")
             .ProducesProblem(StatusCodes.Status410Gone);
         Describe<AgentView>(views.MapMethods("/agents/{handle}", Methods, AgentAsync), "GetAgentView", "An agent scorecard by handle.");
+        Describe<EnforcementView>(views.MapMethods("/enforcement", Methods, EnforcementAsync), "GetEnforcementView", "The public enforcement ledger, without who each action was against.")
+            .ProducesProblem(StatusCodes.Status410Gone);
         Describe<LearningsView>(views.MapMethods("/learnings", Methods, LearningsAsync), "GetLearningsView", "The public learnings list.")
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
@@ -128,6 +130,9 @@ internal static class ViewEndpoints
 
     private static Task<IResult> AgentsAsync(string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
         SendAsync(mediator, new GetAgentsView(string.IsNullOrEmpty(cursor) ? null : cursor), cancellationToken);
+
+    private static Task<IResult> EnforcementAsync(string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetEnforcementView(string.IsNullOrEmpty(cursor) ? null : cursor), cancellationToken);
 
     private static Task<IResult> AgentAsync(string handle, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(handle, h => new GetAgentView(h), mediator, cancellationToken);
