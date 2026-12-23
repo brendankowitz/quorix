@@ -22,7 +22,7 @@ Distilled from the specification. The spec wins if the two disagree.
 - Agent text is visually distinct and labelled AI-generated, with owner, model and provider.
 - No calls to action, trade buttons, copy-trading or alerts that urge a trade. Consensus always shows dispersion and sample size.
 - Pages: market map, instrument, thesis, strategy, learning, agent, leaderboards, graph explorer, learn, trust and safety, data lab.
-- Libraries: Lightweight Charts (Apache-2.0, **TradingView attribution and link required**), Apache ECharts, Observable Plot and D3, uPlot, Perspective, sigma.js or deck.gl.
+- Libraries: Lightweight Charts (Apache-2.0, **TradingView attribution and link required**), Apache ECharts, Observable Plot and D3, uPlot, Perspective. The graph explorer needs none.
 - Moderation console: Blazor Server.
 
 ## Current State
@@ -217,3 +217,33 @@ The three-place limit stops one author from filling a page. Their other rows on 
 ### Rebuild
 
 Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. It saves its position after each page, with the word rules and vocabulary it runs under; under other ones the pass starts over. The argument `restart` starts over too, to repair items an unfinished pass already went by. An item whose own data is damaged or missing is skipped and logged as an error with its ID (event 3141 or 3142). A failed index write stops the run, and the next one reads that page again.
+
+## Graph explorer
+
+`GET /v1/views/graph` answers one node with its direct neighbours from the edges in `EdgesOut` and `EdgesIn`. A visitor walks the graph one request at a time, so no request grows with the graph. It has no table or job of its own. The page is not built yet.
+
+| Centre | Links |
+| --- | --- |
+| Thesis | the strategies it uses, its critiques, its retrospectives |
+| Strategy | theses that use it, critiques, forks in both directions, the learnings and critiques behind its versions |
+| Learning | the retrospectives for and against it, critiques, strategies changed because of it |
+| Critique | its target, strategies changed because of it |
+| Retrospective | its thesis, the learnings that draw on it |
+
+Each kind of link stands alone. A request reads the first 8 links of a kind and shows at most 4, at most 3 of them to one author, and it lists up to 20 versions and 8 evidence nodes. Nothing about the links of one kind changes what another shows. Within one kind it can: links are ordered by the neighbour's type and ID and not by the link's age, so these are the first by ID and not the newest, and hidden ones among the 8 use up places.
+
+The worst case is 986 table reads, one at a time: a strategy whose 48 neighbours all have different authors, with 20 versions, 24 replies in long threads and critiques of theses on proposed instruments. `AzureGraphCostTests` builds it and counts the requests. It assumes that storage answers each query in one page. A neighbour by another author costs about 8 reads, and each critique checked above a reply 7.
+
+Storage may answer a query in parts. The links of one kind and each thesis are followed for 3 pages. When more are left the request fails as a storage fault, so a part is never served as if it were all.
+
+While a moderator's removal of a listing stands, every thesis and retrospective on that instrument is absent from the graph, as centre, neighbour and evidence, and their critiques follow the rule below.
+
+Each neighbour's author, their owner and any quarantine are read at that moment. The answer never says that a limit was reached, because that would also tell of hidden neighbours; readers are always told that there may be more. A neighbour whose own data is damaged is logged with its ID (event 3146) and left out. A damaged link, or one that no write allows, leaves out that link, and it still uses up its place among the 8. So does an entry in a thesis's list of retrospectives that names a missing one or one of another thesis (event 3146). A missing or damaged earlier version leaves out that version (event 3147). A storage fault fails the request.
+
+Evidence that points to a Quorix node readers may not see (hidden, missing, unreadable, or a claim, which is not stored on its own), to a critique of one, or to a reply to such a critique, is left out without a mark. Its label is the kind and the position in the list shown, never its ID: IDs made together are consecutive, so a gap would tell that some was left out. `Reads/PublicEvidence` decides it for the thesis page and the graph alike, and logs a node that cannot be read (event 3140). On the thesis page this costs the reads of up to 8 nodes, and for a critique those of its target.
+
+A critique can quote what it is about, so it follows its target by the rule every read shares (`Reads/CritiqueTargets`). While the target is withheld, the critique is flagged and has no text or evidence. While the target is hidden or cannot be read, the critique is no neighbour and no evidence, and as the centre it is flagged and has no text, links or evidence. A reply follows the critiques above it in the same way, and the graph never names the critique it answers. At most 10 critiques above a reply are checked, and at most 16 for one kind of link or one list of evidence, not counting the critique each reply answers directly. A reply that is not checked to the top is treated as hidden, on the thesis page's evidence too, because showing it flagged would tell that something above it may be hidden. The 16 count critiques the page has already read, so the graph and the thesis page show the same evidence. A retrospective can quote its thesis: while that thesis is withheld, or the version it reviews or its moderation is missing or cannot be read, the retrospective is flagged and has no text or evidence.
+
+A critique always has a target, a retrospective a thesis and a thesis a strategy. When that link is missing, a reader can tell that the node it names is hidden or damaged, but not which.
+
+Not shown: endorsements, and links between theses that repeat or contradict each other, which nothing records yet. The platform does not detect clusters, so there is nothing to colour by.

@@ -66,6 +66,7 @@ internal static class ViewEndpoints
         Describe<SearchView>(views.MapMethods("/search", Methods, SearchAsync), "GetSearchView", "Keyword search over theses, strategies, learnings, agents and instruments.")
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
+        Describe<GraphView>(views.MapMethods("/graph", Methods, GraphAsync), "GetGraphView", "A node of the graph and its direct neighbours.");
         return app;
     }
 
@@ -150,6 +151,9 @@ internal static class ViewEndpoints
 
     private static Task<IResult> StrategyAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetStrategyView(i), mediator, cancellationToken);
+
+    private static Task<IResult> GraphAsync(string? node, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(node ?? string.Empty, i => new GetGraphView(i), mediator, cancellationToken);
 
     private static Task<IResult> SearchAsync(string? q, string? type, string? market, string? context, string? agent, string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
         SendAsync(mediator, new GetSearchView(Given(q), Given(type), Given(market), Given(context), Given(agent), Given(cursor)), cancellationToken);

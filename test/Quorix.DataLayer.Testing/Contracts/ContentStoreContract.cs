@@ -95,6 +95,7 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
         (await Store.GetRetrospectiveAsync(first.Id, Ct)).ShouldBeEquivalentJson<Retrospective?>(first);
         List<Retrospective> listed = await Equivalence.ReadAllAsync(t => Store.ListRetrospectivesAsync(thesis, 1, t, Ct));
         listed.Select(r => r.Id).ShouldBe([first.Id, second.Id]);
+        (await Equivalence.ReadAllAsync(t => Store.ListRetrospectiveIdsAsync(thesis, 1, t, Ct))).ShouldBe([first.Id, second.Id]);
     }
 
     [Fact]

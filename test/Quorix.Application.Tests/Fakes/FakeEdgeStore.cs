@@ -56,35 +56,75 @@ internal sealed class FakeEdgeStore : IEdgeStore
             await before.Run();
         }
 
+        ThrowIfDamaged(type);
         Page<Edge> page = Paged(All.Where(e => e.From == from && (type is null || e.Type == type)), e => e.To, limit, continuationToken);
         Interlocked.Add(ref _outgoingListed, page.Items.Count);
         return page;
     }
 
+    public async Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await ListOutgoingAsync(from, type, limit, continuationToken, cancellationToken);
+        return new Page<Edge?>([.. page.Items.Select(e => DamagedTo.Contains(e.To) || e.Validate().Count > 0 ? null : e)], page.ContinuationToken);
+    }
+
+    /// <summary>When set, every listing of this edge type fails, as a list holding a damaged row does.</summary>
+    public (EdgeType Type, Exception Failure)? FailListOf { get; set; }
+
+    private void ThrowIfDamaged(EdgeType? type)
+    {
+        if (FailListOf is { } fail && fail.Type == type)
+        {
+            throw fail.Failure;
+        }
+    }
+
+    /// <summary>When set, a page holds at most this many edges while more follow, as storage may answer.</summary>
+    public int? ShortPage { get; set; }
+
+    /// <summary>How many pages of edges have been listed.</summary>
+    public int PagesListed => Volatile.Read(ref _pagesListed);
+
+    private int _pagesListed;
+
     /// <summary>The edges from these nodes are damaged: a listing by row returns null for them, and the other incoming listing fails.</summary>
     public HashSet<NodeRef> DamagedFrom { get; } = [];
 
+    /// <summary>The edges to these nodes are damaged: an outgoing listing by row returns null for them.</summary>
+    public HashSet<NodeRef> DamagedTo { get; } = [];
+
+    /// <summary>How many edges have been listed, over all pages.</summary>
+    public int RowsListed => Volatile.Read(ref _rowsListed);
+
+    private int _rowsListed;
+
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        ThrowIfDamaged(type);
         Page<Edge> page = Incoming(target, type, limit, continuationToken);
         return page.Items.Any(e => DamagedFrom.Contains(e.From)) ? throw new InvalidDataException("An edge does not read.") : Task.FromResult(page);
     }
 
     public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        ThrowIfDamaged(type);
         Page<Edge> page = Incoming(target, type, limit, continuationToken);
-        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) ? null : e)], page.ContinuationToken));
+        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) || e.Validate().Count > 0 ? null : e)], page.ContinuationToken));
     }
 
     private Page<Edge> Incoming(NodeRef target, EdgeType? type, int limit, string? continuationToken) =>
         Paged(All.Where(e => e.To == target && (type is null || e.Type == type)), e => e.From, limit, continuationToken);
 
     // Pages by edge type, then the other end's ID, as both storage adapters do; the token is the offset of the next page, as opaque to callers as a real one.
-    private static Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
+    private Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
     {
+        Interlocked.Increment(ref _pagesListed);
+        limit = Math.Min(limit, ShortPage ?? limit);
         List<Edge> matches = [.. found.OrderBy(e => e.Type).ThenBy(e => otherEnd(e).ToString(), StringComparer.Ordinal)];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
+        Page<Edge> page = new([.. matches.Skip(offset).Take(limit)], next);
+        Interlocked.Add(ref _rowsListed, page.Items.Count);
+        return page;
     }
 }
