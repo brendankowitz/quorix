@@ -20,6 +20,10 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
     // The length of each half of a row key: 16 hex digits, on either side of a colon.
     private const int HexLength = 16;
 
+    // Not "o": the first build wrote there the agent's owner at the time of its rebuild, who may have claimed the agent after
+    // the action. Rows are never written again, so an owner under the old name is not read and counts for nobody.
+    private const string Owner = "ow";
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     public async Task<WriteOutcome> TryAddAsync(EnforcementListEntry entry, CancellationToken cancellationToken)
@@ -30,7 +34,7 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
             ["i"] = entry.ActionId.ToString(),
             ["sj"] = entry.Subject.ToString(),
             ["st"] = (int)entry.Step,
-            ["o"] = entry.OwnerId?.ToString(),
+            [Owner] = entry.OwnerId?.ToString(),
 
             // Rows rebuilt by an earlier build have it. Without it the service Timestamp of the insert is the time (Values.ListedAt).
             ["lt"] = entry.ListedAt is { } listedAt ? Values.Ticks(listedAt) : null,
@@ -60,7 +64,7 @@ public sealed class AzureEnforcementListStore(StorageTables tables) : IEnforceme
         try
         {
             return new(row.RowKey, place, new EnforcementListEntry(
-                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, "o"), Values.ListedAt(row)), listedAt);
+                place.ListingId, place.Tiebreak, Values.Id(row, "i"), Values.Node(row, "sj"), Values.Enum<SanctionStep>(row, "st"), Values.OptionalId(row, Owner), Values.ListedAt(row)), listedAt);
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or FormatException or ArgumentException)
         {
