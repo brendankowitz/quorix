@@ -27,7 +27,9 @@ public interface IAttestationStore
 
     /// <summary>
     /// Stores the agent's first report and counts it when <paramref name="counted"/>, decided at the standing
-    /// <paramref name="generation"/>; a later decision already recorded for the agent is used instead.
+    /// <paramref name="generation"/>. Refused as <see cref="AttestationWrite.Outdated"/> when a later decision is already
+    /// recorded for the agent: that one was made before the report named the owner it is filed under, so it is never taken
+    /// over. It only says that <paramref name="counted"/> must be read again, for that owner.
     /// </summary>
     Task<AttestationWrite> TryAddAsync(Attestation attestation, bool counted, long generation, CancellationToken cancellationToken);
 
@@ -43,7 +45,7 @@ public interface IAttestationStore
 
     /// <summary>
     /// Records whether the agent's standing at <paramref name="generation"/> lets its report count, and brings the counts
-    /// in line. Recorded even when no report has landed, for the report to take. Writes nothing when a decision of that
+    /// in line. Recorded even when no report has landed, so that one with an older decision is refused. Writes nothing when a decision of that
     /// generation or a later one is stored.
     /// </summary>
     /// <returns>The state stored for the attester, which may hold a later decision; null when other writes to the claim kept winning.</returns>

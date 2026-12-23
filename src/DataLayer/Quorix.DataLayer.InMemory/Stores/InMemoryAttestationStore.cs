@@ -41,6 +41,11 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.Closed);
             }
 
+            if (_db.AttesterStates.GetValueOrDefault(key)?.Generation > generation)
+            {
+                return Task.FromResult(AttestationWrite.Outdated);
+            }
+
             _db.Attestations[key] = new AttestationRecord(attestation, [], null);
             _db.AttesterStates[key] = Decided(key, counted, generation) with { OwnerId = attestation.OwnerId, Stance = attestation.Report.Stance };
             return Task.FromResult(AttestationWrite.Written);

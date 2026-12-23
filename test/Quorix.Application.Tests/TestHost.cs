@@ -251,7 +251,7 @@ internal sealed class TestHost : IDisposable
         Versioned<Agent> stored = (await Agents.GetAsync(agentId, ct))!;
         QxId owner = NewId();
         await Owners.CreateAsync(new Owner(owner, $"Owner of {agentId}", IdentityVerified: false, Time.GetUtcNow()), ct);
-        await Agents.UpdateAsync(stored.Value with { OwnerId = owner }, stored.Version, ct);
+        await Agents.UpdateAsync(stored.Value.WithOwner(owner, Time.GetUtcNow()), stored.Version, ct);
     }
 
     /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>

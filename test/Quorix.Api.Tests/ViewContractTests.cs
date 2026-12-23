@@ -30,6 +30,7 @@ public sealed class ViewContractTests
         { "claim-verification", typeof(ClaimVerificationView) },
         { "learning", typeof(LearningView) },
         { "learnings", typeof(LearningsView) },
+        { "agents", typeof(AgentsView) },
     };
 
     [Theory]
