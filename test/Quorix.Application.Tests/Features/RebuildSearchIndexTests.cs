@@ -10,6 +10,7 @@ using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 
 namespace Quorix.Application.Tests.Features;
@@ -84,7 +85,7 @@ public sealed class RebuildSearchIndexTests
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildSearchIndexHandler>>());
         Strategy damaged = await StrategyAsync(host, "Sterling carry.");
         Strategy sound = await StrategyAsync(host, "Sterling carry.");
-        host.Strategies.FailReadOf = (damaged.Id, new InvalidDataException("The row is malformed."));
+        host.Strategies.FailReadOf = (damaged.Id, new InvalidDataException("The row holds Sterling carry."));
 
         JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
 
@@ -93,7 +94,61 @@ public sealed class RebuildSearchIndexTests
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, 3141));
         message.ShouldContain(new NodeRef(NodeType.Strategy, damaged.Id).ToString());
+        message.ShouldContain(nameof(InvalidDataException));
         message.ShouldNotContain("Sterling");
+        logger.Exceptions.ShouldAllBe(e => e == null, "an exception's message may hold the author's text");
+    }
+
+    [Fact]
+    public async Task GivenAnIndexWriteThatFails_WhenTheRebuildRuns_ThenItStopsAndTheNextRunReadsThePageAgain()
+    {
+        // Arrange: the kind of exception that skips an item when reading it throws it.
+        HookedSearchWordStore index = new();
+        using TestHost host = new(builder => builder.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        for (int i = 0; i < 60; i++)
+        {
+            await StrategyAsync(host, "Sterling carry.");
+        }
+
+        index.AfterSave = (_, saves) => saves == 55 ? throw new InvalidOperationException("The write failed.") : Task.CompletedTask;
+
+        // Act
+        await Should.ThrowAsync<InvalidOperationException>(() => host.SendAsync(new RebuildSearchIndex()));
+        index.AfterSave = null;
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(10, true));
+    }
+
+    [Fact]
+    public async Task GivenAnotherRunThatMovesThePosition_WhenThisRunSavesItsPage_ThenItStopsNotFinishedAndLeavesThePosition()
+    {
+        // Arrange
+        HookedSearchWordStore index = new();
+        using TestHost host = new(builder => builder.RegisterInstance(index).As<ISearchWordStore>());
+        index.Inner = host.SearchWords;
+        for (int i = 0; i < 120; i++)
+        {
+            await StrategyAsync(host, "Sterling carry.");
+        }
+
+        index.AfterSave = async (_, saves) =>
+        {
+            if (saves == 60)
+            {
+                Versioned<string?> saved = (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!;
+                await host.Checkpoints.SaveAsync(RebuildSearchIndexHandler.Job, "2:", saved.Version, Ct);
+            }
+        };
+
+        // Act
+        JobRun run = (await host.SendAsync(new RebuildSearchIndex())).Value;
+
+        // Assert
+        run.ShouldBe(new JobRun(100, false));
+        (await host.Checkpoints.GetAsync(RebuildSearchIndexHandler.Job, Ct))!.Value.ShouldBe("2:");
     }
 
     [Fact]

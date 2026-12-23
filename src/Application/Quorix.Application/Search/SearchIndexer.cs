@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -28,6 +29,7 @@ public sealed class SearchIndexer(
     public static bool Indexes(NodeType type) => type is NodeType.Thesis or NodeType.Strategy or NodeType.Learning;
 
     /// <summary>Indexes <paramref name="node"/>; false when it is not stored.</summary>
+    /// <exception cref="SearchItemUnreadableException">The item's stored data is damaged.</exception>
     /// <exception cref="InvalidOperationException">New versions kept landing for <see cref="MaxRounds"/> rounds.</exception>
     public async Task<bool> IndexAsync(NodeRef node, CancellationToken cancellationToken)
     {
@@ -58,6 +60,18 @@ public sealed class SearchIndexer(
     }
 
     private async Task<(SearchEntry Entry, SearchDocument Document)?> LoadAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ReadAsync(node, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            throw new SearchItemUnreadableException(node, exception);
+        }
+    }
+
+    private async Task<(SearchEntry Entry, SearchDocument Document)?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
     {
         switch (node.Type)
         {
