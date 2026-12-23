@@ -8,6 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 using Quorix.Application.Appeals;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
@@ -77,6 +78,76 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         (await storage.Theses.AllAwaitingAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAStrategyWithOneOfItsTwoListingRowsMissing_WhenItsMessageIsReplayed_ThenThatRowIsRepaired(bool agentRowMissing)
+    {
+        // Arrange: the home write and both rows landed, then one row is taken away, as a stop between the two leaves it.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Strategy strategy = Samples.Strategy();
+        ContentHash hash = CanonicalJson.Hash(strategy);
+        await storage.Strategies.PublishAsync(strategy, hash, Ct);
+        await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
+        await fixture.Tables.StrategyList.DeleteEntityAsync(
+            agentRowMissing ? AzureStrategyListStore.AgentPartition(strategy.AgentId) : AzureStrategyListStore.Partition,
+            AzureStrategyListStore.RowKey(strategy.Id),
+            cancellationToken: Ct);
+        (await ListedAsync()).ShouldBe((agentRowMissing, !agentRowMissing));
+
+        // Act
+        QxResult<ReplayOutcome> result = await ReplayAsync(storage, new AcceptedWrite(new NodeRef(NodeType.Strategy, strategy.Id), strategy.Version, hash, Samples.Now));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        result.Value.ShouldBe(ReplayOutcome.Completed);
+        (await ListedAsync()).ShouldBe((true, true));
+
+        async Task<(bool All, bool ByAgent)> ListedAsync()
+        {
+            StrategyListRow row = new(strategy.Id, strategy.AgentId);
+            List<StrategyListRow> all = await Equivalence.ReadAllAsync(t => storage.StrategyList.ListAsync(500, t, Ct));
+            return (all.Contains(row), (await storage.StrategyList.ListByAgentAsync(strategy.AgentId, 10, null, Ct)).Items.Contains(row));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAStrategyWithOneOfItsTwoListingRowsMissing_WhenTheListIsRebuilt_ThenThatRowIsRepaired(bool agentRowMissing)
+    {
+        // Arrange: tables of its own, because the rebuild scans every strategy.
+        StorageTables tables = new(fixture.Clients.Tables, "R" + Samples.Unique(10));
+        TableClient[] used = [tables.Strategies, tables.StrategyList, tables.Jobs];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureStrategyStore strategies = new(tables);
+            AzureStrategyListStore list = new(tables);
+            Strategy strategy = Samples.Strategy();
+            StrategyListRow row = new(strategy.Id, strategy.AgentId);
+            await strategies.PublishAsync(strategy, CanonicalJson.Hash(strategy), Ct);
+            await list.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
+            await tables.StrategyList.DeleteEntityAsync(
+                agentRowMissing ? AzureStrategyListStore.AgentPartition(strategy.AgentId) : AzureStrategyListStore.Partition,
+                AzureStrategyListStore.RowKey(strategy.Id),
+                cancellationToken: Ct);
+
+            // Act
+            QxResult<JobRun> run = await new RebuildStrategyListHandler(strategies, list, new AzureJobCheckpointStore(tables), NullLogger<RebuildStrategyListHandler>.Instance)
+                .HandleAsync(new RebuildStrategyList(), Ct);
+
+            // Assert
+            run.Value.ShouldBe(new JobRun(1, true));
+            (await list.ListAsync(10, null, Ct)).Items.ShouldBe([row]);
+            (await list.ListByAgentAsync(strategy.AgentId, 10, null, Ct)).Items.ShouldBe([row]);
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
     [Fact]
     public async Task GivenAProposalStoppedAtEachRow_WhenItsMessageIsReplayed_ThenItIsFinishedOnlyOnceListedAndOnlyTheListingIsLogged()
     {
@@ -141,7 +212,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Content,
             storage.Learnings,
             storage.Instruments,
-            new Projector(storage.Edges, storage.Due, listings, storage.LearningList, new MarketRegistry([])),
+            new Projector(storage.Edges, storage.Due, listings, storage.LearningList, storage.StrategyList, new MarketRegistry([])),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,

@@ -55,6 +55,12 @@ public static class WorkerJobs
     public const string AgentListRebuild = "agent-list-rebuild";
 
     /// <summary>
+    /// Inserts rows missing from the public strategies list. Safe while publishing continues (operator).
+    /// Start it after the first deploy: earlier strategies are absent until it finishes.
+    /// </summary>
+    public const string StrategyListRebuild = "strategy-list-rebuild";
+
+    /// <summary>
     /// Opens the moderation case of every reported node that has none and no later decision. Safe while reporting
     /// and moderation continue (operator). Start it after the first deploy: earlier reports are not in the queue until it finishes.
     /// </summary>
@@ -68,7 +74,7 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, ReportCasesRebuild, Moderator, QuarantinePointerRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, Moderator, QuarantinePointerRebuild];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -90,6 +96,7 @@ public static class WorkerJobs
             (LearningListRebuild, []) => new RebuildLearningList(),
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (AgentListRebuild, []) => new RebuildAgentList(),
+            (StrategyListRebuild, []) => new RebuildStrategyList(),
             (ReportCasesRebuild, []) => new RebuildReportCases(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),

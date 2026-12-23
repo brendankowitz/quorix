@@ -25,6 +25,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             Strategies = new InMemoryStrategyStore(db),
             Learnings = new InMemoryLearningStore(db),
             AgentList = new InMemoryAgentListStore(db),
+            StrategyList = new InMemoryStrategyListStore(db),
             LearningList = new InMemoryLearningListStore(db),
             Content = new InMemoryContentStore(db),
             Edges = new InMemoryEdgeStore(db),
