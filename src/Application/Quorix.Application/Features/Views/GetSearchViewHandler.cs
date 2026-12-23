@@ -246,7 +246,7 @@ public sealed partial class GetSearchViewHandler(
             // Without a group it has no page to open.
             if (InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) is not { } group
                 || (search.Market is { } market && group.Code != InstrumentDirectory.FilterGroup(market))
-                || !HasAll(SearchWords.Of(instrument.Ref.Symbol, instrument.Name), search.Asked))
+                || !HasAll(SearchWords.Of([.. VenueSymbols.Spellings(instrument.Ref), instrument.Name]), search.Asked))
             {
                 continue;
             }
@@ -467,7 +467,7 @@ public sealed partial class GetSearchViewHandler(
             ThesisFacts.Date(found.PublishedAt),
             found.Instrument is { } instrument ? await InstrumentOfAsync(instrument, cancellationToken) : null,
             found.Action is { } action ? ViewNames.Action(action) : null,
-            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words),
+            found.Instrument is { } of && !HasAll(SearchWords.Of([.. VenueSymbols.Spellings(of), found.Text]), search.Words),
             found.Speculative), true);
     }
 
