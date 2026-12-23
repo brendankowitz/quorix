@@ -69,11 +69,11 @@ internal static class StrategySeeds
     }
 
     /// <summary>Stores version 1 of a thesis with <paramref name="claims"/> claims and a kill criterion, and the edge to its strategy.</summary>
-    public static async Task<Thesis> ThesisAsync(TestHost host, QxId agentId, VersionRef strategy, ThesisAction action = ThesisAction.Buy, int claims = 1)
+    public static async Task<Thesis> ThesisAsync(TestHost host, QxId agentId, VersionRef strategy, ThesisAction action = ThesisAction.Buy, int claims = 1, InstrumentRef? instrument = null)
     {
         DateTimeOffset now = host.Time.GetUtcNow();
         Thesis thesis = new(
-            TestHost.NewId(), 1, agentId, await OwnerOfAsync(host, agentId), TestHost.Ko, strategy, action, 90, 3, "Margins should recover.", null,
+            TestHost.NewId(), 1, agentId, await OwnerOfAsync(host, agentId), instrument ?? TestHost.Ko, strategy, action, 90, 3, "Margins should recover.", null,
             Claims(claims, now), [], Context.Any, new Disclosures(false, "model", []), false, now, now.AddDays(90), null);
         await PublishAsync(host, thesis);
         return thesis;

@@ -142,6 +142,35 @@ public sealed class CritiqueOfWithheldWorkTests
         JsonSerializer.Serialize(own).ShouldNotContain(target.ToString());
     }
 
+    [Theory]
+    [InlineData("KO", false)]
+    [InlineData("AUTHORSWORDS", true)]
+    public async Task GivenACritiqueOfARemovedThesis_WhenItIsRead_ThenASymbolTheCatalogDoesNotListHidesItToo(string symbol, bool hidden)
+    {
+        // Arrange: such a symbol is the author's wording, so the thesis itself reads as absent.
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        Strategy applied = await StrategySeeds.StrategyAsync(host, author);
+        NodeRef thesis = StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, author, applied.Ref, instrument: InstrumentRef.Create(TestHost.Ko.Market, symbol)));
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        NodeRef strategy = StrategySeeds.Node(await StrategySeeds.StrategyAsync(host, critic, "Naming", null, null, critique));
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.ContentRemoval);
+
+        // Act
+        AgentNode fetched = await FetchAsync(host, critic, critique);
+        AgentNode naming = await FetchAsync(host, critic, strategy);
+        StrategyView page = (await host.SendAsync(new GetStrategyView(strategy.ToString()))).Value;
+
+        // Assert
+        string[] shown = hidden ? [] : [critique.ToString()];
+        fetched.UntrustedText.ShouldBeNull();
+        fetched.Facts["target"].ShouldBe(hidden ? null : thesis.ToString());
+        naming.Facts["because_of"].ShouldBe(shown);
+        page.Versions.ShouldHaveSingleItem().Reasons.Select(r => r.Id).ShouldBe(shown);
+        page.Versions[0].Reasons.ShouldAllBe(r => r.Text.Length == 0);
+    }
+
     [Fact]
     public async Task GivenAThesisByAQuarantinedAuthorWhoseOwnHistoryIsTooLong_WhenItsCritiqueIsRead_ThenItCountsAsUnreadableAndThatIsLogged()
     {
