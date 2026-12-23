@@ -7,7 +7,7 @@ namespace Quorix.Application.Features.Jobs;
 /// The bounds of one aggregates rebuild run (<see cref="RebuildAggregatesHandler"/>). Hosts use <see cref="Default"/>;
 /// tests register smaller ones to reach the bounds with little data.
 /// </summary>
-/// <param name="MaxItems">Units of item work per run: a thesis version, an attester recounted, an attester listed, a linked retrospective's decision, a context's state refresh.</param>
+/// <param name="MaxItems">Units of item work per run: a thesis version, an attester or tally recounted, an attester listed, a linked retrospective's decision, a context's state refresh.</param>
 /// <param name="MaxPages">Storage list pages per run, empty ones, the clearing's and the steps of a claim's recount included.</param>
 /// <param name="ClearPageSize">The most aggregate rows one clearing page reads and deletes.</param>
 public sealed record RebuildLimits(int MaxItems, int MaxPages, int ClearPageSize)

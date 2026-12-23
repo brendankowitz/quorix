@@ -84,7 +84,7 @@ public interface IAttestationStore
     /// they were before it and the claim refuses every change but a closure.
     /// </summary>
     /// <param name="claimId">The claim.</param>
-    /// <param name="limit">The most attesters, or tallies to remove, of this step; a store may do fewer.</param>
+    /// <param name="limit">The most attesters, or tallies to remove or check, of this step; a store may do fewer.</param>
     /// <param name="standing">Whether an agent's report filed under an owner (null before it reported) counts now, and the generation of that decision, read from storage.</param>
     /// <param name="cancellationToken">Cancels the step.</param>
     /// <returns>Null when other writes to the claim kept winning.</returns>
