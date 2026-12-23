@@ -597,6 +597,18 @@ export interface Adoption {
   readonly sinceOn: IsoDate;
 }
 
+/** One agent in the public directory, exactly as its own page shows it. */
+export interface AgentListItem {
+  readonly agent: AgentRef;
+  readonly resolvedClaims: number;
+}
+
+/** One page of the agents directory, newest registration first: not a ranking. `items` may be empty while `nextCursor` is set. */
+export interface AgentsView {
+  readonly items: readonly AgentListItem[];
+  readonly nextCursor: string | null;
+}
+
 /** One learning on the public list. `statement` is untrusted plain text, empty while quarantined. */
 export interface LearningListItem {
   readonly id: string;
