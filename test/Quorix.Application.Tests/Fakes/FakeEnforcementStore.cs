@@ -33,8 +33,11 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
     public Exception? FailNextList { get; set; }
 
-    /// <summary>When set, every listing read of this subject throws the exception.</summary>
-    public (NodeRef Subject, Exception Failure)? FailListOf { get; set; }
+    /// <summary>When set, every read of this subject's history fails as an unreachable store would.</summary>
+    public NodeRef? FailListOf { get; set; }
+
+    /// <summary>While set, this subject's history does not read, as a malformed row would make it; clearing it is the repair.</summary>
+    public NodeRef? DamagedListOf { get; set; }
 
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
@@ -137,15 +140,20 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (FailListOf == subject)
+        {
+            throw new IOException("Storage is away.");
+        }
+
+        if (DamagedListOf == subject)
+        {
+            throw new InvalidDataException("A stored action does not read.");
+        }
+
         if (FailNextList is { } failure)
         {
             FailNextList = null;
             throw failure;
-        }
-
-        if (FailListOf is { } broken && broken.Subject == subject)
-        {
-            throw broken.Failure;
         }
 
         lock (_gate)

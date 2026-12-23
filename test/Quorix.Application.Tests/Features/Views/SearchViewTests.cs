@@ -701,10 +701,10 @@ public sealed class SearchViewTests
                 host.Agents.FailReadOf = (agentId, failure);
                 break;
             case "author's history":
-                host.Enforcement.FailListOf = (new NodeRef(NodeType.Agent, agentId), failure);
+                host.Enforcement.DamagedListOf = new NodeRef(NodeType.Agent, agentId);
                 break;
             default:
-                host.Enforcement.FailListOf = (new NodeRef(NodeType.Strategy, behind.Id), failure);
+                host.Enforcement.DamagedListOf = new NodeRef(NodeType.Strategy, behind.Id);
                 break;
         }
 
@@ -716,7 +716,7 @@ public sealed class SearchViewTests
         view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
         (byAuthor.Items.Count, byAuthor.NextCursor).ShouldBe((0, null));
         logger.Entries.Count(e => e.EventId.Id == 3144).ShouldBe(2, "once a search");
-        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
+        logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase) && !e.Message.Contains("does not read", StringComparison.Ordinal));
         logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
     }
 
