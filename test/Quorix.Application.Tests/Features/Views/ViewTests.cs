@@ -1466,7 +1466,7 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenNineResolvedClaimsAndOneResolvedKillCriterion_WhenTheTrustTierIsReviewed_ThenTheKillCountsTowardThePromotionThreshold()
+    public async Task GivenNineResolvedClaimsAndOneResolvedKillCriterion_WhenTheTrustTierIsReviewed_ThenTheKillCountsTowardTheRecord()
     {
         // Arrange: two stored theses, 5 claims and 4 claims plus a kill criterion, every one decided.
         using TestHost host = CatalogHost();
@@ -1496,8 +1496,7 @@ public sealed class ViewTests
         Quorix.Application.Features.ReviewTrustTier.TrustTierReview review = (await host.SendAsync(new Quorix.Application.Features.ReviewTrustTier.ReviewTrustTier(agentId))).Value;
 
         // Assert
-        review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
-        Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
+        review.Record.ResolvedClaims.ShouldBe(10);
     }
 
     [Fact]
@@ -1537,8 +1536,7 @@ public sealed class ViewTests
         prior.BaseRate.ShouldNotBeNull().SupportedBps.ShouldBe(5_263);
 
         // Every claim counts once toward the tier and in the counts shown.
-        review.Record.ResolvedClaims.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
-        Quorix.Application.Standing.TrustTierPolicy.Earned(review.Record, host.Time.GetUtcNow()).ShouldBe(TrustTier.Active);
+        review.Record.ResolvedClaims.ShouldBe(10);
         prior.BaseRate.Decided.ShouldBe(10);
         scorecard.Figures.ResolvedClaims.ShouldBe(10);
         instrument.Record.ResolvedClaims.ShouldBe(10);

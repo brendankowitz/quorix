@@ -67,7 +67,7 @@ public sealed partial class GetMarketMapViewHandler(
         List<MarketMapTile> tiles = [];
         List<ConsensusShift> shifts = [];
         List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
-        IReadOnlyList<Instrument> proposed = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        IReadOnlyList<Instrument> proposed = await ProposedAsync(group, cancellationToken);
         foreach (Instrument instrument in directory.Instruments.Where(i => InFilter(i, group)).Concat(proposed))
         {
             (string Code, string Label) market = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, instrument.Ref.Market);
@@ -139,6 +139,30 @@ public sealed partial class GetMarketMapViewHandler(
             LogShiftUnreadable(logger, instrument.ToString(), exception.GetType().Name);
             return null;
         }
+    }
+
+    // The proposed instruments that may have a tile. The removal is read only for those with a thesis, one after the other.
+    private async Task<IReadOnlyList<Instrument>> ProposedAsync(string? group, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Instrument> newest = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        List<Instrument> shown = [];
+        foreach (Instrument instrument in await theses.WithListedThesisAsync(newest, cancellationToken))
+        {
+            try
+            {
+                if (!await directory.IsRemovedAsync(instrument.Ref, cancellationToken))
+                {
+                    shown.Add(instrument);
+                }
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                // Whether it was removed cannot be told, so it is not shown. The symbol may be the reason for a removal: not logged.
+                LogListingHistoryTooLong(logger, exception);
+            }
+        }
+
+        return shown;
     }
 
     private static bool InFilter(Instrument instrument, string? group) =>
@@ -219,6 +243,8 @@ public sealed partial class GetMarketMapViewHandler(
     // By type only: an exception's message can hold what an agent wrote.
     [LoggerMessage(EventId = 3103, Level = LogLevel.Error, Message = "Market map: an earlier version of a thesis on {Instrument} cannot be read ({Failure}); its consensus shift is left out.")]
     private static partial void LogShiftUnreadable(ILogger logger, string instrument, string failure);
+    [LoggerMessage(EventId = 3104, Level = LogLevel.Error, Message = "Market map: a listing has an enforcement history too long to read; it is left out.")]
+    private static partial void LogListingHistoryTooLong(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3048, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);

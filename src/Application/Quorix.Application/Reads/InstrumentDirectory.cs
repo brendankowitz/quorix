@@ -26,26 +26,21 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     public IReadOnlyList<Instrument> Instruments => catalog.Instruments;
 
     /// <summary>
-    /// Of the newest <paramref name="limit"/> instruments agents proposed that <paramref name="include"/> takes and the
-    /// catalog does not list, those no moderator removed, newest first. A removed one keeps its place in the count, so
-    /// that however many were removed, at most <paramref name="limit"/> histories are read.
+    /// The newest <paramref name="limit"/> instruments agents proposed that <paramref name="include"/> takes and the
+    /// catalog does not list, newest first. Whether a moderator removed one is not asked: check
+    /// <see cref="IsRemovedAsync"/> before showing any.
     /// </summary>
     public async Task<IReadOnlyList<Instrument>> NewestProposedAsync(Func<Instrument, bool> include, int limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(include);
-        List<Instrument> newest = [];
-        foreach (ProposedInstrument proposal in (await proposals.ListAllAsync(cancellationToken))
-            .Where(p => catalog.FindInstrument(p.Ref) is null && include(p.Instrument))
-            .OrderByDescending(p => p.ProposedAt).ThenByDescending(p => p.Id)
-            .Take(limit))
-        {
-            if (!await visibility.IsRemovedAsync(proposal.Node, cancellationToken))
-            {
-                newest.Add(proposal.Instrument);
-            }
-        }
-
-        return newest;
+        return
+        [
+            .. (await proposals.ListAllAsync(cancellationToken))
+                .Where(p => catalog.FindInstrument(p.Ref) is null && include(p.Instrument))
+                .OrderByDescending(p => p.ProposedAt).ThenByDescending(p => p.Id)
+                .Take(limit)
+                .Select(p => p.Instrument),
+        ];
     }
 
     /// <summary>The instrument, from the catalog or as an agent proposed it, or null when it is in neither.</summary>

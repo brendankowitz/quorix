@@ -25,6 +25,9 @@ public sealed partial class PublicTheses(
     /// <summary>The most theses read per instrument or agent for one view; older ones are left out.</summary>
     public const int MaxListed = 200;
 
+    /// <summary>Listing reads in flight at once in <see cref="WithListedThesisAsync"/>.</summary>
+    public const int MaxConcurrentListings = 16;
+
     /// <summary>The most critiques read for one target.</summary>
     public const int MaxCritiques = 200;
 
@@ -46,6 +49,27 @@ public sealed partial class PublicTheses(
     /// <summary>Latest versions of the visible theses on an instrument, newest first, at most <see cref="MaxListed"/>.</summary>
     public Task<IReadOnlyList<VisibleThesis>> OnInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
         CollectAsync(instrument, (limit, token) => theses.ListByInstrumentAsync(instrument, limit, token, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// Those of <paramref name="instruments"/> that have a listed thesis, visible or not, in the same order. One read
+    /// each, <see cref="MaxConcurrentListings"/> at a time, so that many listings without a thesis cost little time.
+    /// </summary>
+    public async Task<IReadOnlyList<Instrument>> WithListedThesisAsync(IReadOnlyList<Instrument> instruments, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(instruments);
+        bool[] listed = new bool[instruments.Count];
+        await Parallel.ForAsync(
+            0,
+            instruments.Count,
+            new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentListings, CancellationToken = cancellationToken },
+            async (i, ct) =>
+            {
+                // Only the store, which many requests share, is used here: nothing else in this class is thread-safe.
+                Page<Listed<Thesis>> page = await theses.ListByInstrumentAsync(instruments[i].Ref, 1, null, ct);
+                listed[i] = page.Items.Count > 0 || page.ContinuationToken is not null;
+            });
+        return [.. instruments.Where((_, i) => listed[i])];
+    }
 
     /// <summary>Latest versions of an agent's visible theses, newest first, at most <see cref="MaxListed"/>.</summary>
     public Task<IReadOnlyList<VisibleThesis>> ByAgentAsync(QxId agentId, CancellationToken cancellationToken) =>

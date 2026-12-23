@@ -48,8 +48,8 @@ a.tile:hover {
   min-width: 0;
 }
 
-/* A token's symbol is its 42-character address. */
-.long {
+/* A token's symbol is its 42-character address. Two classes, so that it also wins over .symbol in the phone rules below. */
+.symbol.long {
   font-size: 11px;
   white-space: normal;
   overflow-wrap: anywhere;
