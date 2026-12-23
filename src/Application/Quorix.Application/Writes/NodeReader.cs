@@ -33,13 +33,28 @@ public sealed class NodeReader(
     public async Task<PublicAuthor?> VisibleAuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        if (await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+        if (await AuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
 
         // A learning filed under an owner that no longer owns its author stays hidden while that owner is banned.
         return snapshot.Node is Learning learning && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken) ? null : author;
+    }
+
+    /// <summary>
+    /// The author to show with a node, or null while the node reads as absent: its author is hidden, or it is a thesis
+    /// or retrospective whose symbol is wording a moderator removed (<see cref="ReadVisibility.IsSymbolRemovedAsync"/>).
+    /// </summary>
+    public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return snapshot.Node switch
+        {
+            Thesis thesis => visibility.AuthorOfAsync(thesis, cancellationToken),
+            Retrospective retrospective => visibility.AuthorOfAsync(retrospective, cancellationToken),
+            _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
+        };
     }
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>

@@ -284,7 +284,7 @@ public sealed partial class GetStrategyViewHandler(
             return;
         }
 
-        if (await visibility.AuthorAsync(latest.AgentId, cancellationToken) is not { } author)
+        if (await visibility.AuthorOfAsync(latest, cancellationToken) is not { } author)
         {
             return;
         }

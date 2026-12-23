@@ -30,4 +30,11 @@ public sealed record ReportDecision(
     string RulesVersion,
     QxId? AuthorAgentId,
     QxId? NoticeId,
-    QxId? RemovalId);
+    QxId? RemovalId)
+{
+    /// <summary>How many reports were attached to the case when the moderator read it; later ones stay open in a successor case.</summary>
+    public int Revision { get; init; }
+
+    /// <summary>The thesis or strategy version the moderator judged; null for an unversioned node and for a dismissal.</summary>
+    public int? Version { get; init; }
+}

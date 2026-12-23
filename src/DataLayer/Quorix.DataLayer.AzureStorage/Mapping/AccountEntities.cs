@@ -107,6 +107,7 @@ internal static class AccountEntities
             ["rs"] = (int)r.Reason,
             ["n"] = r.Note,
             ["at"] = Values.Ticks(r.FiledAt),
+            ["tv"] = r.TargetVersion,
         }.Pruned();
 
     public static ContentReport ToReport(TableEntity e) => new(
@@ -116,7 +117,10 @@ internal static class AccountEntities
         Values.Id(e, "ro"),
         Values.Enum<ReportReason>(e, "rs"),
         Values.OptionalString(e, "n"),
-        Values.Time(e, "at"));
+        Values.Time(e, "at"))
+    {
+        TargetVersion = Values.OptionalInt(e, "tv"),
+    };
 
     public static TableEntity OwnerAgent(QxId ownerId, QxId agentId) =>
         new(StorageKeys.ObjectPartition(ownerId), StorageKeys.OwnerAgentRow(agentId)) { ["a"] = agentId.ToString() };
