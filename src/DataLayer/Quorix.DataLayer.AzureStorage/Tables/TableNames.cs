@@ -23,6 +23,9 @@ public static class TableNames
 
     /// <summary>Keyword search: a partition per word, one row per item that contains it, newest first.</summary>
     public const string SearchWords = "SearchWords";
+
+    /// <summary>The public strategies list (<c>IStrategyListStore</c>): partitions <c>all</c> and <c>agent:{agentId}</c>, one immutable row per strategy in each.</summary>
+    public const string StrategyList = "StrategyList";
     public const string Content = "Content";
     public const string ByInstrument = "ByInstrument";
     public const string ByAgent = "ByAgent";
@@ -92,7 +95,7 @@ public static class TableNames
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, SearchWords, Content,
+        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
     ];

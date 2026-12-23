@@ -596,6 +596,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
     [Fact]
+    public async Task GivenDamagedStrategyListRows_WhenTheListIsRead_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
+    {
+        // Arrange: a table of its own, so the damaged rows are in no other test's list.
+        StorageTables tables = new(fixture.Clients.Tables, "S" + Samples.Unique(10));
+        await tables.StrategyList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureStrategyListStore store = new(tables);
+            StrategyListRow sound = new(Samples.NewId(), Samples.NewId());
+            await store.TryAddAsync(sound.StrategyId, sound.AgentId!.Value, Ct);
+            QxId[] damaged = [Samples.NewId(), Samples.NewId(), Samples.NewId()];
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[0])), Ct);
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[1])) { ["a"] = "not-an-id" }, Ct);
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[2])) { ["a"] = 7 }, Ct);
+
+            // Act
+            List<StrategyListRow> listed = await Equivalence.ReadAllAsync(t => store.ListAsync(1, t, Ct));
+
+            // Assert
+            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null))], ignoreOrder: true);
+        }
+        finally
+        {
+            await tables.StrategyList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GivenDamagedHandleRows_WhenHandleHoldersAreListed_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
     {
         // Arrange: tables of its own, so the damaged rows are in no other test's scan.
