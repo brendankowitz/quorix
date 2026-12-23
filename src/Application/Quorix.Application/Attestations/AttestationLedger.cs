@@ -80,30 +80,46 @@ public sealed partial class AttestationLedger(
     /// <summary>
     /// Scores a page of the claim's attesters against its official verdict. Returns the number read, the next page's token,
     /// and whether every one is settled: an attester whose own score fails, or whose history does not read, is logged and does
-    /// not stop the others, but is still owed its score. Nothing is scored, and no page follows, while the claim has no official verdict.
+    /// not stop the others, but is still owed its score. So is one whose report names a thesis version that does not hold the
+    /// claim, and a page on which no report gives the claim is not settled. Nothing is scored, and no page follows, while the
+    /// claim has no official verdict.
     /// </summary>
     public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<StoredAttestation> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
         List<AttestationRecord> records = Readable(claimId, page);
         bool settled = records.Count == page.Items.Count;
-        if (records.Count == 0)
+
+        // No single report says which version holds the claim, as each can be damaged: every one named is looked at, once.
+        Dictionary<VersionRef, Thesis?> versions = [];
+        foreach (VersionRef named in records.Select(r => r.First.Thesis).Distinct())
         {
-            // A page can be empty, or hold no history that reads, with more behind it.
-            return (page.Items.Count, page.ContinuationToken, settled);
+            versions[named] = await HoldingAsync(named, claimId, cancellationToken);
         }
 
-        VersionRef thesis = records[0].First.Thesis;
-        ClaimResolution? verdict = (await theses.GetResolutionsAsync(thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
-        Thesis? version = await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken);
-        Claim? claim = version?.Claims.FirstOrDefault(c => c.Id == claimId);
-        if (verdict is null || version is null || claim is null || !IsOfficial(verdict))
+        if (versions.Values.FirstOrDefault(v => v is not null) is not { } version)
+        {
+            // A page can be empty, or hold no report that gives the claim, with more behind it.
+            records.ForEach(r => LogElsewhere(logger, claimId, r.First.AgentId));
+            return (page.Items.Count, page.ContinuationToken, page.Items.Count == 0);
+        }
+
+        Claim claim = version.Claims.First(c => c.Id == claimId);
+        ClaimResolution? verdict = (await theses.GetResolutionsAsync(version.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
+        if (verdict is null || !IsOfficial(verdict))
         {
             return (0, null, true);
         }
 
         foreach (AttestationRecord record in records)
         {
+            if (versions[record.First.Thesis] is null)
+            {
+                LogElsewhere(logger, claimId, record.First.AgentId);
+                settled = false;
+                continue;
+            }
+
             settled &= await ScoreOneAsync(record, claim, verdict, version.Instrument, cancellationToken);
         }
 
@@ -129,14 +145,16 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of the attesters of a claim on <paramref name="instrument"/>: lists the claim under each again, scores each for an
+    /// The aggregates rebuild's step for one page of the attesters of a claim of <paramref name="version"/>: lists the claim under each again, scores each for an
     /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
     /// decides each from its standing now. Returns the number read, the next page's token, and whether every one is settled:
-    /// one attester's own failure, or a history that does not read, is logged and does not stop the others.
+    /// one attester's own failure, or a history that does not read, is logged and does not stop the others. A report that names
+    /// another thesis version is not scored either.
     /// </summary>
     /// <exception cref="DamagedAttestationsException">The claim's derived rows are damaged, so no attester of it can be decided.</exception>
-    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, InstrumentRef instrument, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Thesis version, Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
         Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
@@ -146,9 +164,14 @@ public sealed partial class AttestationLedger(
         {
             // Under the time it was first listed with, so a listing that is there stays one row.
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
-            if (official)
+            if (record.First.Thesis != version.Ref)
             {
-                settled &= await ScoreOneAsync(record, claim, verdict!, instrument, cancellationToken);
+                LogElsewhere(logger, claim.Id, record.First.AgentId);
+                settled = false;
+            }
+            else if (official)
+            {
+                settled &= await ScoreOneAsync(record, claim, verdict!, version.Instrument, cancellationToken);
             }
         }
 
@@ -173,6 +196,19 @@ public sealed partial class AttestationLedger(
     {
         ArgumentNullException.ThrowIfNull(verdict);
         return verdict.Verdict != Verdict.Pending && verdict.Verification.Level == VerificationLevel.Official;
+    }
+
+    // The version, or null when it is not stored, does not read or does not hold the claim. A storage fault is thrown.
+    private async Task<Thesis?> HoldingAsync(VersionRef named, QxId claimId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await theses.GetAsync(named.Id, named.Version, cancellationToken) is { } version && version.Claims.Any(c => c.Id == claimId) ? version : null;
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            return null;
+        }
     }
 
     // The histories of the page that read. Each other one is logged: nothing can be done for its attester until it is repaired.
@@ -227,4 +263,7 @@ public sealed partial class AttestationLedger(
 
     [LoggerMessage(EventId = 3095, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is neither scored nor decided; the work goes on with the other attesters. No job repairs a report: correct its rows by hand, then run the aggregates rebuild.")]
     private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);
+
+    [LoggerMessage(EventId = 3096, Level = LogLevel.Error, Message = "The attestation of agent {AgentId} to claim {ClaimId} names a thesis version that cannot be read or does not hold the claim, so it is not scored; the work goes on with the other attesters. No job repairs a report: correct its row by hand, then run the aggregates rebuild.")]
+    private static partial void LogElsewhere(ILogger logger, QxId claimId, QxId agentId);
 }

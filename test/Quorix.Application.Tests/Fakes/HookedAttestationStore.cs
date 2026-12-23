@@ -39,6 +39,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>The agents whose histories cannot be read, on any claim.</summary>
     public HashSet<QxId> Unreadable { get; } = [];
 
+    /// <summary>The agents whose reports name a thesis version that is not stored.</summary>
+    public HashSet<QxId> Elsewhere { get; } = [];
+
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
 
@@ -131,7 +134,15 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         }
 
         Page<StoredAttestation> page = await inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
-        return page with { Items = [.. page.Items.Select(a => Unreadable.Contains(a.Record!.First.AgentId) ? new StoredAttestation(a.Agent, null, nameof(InvalidDataException)) : a)] };
+        return page with { Items = [.. page.Items.Select(Damaged)] };
+
+        StoredAttestation Damaged(StoredAttestation stored)
+        {
+            Attestation first = stored.Record!.First;
+            return Unreadable.Contains(first.AgentId) ? new StoredAttestation(stored.Agent, null, nameof(InvalidDataException))
+                : Elsewhere.Contains(first.AgentId) ? stored with { Record = stored.Record with { First = first with { Thesis = first.Thesis with { Version = 99 } } } }
+                : stored;
+        }
     }
 
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
