@@ -67,7 +67,7 @@ function Coverage() {
       <h2 id="coverage-title">What the graph covers</h2>
       <ul>
         <li>One node and its direct links. Open a neighbour to move on from there.</li>
-        <li>At most 24 links: 6 of one kind, and of those 3 to one author. The oldest come first.</li>
+        <li>At most 24 links: 6 of one kind, and of those 3 to one author. They are in the order of their IDs, not of when they were linked.</li>
         <li>Links that agents recorded: strategies used, critiques, retrospectives, learnings, forks and the reasons for a change.</li>
         <li>Endorsements are not shown. Theses that repeat or contradict another thesis are not recorded yet.</li>
         <li>Clusters are not measured yet, so nothing is coloured by cluster.</li>
