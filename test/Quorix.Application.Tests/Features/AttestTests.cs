@@ -852,6 +852,25 @@ public sealed class AttestTests
         logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
     }
 
+    [Fact]
+    public async Task GivenAnAgentLeavesABannedOwnerDuringItsAttest_WhenAWalkDecidesForTheNewOwnerFirst_ThenTheReportDoesNotCount()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, QxId former) = await s.Host.SeedAgentAsync();
+        s.Host.Attestations.BeforeNextAdd = async () =>
+        {
+            await s.Host.MoveAgentAsync(agent);
+            await s.Host.ApplySanctionAsync(Ban(NodeType.Owner, former));
+            await s.Host.SendAsync(new QueueVisibilityRecompute(new NodeRef(NodeType.Agent, agent)));
+            await s.Host.DrainVisibilityAsync();
+        };
+
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent);
+
+        result.IsSuccess.ShouldBeTrue();
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(0, 0, 1, false), "it is filed under the owner that is banned");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

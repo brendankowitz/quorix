@@ -34,6 +34,9 @@ public sealed class AttestHandler(
     AttestationOptions options,
     TimeProvider timeProvider) : IRequestHandler<Attest, QxResult<AttestationRecorded>>
 {
+    /// <summary>How often a standing that changes while a first report is stored is read again before the answer is a conflict.</summary>
+    private const int MaxRounds = 3;
+
     public async Task<QxResult<AttestationRecorded>> HandleAsync(Attest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -100,8 +103,16 @@ public sealed class AttestHandler(
             {
                 // Indexed before the standing is read: see IAttestationStore.IndexAsync. The pipeline's cached standing is older.
                 await attestations.IndexAsync(request.AgentId, request.ClaimId, now, token);
-                (bool counted, long generation) = await standing.CountedAsync(request.AgentId, ownerId, token);
-                return await attestations.TryAddAsync(attestation, counted, generation, token);
+                AttestationWrite added = AttestationWrite.Outdated;
+                for (int round = 0; round < MaxRounds && added == AttestationWrite.Outdated; round++)
+                {
+                    // A walk that came between stored a later decision, perhaps for another owner of the agent: only a
+                    // standing read again, for the owner this report is filed under, says whether it counts.
+                    (bool counted, long generation) = await standing.CountedAsync(request.AgentId, ownerId, token);
+                    added = await attestations.TryAddAsync(attestation, counted, generation, token);
+                }
+
+                return added;
             },
             cancellationToken);
         return written switch
