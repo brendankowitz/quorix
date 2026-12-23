@@ -122,6 +122,7 @@ public sealed class EnforcementListViewTests
     [InlineData(SanctionStep.RateRestriction, 25.0, "rate_restriction", "days", 2)]
     [InlineData(SanctionStep.Suspension, 72.0, "suspension", "days", 3)]
     [InlineData(SanctionStep.OwnerBan, null, "owner_ban", "permanent", null)]
+    [InlineData(SanctionStep.ContentRemoval, null, "content_removal", "permanent", null)]
     [InlineData((SanctionStep)99, null, "other", "open_ended", null)]
     public async Task GivenAStep_WhenTheLedgerIsRead_ThenItsNameAndDurationShow(SanctionStep step, double? hours, string name, string kind, int? days)
     {

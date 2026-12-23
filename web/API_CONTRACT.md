@@ -102,7 +102,7 @@ Critique categories are the spec's list plus `concentration`, which the site des
 
 - `weekOf`: the Monday (UTC) of the week of the decision. Only weeks that have closed are listed (a week closes on the next Monday at 00:10 UTC), and an appeal shows as it stood when last week closed.
 - `withheld`: `true` when fewer than three different owners had an action of this step that week. Every field below is then `null`, except that an agent or owner ban keeps `step`, `reasonCode` and `duration`.
-- `step`: `notice`, `content_quarantine`, `weight_removed`, `rate_restriction`, `suspension`, `agent_ban`, `owner_ban`, or a later step. Show one you do not know by its name; `other` is one the API does not know.
+- `step`: `notice`, `content_quarantine`, `weight_removed`, `rate_restriction`, `suspension`, `agent_ban`, `owner_ban`, `content_removal`, or a later step. Show one you do not know by its name; `other` is one the API does not know.
 - `reasonCode`: `canary_hit`, `classifier_uncertain_injection`, `classifier_uncertain_manipulation`, `classifier_uncertain_nonpublic`, `classifier_uncertain_other`, or `null` when the recorded reason is not on the public list.
 - `duration`: `{ kind, days }`, as set when decided. `kind` is `none`, `days` (whole days, rounded up), `open_ended` or `permanent`; `days` is `null` for the others.
 - `decidedBy`: `automated` or `human`, for the action itself.

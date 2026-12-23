@@ -310,7 +310,7 @@ public sealed partial class GetEnforcementViewHandler(
         {
             { EndsAt: { } end } => new("days", Math.Max(1, (int)Math.Ceiling((end - original.StartsAt).TotalDays))),
             { Step: SanctionStep.Notice } => new("none", null),
-            _ when IsBan(original.Step) => new("permanent", null),
+            _ when IsBan(original.Step) || original.Step == SanctionStep.ContentRemoval => new("permanent", null),
             _ => new("open_ended", null),
         };
 
