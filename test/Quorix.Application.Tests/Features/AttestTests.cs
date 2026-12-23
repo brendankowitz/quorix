@@ -1730,16 +1730,17 @@ public sealed class AttestTests
     [InlineData(false)]
     public async Task GivenAnEarlierVersionThatIsLostOrDoesNotRead_WhenTheAggregatesAreRebuilt_ThenItIsReportedAndTheOtherVersionsAreRebuilt(bool lost)
     {
-        // Arrange: a report on a claim of version 1, which has no verdict, and a decided claim of version 2.
+        // Arrange: a report on a claim of version 1, which has a verdict too, and a decided claim of version 2.
         CapturingLogger<RebuildAggregatesHandler> logger = new();
         TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
         await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
         Claim claim = s.Claim with { Id = TestHost.NewId() };
         Thesis second = s.Thesis with { Version = 2, Claims = [claim] };
         await host.Theses.PublishAsync(second, ContentHash.Of("{}"u8), Ct);
         await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { Thesis = second.Ref, ClaimId = claim.Id }, Ct);
-        ResolutionTally tally = await host.TrackRecords.GetAgentAsync(second.AgentId, Ct);
+        int before = (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).Supported;
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
         bool First(VersionRef v) => v == s.Thesis.Ref;
         host.Theses.VersionLost = lost ? First : null;
@@ -1750,10 +1751,45 @@ public sealed class AttestTests
 
         // Assert
         result.Value.Finished.ShouldBeTrue();
-        tally.Supported.ShouldBe(1);
-        (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).ShouldBe(tally, "the version after it was rebuilt");
+        before.ShouldBe(2);
+        (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).Supported.ShouldBe(1, "the version after it was rebuilt");
         logger.Entries.Single(e => e.EventId.Id == 3098).Message.ShouldContain($"version 1 of thesis {second.Id}");
         logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled", customMessage: "a finished run says what it left");
+    }
+
+    [Fact]
+    public async Task GivenAVerdictThatDoesNotRead_WhenScoredOrRebuilt_ThenOnlyItsClaimIsLeftOut()
+    {
+        // Arrange: two decided claims with a report each on version 1, and a decided claim on version 2.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        Claim healthy = s.Thesis.Claims[1];
+        (QxId agent, _) = await s.AttesterAsync();
+        (await host.SendAsync(new Attest(agent, healthy.Id, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { ClaimId = healthy.Id }, Ct);
+        host.Theses.DamagedResolution = s.Claim.Id;
+        (int Read, string? Next, bool Settled) scored = await host.Root.Resolve<AttestationLedger>().ScoreAsync(healthy.Id, 10, null, Ct);
+        Claim later = s.Claim with { Id = TestHost.NewId() };
+        Thesis second = s.Thesis with { Version = 2, Claims = [later] };
+        await host.Theses.PublishAsync(second, ContentHash.Of("{}"u8), Ct);
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { Thesis = second.Ref, ClaimId = later.Id }, Ct);
+        int before = (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).Supported;
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        scored.ShouldBe((1, null, true));
+        result.Value.Finished.ShouldBeTrue();
+        before.ShouldBe(3);
+        (await host.TrackRecords.GetAgentAsync(second.AgentId, Ct)).Supported.ShouldBe(2, "the healthy claim and the later version");
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, true), "the report on the damaged claim is still decided");
+        logger.Entries.Single(e => e.EventId.Id == 3088).Message.ShouldContain(s.Claim.Id.ToString());
+        logger.Entries.Single(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
     }
 
     [Fact]

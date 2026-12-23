@@ -290,7 +290,7 @@ public sealed class AttestHandler(
             : Fail(QxError.Conflict("You already attested to this claim; the first report is the one that counts. Send action correct to add a correction."));
 
     private async Task<bool> IsOfficialAsync(LocatedClaim found, CancellationToken cancellationToken) =>
-        (await theses.GetResolutionsAsync(found.Thesis.Ref, cancellationToken)).Any(r => r.ClaimId == found.Claim.Id && AttestationLedger.IsOfficial(r));
+        await theses.GetResolutionAsync(found.Thesis.Ref, found.Claim.Id, cancellationToken) is { } verdict && AttestationLedger.IsOfficial(verdict);
 
     private static string NewSalt() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
 

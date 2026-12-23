@@ -153,7 +153,7 @@ public sealed partial class AttestationLedger(
         }
 
         Claim claim = version.Claims.First(c => c.Id == claimId);
-        ClaimResolution? verdict = (await theses.GetResolutionsAsync(version.Ref, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
+        ClaimResolution? verdict = await theses.GetResolutionAsync(version.Ref, claimId, cancellationToken);
         if (verdict is null || !IsOfficial(verdict))
         {
             return (0, null, true);

@@ -339,7 +339,7 @@ public sealed partial class ResolveDueClaimsHandler(
         // claim closed for it, until a read of the row's version shows it is not, so a failure up to that point (the read itself, a malformed verdict row)
         // keeps the row whatever its age, and a verdict inserted but not yet counted is applied once its data is fixed.
         work.VerdictStored = true;
-        ClaimResolution? stored = (await theses.GetResolutionsAsync(row.Thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == row.ClaimId)
+        ClaimResolution? stored = await theses.GetResolutionAsync(row.Thesis, row.ClaimId, cancellationToken)
             ?? await theses.GetChosenResolutionAsync(row.Thesis, row.ClaimId, cancellationToken);
         work.VerdictStored = stored is not null;
         (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);

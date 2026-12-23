@@ -310,6 +310,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
 
+    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
+        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken) is { } row
+            ? ThesisEntities.ToResolution(row, thesis)
+            : null;
+
     public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(check);
