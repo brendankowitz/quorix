@@ -2028,28 +2028,31 @@ public sealed class AttestTests
     }
 
     [Theory]
-    [InlineData("USD", 1)]
-    [InlineData("CHF", 0)]
-    public async Task GivenAnEcbPairListedInAnotherCurrency_WhenItsPriceIsOfficial_ThenReportsAreComparedInThePairsOwn(string unit, int scored)
+    [InlineData("USD", true)]
+    [InlineData("CHF", false)]
+    public async Task GivenAnEcbPairListedInAnotherCurrency_WhenItsPriceIsReportedAndOfficial_ThenBothAreInThePairsOwn(string unit, bool accepted)
     {
         // Arrange: the catalog says francs, but the official rate of the pair is in dollars.
         InstrumentRef pair = InstrumentRef.Create("ECB", "EUR-USD");
-        TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(pair, AssetClass.Fx, "CHF", 1)] }));
-        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        MarketRegistry markets = new([new EcbFxResolver(null)]);
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(pair, AssetClass.Fx, "CHF", 1)] });
+            b.RegisterInstance(markets);
+            b.RegisterInstance(new MarketClaimDeadlines(markets)).As<IClaimDeadlines>();
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, on: pair);
         (QxId agent, _) = await host.SeedAgentAsync();
-        AttestationRecord stored = new(new Attestation(s.Claim.Id, s.Thesis.Ref, agent, TestHost.NewId(), Reported(s, unit), s.Claim.By, "salt"), [], null);
-        ClaimResolution verdict = s.Resolution(Verdict.Supported, 71.25m) with { Verification = ClaimVerification.ByResolver(DataSource.EcbFx.Id, "rate", s.Claim.By) };
-        await host.Attestations.TryAddAsync(stored.First, true, 1, Ct);
 
         // Act
-        (_, _, bool settled) = await host.Root.Resolve<AttestationLedger>().RebuildAsync(s.Thesis with { Instrument = pair }, s.Claim, verdict, false, 25, null, Ct);
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent, s.Confirming() with { Unit = unit });
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m) with { Verification = ClaimVerification.ByResolver(DataSource.EcbFx.Id, "rate", s.Claim.By) }, Ct);
+        await s.SweepAsync();
 
         // Assert
-        settled.ShouldBeTrue();
-        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(scored, scored));
-
-        static AttestedReport Reported(AttestationScenario s, string unit) =>
-            new(AttestationStance.Confirm, MetricValue.FromDecimal(71.25m), null, s.Claim.By, unit, null, AttestationSourceKind.Other, "source", s.Claim.By);
+        result.IsSuccess.ShouldBe(accepted, result.Error?.ToString());
+        (result.Error?.Details.Single().Message ?? "USD").ShouldContain("USD");
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(accepted ? new AttestationAccuracy(1, 1) : AttestationAccuracy.None);
     }
 
     [Fact]

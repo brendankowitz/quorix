@@ -81,11 +81,13 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     }
 
     /// <summary>
-    /// The currency the instrument is quoted in, for every read that shows one: the catalog's or the proposal's, else for an ECB pair the
-    /// pair's own (<c>ECB:EUR-CAD</c> is in CAD, whether or not the catalog lists it), else the market's, else empty.
+    /// The currency the instrument is quoted in, for every read that shows one and for every price that is compared: for an ECB pair the
+    /// pair's own (<c>ECB:EUR-CAD</c> is in CAD, whatever the catalog or a listing says), else the catalog's or the proposal's,
+    /// else the market's, else empty. The ECB is the only official source of prices, so an official price is always in the first. A
+    /// new source whose currency the instrument does not fix must store it with the verdict.
     /// </summary>
     public async Task<string> QuoteCurrencyAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
-        (await FindAsync(instrument, cancellationToken))?.Currency ?? EcbFxResolver.QuoteCurrency(instrument) ?? Market(instrument.Market)?.Currency ?? string.Empty;
+        EcbFxResolver.QuoteCurrency(instrument) ?? (await FindAsync(instrument, cancellationToken))?.Currency ?? Market(instrument.Market)?.Currency ?? string.Empty;
 
     /// <summary>The market, or null when the catalog does not list it.</summary>
     public Market? Market(string code) => catalog.Markets.FirstOrDefault(m => m.Code == code);
