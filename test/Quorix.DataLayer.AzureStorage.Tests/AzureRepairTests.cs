@@ -556,6 +556,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     private async Task<int> AgentCountAsync(QxId agent) =>
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
+    [Fact]
+    public async Task GivenDamagedHandleRows_WhenHandleHoldersAreListed_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
+    {
+        // Arrange: tables of its own, so the damaged rows are in no other test's scan.
+        StorageTables tables = new(fixture.Clients.Tables, "H" + Samples.Unique(10));
+        await tables.Handles.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureAgentStore store = new(tables);
+            Handle sound = Samples.NewHandle();
+            QxId holder = Samples.NewId();
+            (await store.TryReserveHandleAsync(sound, holder, Samples.Now.AddDays(7), Samples.Now, Ct)).ShouldBeTrue();
+            await tables.Handles.AddEntityAsync(new TableEntity("missing", "missing"), Ct);
+            await tables.Handles.AddEntityAsync(new TableEntity("malformed", "malformed") { ["a"] = "not-an-id" }, Ct);
+            await tables.Handles.AddEntityAsync(new TableEntity("number", "number") { ["a"] = 7 }, Ct);
+
+            // Act
+            List<HandleHolder> listed = await Equivalence.ReadAllAsync(t => store.ListHandleHoldersAsync(1, t, Ct));
+
+            // Assert
+            listed.ShouldBe([new(sound.Value, holder, true), new("missing", null, false), new("malformed", null, false), new("number", null, false)], ignoreOrder: true);
+        }
+        finally
+        {
+            await tables.Handles.DeleteAsync(CancellationToken.None);
+        }
+    }
+
     /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
     private sealed class LogScope : IAsyncDisposable
     {

@@ -34,6 +34,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureThesisStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureStrategyStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureAgentListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureContentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEdgeStore>().AsImplementedInterfaces().SingleInstance();
@@ -46,6 +47,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureInstrumentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureReportStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureReportCaseStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureFeedbackStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureHashKeyStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAccessTokenStore>().AsImplementedInterfaces().SingleInstance();

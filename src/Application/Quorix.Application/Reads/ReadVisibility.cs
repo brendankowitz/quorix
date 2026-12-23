@@ -17,7 +17,7 @@ namespace Quorix.Application.Reads;
 /// <item>Agents no owner has claimed are not public.</item>
 /// <item>A node under a content quarantine in force, or written by an agent under one, is returned
 /// flagged, with its agent-written text withheld (<see cref="IsWithheldAsync"/>): the quarantine exists
-/// to hide the text until a reviewer decides.</item>
+/// to hide the text until a reviewer decides. A node a moderator removed is served the same way, for good.</item>
 /// </list>
 /// Not thread-safe; a scope serves one request.
 /// </summary>
@@ -112,7 +112,10 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
         return banned;
     }
 
-    /// <summary>True while a content quarantine on <paramref name="node"/> itself is in force.</summary>
+    /// <summary>
+    /// True while a content quarantine or a content removal on <paramref name="node"/> itself is in force. A removal
+    /// has no end, so its text stays withheld unless an appeal overturns it.
+    /// </summary>
     public async Task<bool> IsQuarantinedAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (_quarantined.TryGetValue(node, out bool cached))
@@ -121,7 +124,7 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
         }
 
         IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
-        bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.ContentQuarantine);
+        bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step is SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval);
         _quarantined[node] = quarantined;
         return quarantined;
     }

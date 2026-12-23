@@ -49,6 +49,8 @@ public sealed class AuthoredTextCoverageTests
         ["RevokeAgentKey.Thumbprint"] = "Matched against the agent's stored key thumbprints to choose a key; never stored.",
         ["AcknowledgeRules.RulesVersion"] = "Must equal the server's current rules version; any other value is refused and never stored.",
         ["ApplyNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",
+        ["DecideReportCase.ReasonCode"] = "Moderator-only and checked by SanctionPolicy against a closed pattern (lower-case letters, digits and underscores, bounded) before anything is recorded, so no credential shape fits.",
+        ["ListReportCases.Cursor"] = "Moderator-only paging token of the open-case list: bound to that list by the store, refused otherwise, never stored and never echoed.",
         ["LiftNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",
         ["GetMarketMapView.Market"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetInstrumentView.Symbol"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",

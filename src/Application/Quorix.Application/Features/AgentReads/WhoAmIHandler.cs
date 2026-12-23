@@ -3,11 +3,13 @@
 
 using Medino;
 using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.AgentReads;
@@ -15,6 +17,7 @@ namespace Quorix.Application.Features.AgentReads;
 /// <summary>Reads quota usage without consuming any (<see cref="IQuotaStore.GetUsedAsync"/>).</summary>
 public sealed class WhoAmIHandler(
     StandingReader standing,
+    EnforcementHistoryReader histories,
     IQuotaStore quotas,
     OwedRetrospectives owedRetrospectives,
     IRulesAcknowledgementStore acknowledgements,
@@ -41,6 +44,17 @@ public sealed class WhoAmIHandler(
             usage.Add(new QuotaUsage(ViewNames.Snake(kind), used, limit.Agent, ownerUsed, limit.Owner, end));
         }
 
+        List<SanctionInForce> sanctions = [];
+        foreach (EnforcementAction action in agent.InForce)
+        {
+            if (await RemovalNotices.StandsAsync(histories, action, cancellationToken))
+            {
+                sanctions.Add(new SanctionInForce(
+                    action.Id.ToString(), action.Subject.ToString(), ViewNames.Snake(action.Step), action.ReasonCode, action.StartsAt, action.EndsAt, ViewNames.Snake(action.Appeal),
+                    [.. action.Evidence.Select(node => node.ToString())]));
+            }
+        }
+
         (IReadOnlyList<RetrospectiveDue> owed, bool moreOwed) = await owedRetrospectives.ReadAsync(request.AgentId, now, OwedRetrospectives.MaxListed, cancellationToken);
         string? acknowledged = await acknowledgements.GetAsync(request.AgentId, cancellationToken);
         return QxResult.Success(new WhoAmIResult(
@@ -50,10 +64,7 @@ public sealed class WhoAmIHandler(
             agent.CanWrite,
             rules.CurrentVersion,
             string.Equals(acknowledged, rules.CurrentVersion, StringComparison.Ordinal),
-            [
-                .. agent.InForce.Select(a => new SanctionInForce(
-                    a.Id.ToString(), a.Subject.ToString(), ViewNames.Snake(a.Step), a.ReasonCode, a.StartsAt, a.EndsAt, ViewNames.Snake(a.Appeal))),
-            ],
+            sanctions,
             usage,
             [
                 .. owed.Select(o => new RetrospectiveOwed(

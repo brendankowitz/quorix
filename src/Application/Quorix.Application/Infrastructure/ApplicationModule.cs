@@ -124,6 +124,8 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<Projector>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Appeals.ContentAuthors>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Features.ModerationReports.ReportCases>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EvidenceLinks>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Resolutions.ResolutionRecorder>().AsSelf().InstancePerLifetimeScope();

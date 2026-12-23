@@ -46,4 +46,12 @@ public sealed class AzureReportStore(StorageTables tables) : IReportStore
         Page<TableEntity> page = await _tables.Reports.QueryPageAsync(StorageKeys.NodePartition(target), null, limit, continuationToken, cancellationToken);
         return new Page<ContentReport>([.. page.Items.Select(AccountEntities.ToReport)], page.ContinuationToken);
     }
+
+    public async Task<Page<ContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        // The anchors: one per report, so each report comes back once however many list rows it has.
+        string filter = TableClient.CreateQueryFilter($"RowKey eq {StorageKeys.Head}");
+        Page<TableEntity> page = await _tables.Reports.QueryFilteredPageAsync(filter, "reports\nhead", limit, continuationToken, cancellationToken);
+        return new Page<ContentReport>([.. page.Items.Select(AccountEntities.ToReport)], page.ContinuationToken);
+    }
 }

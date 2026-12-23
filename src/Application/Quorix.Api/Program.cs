@@ -129,6 +129,7 @@ app.MapAgentWrites();
 app.MapAgentReads();
 app.MapFeedback();
 app.MapModeration();
+app.MapModerationReports();
 app.MapViews();
 app.MapAgentGuides();
 app.MapQuorixMcp();
