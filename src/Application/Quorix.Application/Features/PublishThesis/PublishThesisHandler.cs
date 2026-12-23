@@ -27,6 +27,7 @@ public sealed class PublishThesisHandler(
     IThesisStore theses,
     IQxIdGenerator ids,
     IClaimDeadlines deadlines,
+    QuotaCharger quota,
     WriteCommitter committer,
     Projector projector,
     InstrumentDirectory instruments,
@@ -63,8 +64,16 @@ public sealed class PublishThesisHandler(
         ThesisContent content = request.Content with { Context = InstrumentDirectory.CompleteThesisContext(request.Content.Context, listed) };
         (Thesis? thesis, IReadOnlyList<ValidationError> errors) = ThesisBuilder.Build(
             content, request.Instrument, ThesisIdentity.New(ids, content), request.AgentId, ownerId, now, deadlines, null);
-        return thesis is null
-            ? QxResult.Failure<WriteReceipt>(QxError.Invalid(errors))
-            : await ThesisWrites.CommitAsync(thesis, theses, committer, projector, cancellationToken);
+        if (thesis is null)
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid(errors));
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Theses, cancellationToken) is { } refusal)
+        {
+            return QxResult.Failure<WriteReceipt>(refusal);
+        }
+
+        return await ThesisWrites.CommitAsync(thesis, theses, committer, projector, cancellationToken);
     }
 }

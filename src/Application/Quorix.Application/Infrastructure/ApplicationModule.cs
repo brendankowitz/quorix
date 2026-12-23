@@ -47,8 +47,9 @@ namespace Quorix.Application.Infrastructure;
 /// <item><see cref="RetrospectiveGateBehavior{TRequest,TResponse}"/>: overdue retrospectives block theses.</item>
 /// <item><see cref="QuotaBehavior{TRequest,TResponse}"/>: last, so requests refused by an earlier behavior
 /// cost nothing. A request the handler itself then refuses (unknown target, version conflict) has already
-/// used its unit: the quota store cannot give one back, and charging also limits probing. Proposing an instrument charges
-/// in its handler instead (<see cref="QuotaCharger"/>), so a proposal that lists nothing costs nothing.</item>
+/// used its unit: the quota store cannot give one back, and charging also limits probing. Theses, strategies, learnings and
+/// instrument proposals, of which an agent has few a day, are charged by their handlers just before they write
+/// (<see cref="QuotaCharger"/>), so a refused one costs nothing.</item>
 /// </list>
 /// Each behavior is constrained to <c>IRequest&lt;TResponse&gt;</c> plus its marker interface, so it
 /// applies only to the requests that opt in and runs once per request.
