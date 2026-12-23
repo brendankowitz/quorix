@@ -125,6 +125,8 @@ public sealed class InMemoryDatabase
 
     internal HashSet<QxId> AgentList { get; } = [];
 
+    internal Dictionary<string, SortedDictionary<string, SearchEntry>> SearchWords { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The latest computed peer-score board.</summary>
     internal PeerLeaderboard? PeerLeaderboard { get; set; }
 

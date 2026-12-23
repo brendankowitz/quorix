@@ -21,6 +21,9 @@ public static class TableNames
     /// <summary>Public agents directory: partition <c>all</c>, one immutable row per claimed agent, newest first.</summary>
     public const string AgentList = "AgentList";
 
+    /// <summary>Keyword search: a partition per word, one row per item that contains it, newest first.</summary>
+    public const string SearchWords = "SearchWords";
+
     /// <summary>Computed leaderboards: one partition per board with one row, replaced whole by each run of the leaderboards job.</summary>
     public const string Leaderboards = "Leaderboards";
 
@@ -111,7 +114,7 @@ public static class TableNames
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, EnforcementList, Content,
+        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, EnforcementList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
         Attestations, AttestationsByAgent, Leaderboards,

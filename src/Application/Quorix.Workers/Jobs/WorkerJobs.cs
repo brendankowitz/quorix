@@ -66,6 +66,13 @@ public static class WorkerJobs
     /// </summary>
     public const string ReportCasesRebuild = "report-cases-rebuild";
 
+    /// <summary>
+    /// Writes the search index rows of every thesis, strategy and learning. Safe while publishing continues (operator).
+    /// Start it after the first deploy: earlier items cannot be found until it finishes. The argument <c>restart</c>
+    /// forgets the position of an unfinished pass.
+    /// </summary>
+    public const string SearchIndexRebuild = "search-index-rebuild";
+
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
@@ -83,7 +90,7 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -109,6 +116,8 @@ public static class WorkerJobs
             (Leaderboards, []) => new ComputeLeaderboards(),
             (StrategyListRebuild, []) => new RebuildStrategyList(),
             (ReportCasesRebuild, []) => new RebuildReportCases(),
+            (SearchIndexRebuild, []) => new RebuildSearchIndex(),
+            (SearchIndexRebuild, ["restart"]) => new RebuildSearchIndex(FromStart: true),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),
             _ => null,
@@ -116,7 +125,7 @@ public static class WorkerJobs
         if (request is null)
         {
             usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [arguments]; {VisibilityRecompute} takes one agent or owner node reference, "
-                + $"{Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
+                + $"{SearchIndexRebuild} takes nothing or restart, {Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
         }
 
         return request;
