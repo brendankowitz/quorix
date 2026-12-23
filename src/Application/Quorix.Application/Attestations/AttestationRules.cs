@@ -97,14 +97,18 @@ public static class AttestationRules
             return null;
         }
 
-        if (claim.Metric == ClaimMetrics.Text
-            || official.Observed is not { } observed
-            || (claim.Test == ClaimTest.Touch && report.ObservedAt != official.Verification.ObservedAt))
+        if (claim.Metric == ClaimMetrics.Text)
         {
             return true;
         }
 
+        // Before the cases that do not compare it: a report that has lost it is damaged in each of them.
         MetricValue value = report.Value ?? throw Lost("value");
+        if (official.Observed is not { } observed
+            || (claim.Test == ClaimTest.Touch && report.ObservedAt != official.Verification.ObservedAt))
+        {
+            return true;
+        }
 
         decimal size = Math.Abs(observed.ToDecimal());
         decimal tolerance = IsFundamentals(claim)
@@ -152,7 +156,8 @@ public static class AttestationRules
         MetricValue? value = Number(errors, input.ObservedValue, "observed_value");
         if (price)
         {
-            Require(errors, input.Unit is not null, "unit", "Send the currency of the price.");
+            // The instrument's own currency, where it is known, is checked by CurrencyRefusal.
+            Require(errors, input.Unit is { } unit && IsCurrencyCode(unit), "unit", "Send the code of the currency of the price, such as USD.");
         }
         else if (ratio)
         {
@@ -160,7 +165,7 @@ public static class AttestationRules
         }
         else if (IsFundamentals(claim))
         {
-            Require(errors, input.Unit is { } unit && IsCurrencyCode(unit), "unit", "Send the code of the currency the company reports in, such as USD, and the whole value, not thousands or millions.");
+            Require(errors, input.Unit is { } currency && IsCurrencyCode(currency), "unit", "Send the code of the currency the company reports in, such as USD, and the whole value, not thousands or millions.");
         }
 
         report = report with { Value = value };
@@ -232,7 +237,7 @@ public static class AttestationRules
         : value.Micros < 0 ? [-1, 0]
         : [-1, 0, 1];
 
-    // Three capital letters: which currency a company reports in is not known here.
+    // Three capital letters: which currency a company reports in, or an instrument is quoted in, is not known here.
     private static bool IsCurrencyCode(string unit) => unit.Length == 3 && unit.All(char.IsAsciiLetterUpper);
 
     private static MetricValue? Number(List<ValidationError> errors, string text, string path)

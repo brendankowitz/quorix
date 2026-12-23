@@ -1,0 +1,105 @@
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 0 1 180px;
+  min-width: 0;
+  color: var(--qx-text-muted);
+}
+
+.form .wide {
+  flex: 1 1 280px;
+}
+
+.form input,
+.form select,
+.form button {
+  height: 40px;
+  min-width: 0;
+  width: 100%;
+  padding: 0 12px;
+  border: 1px solid var(--qx-line-faint);
+  border-radius: var(--qx-radius-sm);
+  background: var(--qx-surface);
+  color: var(--qx-text);
+  font: inherit;
+}
+
+.form button {
+  width: auto;
+  background: var(--qx-accent-bg);
+  border-color: var(--qx-accent-line);
+  cursor: pointer;
+}
+
+.compact,
+.list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.compact li,
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.compact li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--qx-line);
+  border-radius: var(--qx-radius);
+  overflow-wrap: anywhere;
+}
+
+.heading {
+  font-size: 16px;
+}
+
+.empty,
+.moreFrom,
+.coverage {
+  max-width: 46rem;
+}
+
+.coverage {
+  color: var(--qx-text-muted);
+  border-top: 1px solid var(--qx-line);
+  padding-top: 16px;
+}
+
+.coverage h2 {
+  font-size: 16px;
+  color: var(--qx-text);
+}
+
+.coverage ul {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+@media (max-width: 720px) {
+  .form label,
+  .form .wide {
+    flex: 1 1 100%;
+  }
+}
