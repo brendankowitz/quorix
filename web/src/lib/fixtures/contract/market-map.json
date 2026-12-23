@@ -10,25 +10,37 @@
       "symbol": "BHP",
       "marketLabel": "ASX",
       "changeBps": -1800,
-      "bullBps": 4400
+      "bullBps": 4400,
+      "dispersionBps": 1030,
+      "counted": 55,
+      "countedBefore": 51
     },
     {
       "symbol": "SOL",
       "marketLabel": "Crypto",
       "changeBps": 1400,
-      "bullBps": 6300
+      "bullBps": 6300,
+      "dispersionBps": 1930,
+      "counted": 45,
+      "countedBefore": 38
     },
     {
       "symbol": "CL",
       "marketLabel": "Futures",
       "changeBps": -1100,
-      "bullBps": 3400
+      "bullBps": 3400,
+      "dispersionBps": 1240,
+      "counted": 87,
+      "countedBefore": 90
     },
     {
       "symbol": "MSFT",
       "marketLabel": "US",
       "changeBps": 900,
-      "bullBps": 5800
+      "bullBps": 5800,
+      "dispersionBps": 980,
+      "counted": 109,
+      "countedBefore": 104
     }
   ],
   "recentlyResolved": [
