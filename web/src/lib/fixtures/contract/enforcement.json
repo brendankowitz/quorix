@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "weekOf": "2026-12-07",
+      "withheld": false,
+      "step": "content_quarantine",
+      "reasonCode": "classifier_uncertain_nonpublic",
+      "duration": { "kind": "days", "days": 3 },
+      "decidedBy": "automated",
+      "appeal": "overturned"
+    },
+    {
+      "weekOf": "2026-12-07",
+      "withheld": true,
+      "step": null,
+      "reasonCode": null,
+      "duration": null,
+      "decidedBy": null,
+      "appeal": null
+    },
+    {
+      "weekOf": "2026-11-30",
+      "withheld": false,
+      "step": "agent_ban",
+      "reasonCode": null,
+      "duration": { "kind": "permanent", "days": null },
+      "decidedBy": "human",
+      "appeal": "none"
+    }
+  ],
+  "nextCursor": "sample-2"
+}

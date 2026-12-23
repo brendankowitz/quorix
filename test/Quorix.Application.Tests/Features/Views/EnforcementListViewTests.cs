@@ -1,0 +1,436 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Text.Json;
+using Autofac;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Quorix.Application.Enforcement;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Results;
+using Quorix.Application.Tests.Fakes;
+using Quorix.Application.Views;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Application.Tests.Features.Views;
+
+/// <summary>The public enforcement ledger: what a row shows, what it holds back and until when, and its bounds.</summary>
+public sealed class EnforcementListViewTests
+{
+    private const string FirstWeek = "2026-03-02";
+    private const string SecondWeek = "2026-03-09";
+
+    private static int _ids;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task GivenActionsOfThisWeek_WhenTheLedgerIsRead_ThenTheyShowOnlyOnceTheWeekHasClosed()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        host.Time.Advance(EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(7).AddTicks(-1) - host.Time.GetUtcNow());
+        EnforcementView open = await ReadAsync(host);
+
+        host.Time.Advance(TimeSpan.FromTicks(1));
+        EnforcementView closed = await ReadAsync(host);
+
+        open.Items.ShouldBeEmpty();
+        closed.Items.Count.ShouldBe(3);
+        closed.Items.ShouldAllBe(i => i == new EnforcementListItem(FirstWeek, false, "suspension", null, new EnforcementDuration("days", 3), "human", "none"));
+        closed.NextCursor.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenActionsOfTwoWeeks_WhenTheLedgerIsRead_ThenTheLaterWeekComesFirst()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        NextWeek(host);
+        await SuspendAsync(host, 3);
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.Select(i => i.WeekOf).ShouldBe([.. Enumerable.Repeat(SecondWeek, 3), .. Enumerable.Repeat(FirstWeek, 3)]);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task GivenActionsAgainstSomeOwners_WhenTheLedgerIsRead_ThenDetailsNeedThree(int owners, bool withheld)
+    {
+        // Arrange: one owner has two agents sanctioned, which count once; another step and another week do not count.
+        using TestHost host = new();
+        QxId ownerId = await SuspendAsync(host, owners);
+        (QxId sibling, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        await host.ApplySanctionAsync(Suspension(sibling));
+        await host.ApplySanctionAsync(Notice((await host.SeedAgentAsync()).AgentId));
+        NextWeek(host);
+        await SuspendAsync(host, 1);
+        NextWeek(host);
+
+        // Act
+        IReadOnlyList<EnforcementListItem> items = (await ReadAsync(host)).Items;
+
+        // Assert
+        EnforcementListItem[] first = [.. items.Where(i => i.WeekOf == FirstWeek)];
+        first.Length.ShouldBe(owners + 2);
+        first.Count(i => i == Withheld(FirstWeek)).ShouldBe(withheld ? owners + 2 : 1);
+        items.Single(i => i.WeekOf != FirstWeek).ShouldBe(Withheld(SecondWeek));
+    }
+
+    [Fact]
+    public async Task GivenASingleBan_WhenTheLedgerIsRead_ThenItsDetailsShowButNotWhoItWas()
+    {
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        EnforcementAction ban = await host.ApplySanctionAsync(Ban(agentId, "case_ledgerfox"));
+        NextWeek(host);
+
+        EnforcementView view = await ReadAsync(host);
+
+        view.Items.ShouldHaveSingleItem().ShouldBe(new EnforcementListItem(FirstWeek, false, "agent_ban", null, new EnforcementDuration("permanent", null), "human", "none"));
+        string json = JsonSerializer.Serialize(view);
+        foreach (string secret in new[] { agentId.ToString(), ownerId.ToString(), ban.Id.ToString(), ban.ReviewerIds[0].ToString(), host.Agents.All.Single().Handle.Value, "ledgerfox" })
+        {
+            json.ShouldNotContain(secret, Case.Insensitive);
+        }
+    }
+
+    [Theory]
+    [InlineData("canary_hit", "canary_hit")]
+    [InlineData("canary_hit_echo_token", "canary_hit")]
+    [InlineData("canary_hits", null)]
+    [InlineData("classifier_uncertain_injection", "classifier_uncertain_injection")]
+    [InlineData("classifier_uncertain_manipulation", "classifier_uncertain_manipulation")]
+    [InlineData("classifier_uncertain_nonpublic", "classifier_uncertain_nonpublic")]
+    [InlineData("classifier_uncertain_other", "classifier_uncertain_other")]
+    [InlineData("classifier_uncertain_new_kind", null)]
+    [InlineData("case_ledgerfox", null)]
+    public async Task GivenAReasonCode_WhenTheLedgerIsRead_ThenOnlyAPublicOneShows(string recorded, string? shown)
+    {
+        using TestHost host = new();
+        await host.ApplySanctionAsync(Ban((await host.SeedAgentAsync()).AgentId, recorded));
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.ShouldHaveSingleItem().ReasonCode.ShouldBe(shown);
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.Notice, null, "notice", "none", null)]
+    [InlineData(SanctionStep.WeightRemoved, null, "weight_removed", "open_ended", null)]
+    [InlineData(SanctionStep.RateRestriction, 25.0, "rate_restriction", "days", 2)]
+    [InlineData(SanctionStep.Suspension, 72.0, "suspension", "days", 3)]
+    [InlineData(SanctionStep.OwnerBan, null, "owner_ban", "permanent", null)]
+    [InlineData((SanctionStep)99, null, "other", "open_ended", null)]
+    public async Task GivenAStep_WhenTheLedgerIsRead_ThenItsNameAndDurationShow(SanctionStep step, double? hours, string name, string kind, int? days)
+    {
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+        {
+            await RecordAsync(host, step, hours is { } h ? TimeSpan.FromHours(h) : null);
+        }
+
+        NextWeek(host);
+
+        IReadOnlyList<EnforcementListItem> items = (await ReadAsync(host)).Items;
+
+        items.Count.ShouldBe(3);
+        items.ShouldAllBe(i => i.Step == name && i.Duration == new EnforcementDuration(kind, days));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealDecidedThisWeek_WhenTheLedgerIsRead_ThenItShowsOnlyOnceThatWeekHasClosed()
+    {
+        // Arrange: an automated action, whose appeal a person decides.
+        using TestHost host = new();
+        EnforcementAction action = await RecordAsync(host, SanctionStep.AgentBan, null);
+        NextWeek(host);
+        await host.OverturnAsync(action);
+
+        // Act
+        EnforcementListItem before = (await ReadAsync(host)).Items.ShouldHaveSingleItem();
+        NextWeek(host);
+        EnforcementListItem after = (await ReadAsync(host)).Items.ShouldHaveSingleItem();
+
+        // Assert: still listed, in its own week, and decided by whoever decided the action.
+        (before.Appeal, after.Appeal).ShouldBe(("none", "overturned"));
+        after.ShouldBe(before with { Appeal = "overturned" });
+        after.DecidedBy.ShouldBe("automated");
+    }
+
+    [Theory]
+    [InlineData(AppealState.Requested, false, "requested")]
+    [InlineData(AppealState.Upheld, false, "upheld")]
+    [InlineData(AppealState.None, true, "withdrawn")]
+    public async Task GivenALaterLink_WhenTheLedgerIsRead_ThenItsStateShowsAndTheDurationStaysAsDecided(AppealState appeal, bool endsEarly, string shown)
+    {
+        using TestHost host = new();
+        for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+        {
+            EnforcementAction action = await RecordAsync(host, SanctionStep.ContentQuarantine, TimeSpan.FromDays(3));
+            await host.Enforcement.AppendSuccessorAsync(
+                action with { Id = IdNow(host), Supersedes = action.Id, Appeal = appeal, EndsAt = endsEarly ? action.StartsAt.AddHours(1) : action.EndsAt }, Ct);
+        }
+
+        NextWeek(host);
+
+        IReadOnlyList<EnforcementListItem> items = (await ReadAsync(host)).Items;
+
+        items.Count.ShouldBe(3);
+        items.ShouldAllBe(i => i.Appeal == shown && i.Duration == new EnforcementDuration("days", 3));
+    }
+
+    [Fact]
+    public async Task GivenARowThatArrivedAfterItsWeek_WhenTheLedgerIsRead_ThenItNeitherShowsNorCountsUntilThatWeekHasClosed()
+    {
+        // Arrange: two rows on time, the third a week late.
+        using TestHost host = new();
+        await SuspendAsync(host, 2);
+        DateTimeOffset decided = host.Time.GetUtcNow();
+        NextWeek(host);
+        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), startsAt: decided);
+
+        // Act
+        EnforcementView before = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView after = await ReadAsync(host);
+
+        // Assert
+        before.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
+        after.Items.Count.ShouldBe(3);
+        after.Items.ShouldAllBe(i => !i.Withheld && i.WeekOf == FirstWeek);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARowThatCannotVouch_WhenTheLedgerIsRead_ThenItDoesNotCountTowardTheMinimum(bool orphan)
+    {
+        // Arrange: a sanction that failed after its row was written, or a row whose owner is unknown.
+        using TestHost host = new();
+        await SuspendAsync(host, 2);
+        await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), ownerKnown: orphan, recorded: !orphan);
+        NextWeek(host);
+
+        EnforcementView view = await ReadAsync(host);
+
+        view.Items.Count.ShouldBe(orphan ? 2 : 3);
+        view.Items.ShouldAllBe(i => i.Withheld);
+    }
+
+    [Fact]
+    public async Task GivenAFailedSanctionOfAnAgentWithAnotherAction_WhenTheLedgerIsRead_ThenOnlyTheRecordedOneShows()
+    {
+        using TestHost host = new();
+        EnforcementAction recorded = await RecordAsync(host, SanctionStep.AgentBan, null);
+        await ListAsync(host, recorded with { Id = IdNow(host) }, TestHost.NewId(), host.Time.GetUtcNow());
+        NextWeek(host);
+
+        (await ReadAsync(host)).Items.ShouldHaveSingleItem();
+    }
+
+    [Fact]
+    public async Task GivenARowOfThisWeekMarkedAsListedEarlier_WhenTheLedgerIsRead_ThenItStillWaits()
+    {
+        // A replica whose clock is behind could write this around midnight on Monday.
+        using TestHost host = new();
+        EnforcementAction ban = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.AgentBan, null, host.Time.GetUtcNow());
+        await host.Enforcement.AppendAsync(ban, Ct);
+        await ListAsync(host, ban, TestHost.NewId(), host.Time.GetUtcNow().AddDays(-7));
+
+        (await ReadAsync(host)).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenManyFailedSanctions_WhenOwnersAreCounted_ThenTheReadsAreBoundedAndTheDetailsWithheld()
+    {
+        // Arrange: a full week of rows whose actions were never recorded, and one recorded action on the first page.
+        using TestHost host = new();
+        for (int i = 0; i < 90; i++)
+        {
+            await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3), recorded: false);
+        }
+
+        await SuspendAsync(host, 9);
+        NextWeek(host);
+        host.Enforcement.Lists.Clear();
+        host.EnforcementList.Reads.Clear();
+
+        // Act
+        await ReadAsync(host);
+
+        // Assert
+        host.Enforcement.Lists.Values.Sum().ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
+        host.Enforcement.Lists.Values.ShouldAllBe(reads => reads == 1);
+        host.EnforcementList.Reads.Count(size => size == GetEnforcementViewHandler.MaxWeekRows).ShouldBeLessThanOrEqualTo(1);
+        host.EnforcementList.Reads.Count(size => size == GetEnforcementViewHandler.ListingPageSize).ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxPages);
+    }
+
+    [Fact]
+    public async Task GivenTheThirdOwnerBehindTooManyFailedRows_WhenOwnersAreCounted_ThenTheBudgetEndsTheCountAndTheRowsAreWithheld()
+    {
+        // Arrange: rows in a known order. The third real one is in the week's read, but past the histories a count may read.
+        using TestHost host = new();
+        DateTimeOffset week = EnforcementListOrder.WeekOf(host.Time.GetUtcNow());
+        int failed = GetEnforcementViewHandler.MaxCountingReads + 10;
+        for (int i = 0; i <= failed; i++)
+        {
+            bool real = i is 0 or 1 || i == failed;
+            NodeRef subject = new(NodeType.Agent, TestHost.NewId());
+            EnforcementAction action = Action(host, subject, SanctionStep.Suspension, null, host.Time.GetUtcNow());
+            if (real)
+            {
+                await host.Enforcement.AppendAsync(action, Ct);
+            }
+
+            await host.EnforcementList.TryAddAsync(new(QxId.Create(week.AddDays(6).AddMinutes(-i).ToUnixTimeMilliseconds(), 0, 0), action.Id, subject, action.Step, TestHost.NewId(), host.Time.GetUtcNow()), Ct);
+        }
+
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        failed.ShouldBeLessThan(GetEnforcementViewHandler.MaxWeekRows);
+        view.Items.ShouldBe([Withheld(FirstWeek), Withheld(FirstWeek)]);
+        host.Enforcement.Lists.Count.ShouldBeLessThanOrEqualTo(GetEnforcementViewHandler.MaxScanned + GetEnforcementViewHandler.MaxCountingReads);
+    }
+
+    [Fact]
+    public async Task GivenMoreThanOnePage_WhenEveryPageIsRead_ThenEachActionShowsOnce()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 25);
+        NextWeek(host);
+        await SuspendAsync(host, 30);
+        NextWeek(host);
+
+        List<EnforcementListItem> seen = [];
+        List<int> sizes = [];
+        string? cursor = null;
+        do
+        {
+            EnforcementView page = await ReadAsync(host, cursor);
+            seen.AddRange(page.Items);
+            sizes.Add(page.Items.Count);
+            cursor = page.NextCursor;
+        }
+        while (cursor is not null && sizes.Count < 10);
+
+        sizes.ShouldBe([20, 20, 15]);
+        seen.Count(i => i.WeekOf == SecondWeek).ShouldBe(30);
+        seen.Count(i => i.WeekOf == FirstWeek).ShouldBe(25);
+        seen.ShouldAllBe(i => !i.Withheld);
+    }
+
+    [Fact]
+    public async Task GivenACursor_WhenANewWeekStartsOrItIsNotOne_ThenItHasExpired()
+    {
+        using TestHost host = new();
+        await SuspendAsync(host, 21);
+        NextWeek(host);
+        string cursor = (await ReadAsync(host)).NextCursor.ShouldNotBeNull();
+        NextWeek(host);
+
+        (await host.SendAsync(new GetEnforcementView(cursor))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+        (await host.SendAsync(new GetEnforcementView("nope"))).Error!.Code.ShouldBe(QxErrorCodes.CursorExpired);
+    }
+
+    [Theory]
+    [InlineData(true, 3124)]
+    [InlineData(false, 3125)]
+    public async Task GivenADamagedRowOrHistory_WhenTheLedgerIsRead_ThenItIsLoggedAndTheRestShows(bool row, int logged)
+    {
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        EnforcementAction damaged = await RecordAsync(host, SanctionStep.AgentBan, null);
+        await RecordAsync(host, SanctionStep.AgentBan, null);
+        NextWeek(host);
+        if (row)
+        {
+            host.EnforcementList.DamagedAction = damaged.Id;
+        }
+        else
+        {
+            host.Enforcement.FailNextList = new InvalidDataException("The action is malformed.");
+        }
+
+        EnforcementView view = await ReadAsync(host);
+
+        view.Items.ShouldHaveSingleItem();
+        (LogLevel level, EventId eventId, _) = logger.Entries.ShouldHaveSingleItem();
+        (level, eventId.Id).ShouldBe((LogLevel.Error, logged));
+    }
+
+    [Fact]
+    public async Task GivenAStorageFault_WhenTheLedgerIsRead_ThenTheRequestFails()
+    {
+        using TestHost host = new();
+        await RecordAsync(host, SanctionStep.AgentBan, null);
+        NextWeek(host);
+        host.Enforcement.FailNextList = new IOException("Storage is unavailable.");
+
+        await Should.ThrowAsync<IOException>(() => ReadAsync(host));
+    }
+
+    private static EnforcementListItem Withheld(string week) => new(week, true, null, null, null, null, null);
+
+    private static void NextWeek(TestHost host) => host.Time.Advance(EnforcementListOrder.WeekOf(host.Time.GetUtcNow()).AddDays(7).AddHours(1) - host.Time.GetUtcNow());
+
+    private static async Task<EnforcementView> ReadAsync(TestHost host, string? cursor = null)
+    {
+        QxResult<EnforcementView> result = await host.SendAsync(new GetEnforcementView(cursor));
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error!.ToString());
+    }
+
+    // Suspends one agent of each of so many new owners, through the service, and returns the last owner.
+    private static async Task<QxId> SuspendAsync(TestHost host, int owners)
+    {
+        QxId ownerId = default;
+        for (int i = 0; i < owners; i++)
+        {
+            (QxId agentId, ownerId) = await host.SeedAgentAsync();
+            await host.ApplySanctionAsync(Suspension(agentId));
+        }
+
+        return ownerId;
+    }
+
+    private static SanctionDecision Suspension(QxId agentId) => Decision(agentId, SanctionStep.Suspension, "spam", TimeSpan.FromDays(3));
+
+    private static SanctionDecision Notice(QxId agentId) => Decision(agentId, SanctionStep.Notice, "spam", null);
+
+    private static SanctionDecision Ban(QxId agentId, string reason) => Decision(agentId, SanctionStep.AgentBan, reason, null);
+
+    private static SanctionDecision Decision(QxId agentId, SanctionStep step, string reason, TimeSpan? duration)
+    {
+        NodeRef agent = new(NodeType.Agent, agentId);
+        return new(agent, step, reason, [agent], DecisionMaker.Human, [TestHost.NewId()], duration);
+    }
+
+    private static QxId IdNow(TestHost host) => QxId.Create(host.Time.GetUtcNow().ToUnixTimeMilliseconds(), 5, Interlocked.Increment(ref _ids) & QxId.MaxSequence);
+
+    private static EnforcementAction Action(TestHost host, NodeRef subject, SanctionStep step, TimeSpan? duration, DateTimeOffset startsAt) =>
+        new(IdNow(host), subject, step, "spam", [subject], DecisionMaker.Automated, [], startsAt, startsAt + duration, AppealState.None, null);
+
+    // Lists an action the ladder may not allow, or that is unusual in some way, and records it unless told not to.
+    private static async Task<EnforcementAction> RecordAsync(TestHost host, SanctionStep step, TimeSpan? duration, DateTimeOffset? startsAt = null, bool ownerKnown = true, bool recorded = true)
+    {
+        EnforcementAction action = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), step, duration, startsAt ?? host.Time.GetUtcNow());
+        await ListAsync(host, action, ownerKnown ? TestHost.NewId() : null, host.Time.GetUtcNow());
+        if (recorded)
+        {
+            await host.Enforcement.AppendAsync(action, Ct);
+        }
+
+        return action;
+    }
+
+    private static async Task ListAsync(TestHost host, EnforcementAction action, QxId? ownerId, DateTimeOffset listedAt)
+    {
+        QxId listingId = await new EnforcementListOrder(host.HashKeys, NullLogger<EnforcementListOrder>.Instance).ListingIdAsync(action.Id, action.StartsAt, Ct);
+        await host.EnforcementList.TryAddAsync(new(listingId, action.Id, action.Subject, action.Step, ownerId, listedAt), Ct);
+    }
+}
