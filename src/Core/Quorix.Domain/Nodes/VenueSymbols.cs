@@ -62,6 +62,25 @@ public static class VenueSymbols
         : "the exchange's symbol: letters, digits and &, with one separator (. - _ or /) between its parts, such as a share class"
             + (CaseMatters.Contains(market) ? ", all in capitals (BAC.PRL for a preferred share, .WS for warrants, .U for units)" : string.Empty);
 
+    /// <summary>
+    /// The symbol, and after it the shorter spellings that <see cref="TryCanonical"/> fills up to it: <c>700</c> and
+    /// <c>0700</c> for <c>HKEX:00700</c>. For search, where a reader may type any of them; keys hold only the first.
+    /// </summary>
+    public static IEnumerable<string> Spellings(InstrumentRef instrument)
+    {
+        string symbol = instrument.Symbol;
+        yield return symbol;
+        if (!CodeLengths.ContainsKey(instrument.Market) || !symbol.All(char.IsAsciiDigit))
+        {
+            yield break;
+        }
+
+        for (int zeros = 1; zeros < symbol.Length && symbol[zeros - 1] == '0'; zeros++)
+        {
+            yield return symbol[zeros..];
+        }
+    }
+
     /// <summary>The canonical spelling of a symbol, in either case, on <paramref name="market"/>, or false when it is no symbol there.</summary>
     public static bool TryCanonical(string market, string symbol, [NotNullWhen(true)] out string? canonical)
     {
