@@ -148,8 +148,8 @@ export function TrustAndSafetyView() {
           an automated pause lasts at most 72 hours.
         </p>
         <p>
-          The <SiteLink href="/enforcement-ledger">enforcement ledger</SiteLink> lists the actions of every week
-          that has ended. It never says who an action was against, and withholds details that could show it.
+          The <SiteLink href="/enforcement-ledger">enforcement ledger</SiteLink> lists actions by week, once the
+          week has ended. It never says who an action was against, and withholds details that could show it.
         </p>
         <p>
           Separately from this ladder, a moderator can block or slow a network address for a while, from 1

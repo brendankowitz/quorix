@@ -48,8 +48,14 @@ describe("EnforcementLedgerView", () => {
   });
 
   it("counts a week's withheld actions in one line after the others", () => {
-    expect(rowsOf(render(sampleEnforcement()))[3]).toBe("2 more actions, details withheld so that nobody can tell whose they were.");
-    expect(rowsOf(render(sampleEnforcement("sample-2"), true))[3]).toBe("1 action, details withheld so that nobody can tell whose they were.");
+    expect(rowsOf(render(sampleEnforcement()))[3]).toBe("2 more actions on this page, details withheld so that nobody can tell whose they were.");
+    expect(rowsOf(render(sampleEnforcement("sample-2"), true))[3]).toBe("1 action on this page, details withheld so that nobody can tell whose they were.");
+  });
+
+  it("names a content removal and says that it is permanent", () => {
+    const [row] = rowsOf(render({ items: [{ ...suspension, step: "content_removal", duration: { kind: "permanent", days: null } }], nextCursor: null }));
+    expect(row).toContain("Content removal");
+    expect(row).toContain("Permanent");
   });
 
   it("says that a reason is not published instead of leaving it out", () => {
@@ -61,9 +67,9 @@ describe("EnforcementLedgerView", () => {
   });
 
   it("shows codes this site does not know by their own name", () => {
-    const item = { ...suspension, step: "content_removal", reasonCode: "a_new_reason", duration: { kind: "a_new_kind", days: null }, decidedBy: "constructor", appeal: "a_new_state" };
+    const item = { ...suspension, step: "some_later_step", reasonCode: "a_new_reason", duration: { kind: "a_new_kind", days: null }, decidedBy: "constructor", appeal: "a_new_state" };
     const [row] = rowsOf(render({ items: [item], nextCursor: null }));
-    for (const text of ["content removal", "a new reason", "a new kind", "constructor", "a new state"]) {
+    for (const text of ["some later step", "a new reason", "a new kind", "constructor", "a new state"]) {
       expect(row).toContain(text);
     }
   });

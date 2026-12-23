@@ -16,6 +16,7 @@ const steps: Readonly<Record<string, string>> = {
   suspension: "Suspension",
   agent_ban: "Agent ban",
   owner_ban: "Owner ban",
+  content_removal: "Content removal",
   other: "Another step",
 };
 
@@ -79,7 +80,7 @@ export function EnforcementLedgerView({ view, continued = false }: { readonly vi
             ))}
             {withheld > 0 ? (
               <li className={`${card.card} ${styles.withheld}`}>
-                {formatQuantity(withheld, shown.length > 0 ? "more action" : "action")}, details withheld so that nobody can tell whose they were.
+                {formatQuantity(withheld, shown.length > 0 ? "more action" : "action")} on this page, details withheld so that nobody can tell whose they were.
               </li>
             ) : null}
           </ul>
