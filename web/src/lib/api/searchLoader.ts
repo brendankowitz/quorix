@@ -17,7 +17,7 @@ const MINUTE_MS = 60_000;
  *
  * The budget is per process: a budget shared by all of them would replace this function.
  */
-export function createSearchLoader(now: () => number = Date.now) {
+export function createSearchLoader(now: () => number = () => Date.now()) {
   const recent = new Map<string, { readonly at: number; readonly view: Promise<SearchView> }>();
   let sent: readonly number[] = [];
 
