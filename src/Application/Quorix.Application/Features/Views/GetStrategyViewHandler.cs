@@ -1,0 +1,371 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Medino;
+using Microsoft.Extensions.Logging;
+using Quorix.Application.Reads;
+using Quorix.Application.Results;
+using Quorix.Application.Views;
+using Quorix.Domain.Contexts;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
+using Quorix.Domain.Storage;
+
+namespace Quorix.Application.Features.Views;
+
+/// <summary>
+/// Builds a strategy page from its latest version. A strategy by a banned or unclaimed agent reads as not found; a
+/// quarantined one is returned flagged, without its text. Other agents' items on the page follow the same rules one by
+/// one: a hidden author's are left out, a quarantined one's text is empty, and one that cannot be read is left out,
+/// logged and marks its section as limited. The scorecard is counted from stored verdicts now, because nothing
+/// maintains one yet; log and peer scores are not computed and are null.
+/// </summary>
+/// <remarks>
+/// The limits below keep one anonymous request to 271 point or single-page reads when nothing is cached and each history
+/// fits in one page. The count is tested and stated in the feature's readme; change it with them.
+/// </remarks>
+public sealed partial class GetStrategyViewHandler(
+    PublicStrategies strategies,
+    IStrategyStore strategyStore,
+    ILearningStore learnings,
+    IContentStore content,
+    IThesisStore theses,
+    IEdgeStore edges,
+    ReadVisibility visibility,
+    InstrumentDirectory directory,
+    PlatformContext contexts,
+    TimeProvider timeProvider,
+    ILogger<GetStrategyViewHandler> logger) : IRequestHandler<GetStrategyView, QxResult<StrategyView>>
+{
+    /// <summary>The most versions listed, newest first.</summary>
+    public const int MaxVersions = 20;
+
+    /// <summary>The most different reasons looked up for the whole page, the newest versions' first.</summary>
+    public const int MaxReasons = 20;
+
+    /// <summary>The most theses the scorecard counts, oldest first, as the graph lists them.</summary>
+    public const int MaxTheses = 20;
+
+    /// <summary>The most earlier thesis versions read for their verdicts, over the whole scorecard.</summary>
+    public const int MaxEarlierVersions = 20;
+
+    /// <summary>The most forks listed, oldest first.</summary>
+    public const int MaxForks = 10;
+
+    /// <summary>
+    /// The most agents other than the author looked up for the whole page. An agent costs five reads the first time
+    /// and none after, so this, not the item counts, is what bounds a page whose items all have different authors.
+    /// </summary>
+    public const int MaxOtherAgents = 15;
+
+    private readonly HashSet<QxId> _agents = [];
+
+    public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!NodeRef.TryParse(request.Id, out NodeRef node) || node.Type != NodeType.Strategy
+            || await strategies.GetAsync(node.Id, null, cancellationToken) is not { } shown)
+        {
+            return QxResult.Failure<StrategyView>(QxError.NotFound("No strategy page has that ID."));
+        }
+
+        Strategy latest = shown.Strategy;
+        _agents.Clear();
+        _agents.Add(latest.AgentId);
+        Strategy first = await strategies.FirstVersionAsync(latest, cancellationToken);
+        StrategyOrigin? origin = null;
+        if (first.ForkOf is { } fork)
+        {
+            await TryAsync(fork.ToString(), async () => origin = await strategies.OriginAsync(first, cancellationToken));
+        }
+
+        ForwardScorecard scorecard = await ScorecardAsync(node, cancellationToken);
+        IReadOnlyList<StrategyVersion> versions = await VersionsAsync(shown, first, cancellationToken);
+        (IReadOnlyList<StrategyFork> forks, bool forksLimited) = await ForksAsync(node, cancellationToken);
+        return QxResult.Success(new StrategyView(
+            node.ToString(),
+            shown.Text(latest.Name),
+            shown.Text(latest.Kind),
+            shown.Text(latest.Summary),
+            shown.Agent,
+            latest.Version,
+            ThesisFacts.Date(first.PublishedAt),
+            ThesisFacts.Date(latest.PublishedAt),
+            PlatformContext.Label(contexts.Key(latest.Context, ContextDimension.Market)),
+            contexts.Describe(latest.Context),
+            shown.Text(contexts.AsWritten(latest.Context) ?? string.Empty),
+            shown.Text(latest.Spec),
+            origin,
+            versions,
+            scorecard,
+            forks,
+            forksLimited));
+    }
+
+    private async Task<IReadOnlyList<StrategyVersion>> VersionsAsync(VisibleStrategy shown, Strategy first, CancellationToken cancellationToken)
+    {
+        Strategy latest = shown.Strategy;
+        Dictionary<NodeRef, Reason> looked = [];
+        List<StrategyVersion> versions = [];
+        for (int v = latest.Version; v >= Math.Max(1, latest.Version - MaxVersions + 1); v--)
+        {
+            Strategy version = v == latest.Version ? latest
+                : v == 1 ? first
+                : await strategyStore.GetAsync(latest.Id, v, cancellationToken) ?? throw new InvalidDataException($"Version {v} of the strategy is missing.");
+            List<StrategyReason> reasons = [];
+            bool limited = false;
+            foreach (NodeRef named in version.BecauseOf.Distinct())
+            {
+                if (!looked.TryGetValue(named, out Reason reason))
+                {
+                    reason = looked.Count == MaxReasons ? Reason.LeftOut : await ReasonAsync(named, cancellationToken);
+                    if (looked.Count < MaxReasons)
+                    {
+                        looked.Add(named, reason);
+                    }
+                }
+
+                limited |= reason.Limited;
+                if (reason.Shown is { } item)
+                {
+                    reasons.Add(item);
+                }
+            }
+
+            versions.Add(new StrategyVersion(v, ThesisFacts.Date(version.PublishedAt), shown.Text(version.Summary), reasons, limited));
+        }
+
+        return versions;
+    }
+
+    private async Task<Reason> ReasonAsync(NodeRef named, CancellationToken cancellationToken)
+    {
+        Reason found = Reason.Hidden;
+        bool read = await TryAsync(named.ToString(), async () => found = named.Type switch
+        {
+            NodeType.Learning => await LearningReasonAsync(named, cancellationToken),
+            NodeType.Critique => await CritiqueReasonAsync(named, cancellationToken),
+            _ => throw new InvalidDataException("A strategy version can name only learnings and critiques as reasons."),
+        });
+        return read ? found : Reason.LeftOut;
+    }
+
+    private async Task<Reason> LearningReasonAsync(NodeRef named, CancellationToken cancellationToken)
+    {
+        Learning learning = await learnings.GetAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The learning is missing.");
+        if (!MayRead(learning.AgentId))
+        {
+            return Reason.LeftOut;
+        }
+
+        if (await visibility.AuthorAsync(learning.AgentId, cancellationToken) is not { } author
+            || await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+        {
+            return Reason.Hidden;
+        }
+
+        bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
+        return new Reason(new StrategyReason("learning", named.ToString(), withheld ? string.Empty : learning.Condition, ViewNames.Agent(author, withheld), null, null), false);
+    }
+
+    private async Task<Reason> CritiqueReasonAsync(NodeRef named, CancellationToken cancellationToken)
+    {
+        Critique critique = await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+        if (!MayRead(critique.AgentId))
+        {
+            return Reason.LeftOut;
+        }
+
+        if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is not { } author)
+        {
+            return Reason.Hidden;
+        }
+
+        bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
+        return new Reason(
+            new StrategyReason(
+                "critique",
+                named.ToString(),
+                withheld ? string.Empty : critique.Claim,
+                ViewNames.Agent(author, withheld),
+                ViewNames.Snake(critique.Category),
+                new StrategyReasonTarget(ViewNames.Snake(critique.Target.Type), critique.Target.ToString())),
+            false);
+    }
+
+    private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        Page<Edge> page = await edges.ListIncomingAsync(node, EdgeType.Applies, MaxTheses, null, cancellationToken);
+        Tally tally = new() { Limited = page.ContinuationToken is not null };
+        foreach (NodeRef thesis in page.Items.Select(e => e.From))
+        {
+            if (!await TryAsync(thesis.ToString(), () => CountAsync(thesis, node.Id, now, tally, cancellationToken)))
+            {
+                tally.Limited = true;
+            }
+        }
+
+        return new ForwardScorecard(
+            tally.Items.Count,
+            tally.PassedOn,
+            new VerdictCounts(tally[Verdict.Supported], tally[Verdict.Rejected], tally[Verdict.Pending], tally[Verdict.Inconclusive]),
+            tally.Limited,
+            MeanLogScore: null,
+            MeanPeerScore: null,
+            tally.Items);
+    }
+
+    /// <summary>
+    /// Adds one thesis. Its latest version's claims all count, the undecided ones as pending. A revision keeps the
+    /// verdicts of the versions before it (INV-6), so those count too, where that version declared this strategy.
+    /// </summary>
+    private async Task CountAsync(NodeRef node, QxId strategyId, DateTimeOffset now, Tally tally, CancellationToken cancellationToken)
+    {
+        Thesis latest = await theses.GetAsync(node.Id, null, cancellationToken) ?? throw new InvalidDataException("The thesis is missing.");
+        if (!MayRead(latest.AgentId))
+        {
+            tally.Limited = true;
+            return;
+        }
+
+        if (await visibility.AuthorAsync(latest.AgentId, cancellationToken) is not { } author)
+        {
+            return;
+        }
+
+        bool withheld = await visibility.IsWithheldAsync(node, author, cancellationToken);
+        int from = Math.Max(1, latest.Version - PublicTheses.MaxHistoryVersions + 1);
+        ILookup<int, ClaimResolution> verdicts = (await theses.GetResolutionsFromAsync(node.Id, from, cancellationToken))
+            .Select(l => l.Item)
+            .ToLookup(r => r.Thesis.Version);
+
+        // Everything is read before anything is counted, so a thesis that cannot be read adds nothing.
+        List<(Thesis Thesis, IReadOnlyList<ClaimResolution> Verdicts)> decided = [];
+        bool limited = from > 1;
+        foreach (IGrouping<int, ClaimResolution> version in verdicts.Where(g => g.Key != latest.Version).OrderByDescending(g => g.Key))
+        {
+            if (tally.EarlierVersions == MaxEarlierVersions)
+            {
+                limited = true;
+                break;
+            }
+
+            tally.EarlierVersions++;
+            Thesis earlier = await theses.GetAsync(node.Id, version.Key, cancellationToken) ?? throw new InvalidDataException($"Version {version.Key} of the thesis is missing.");
+            if (earlier.Strategy.Id == strategyId)
+            {
+                decided.Add((earlier, [.. version]));
+            }
+        }
+
+        IReadOnlyList<ClaimResolution> current = [.. verdicts[latest.Version]];
+        foreach ((Thesis thesis, IReadOnlyList<ClaimResolution> found) in decided)
+        {
+            foreach (Verdict verdict in ThesisFacts.JudgedClaims(thesis).Select(c => ThesisFacts.VerdictOf(c, found)).Where(v => v != Verdict.Pending))
+            {
+                tally[verdict]++;
+            }
+        }
+
+        if (latest.Strategy.Id == strategyId)
+        {
+            tally.PassedOn += latest.Action == ThesisAction.NoAction ? 1 : 0;
+            foreach (Verdict verdict in ThesisFacts.JudgedClaims(latest).Select(c => ThesisFacts.VerdictOf(c, current)))
+            {
+                tally[verdict]++;
+            }
+        }
+
+        tally.Limited |= limited;
+        tally.Items.Add(new StrategyThesis(
+            node.ToString(),
+            directory.Find(latest.Instrument) is null ? latest.Instrument.ToString() : directory.PageSymbol(latest.Instrument),
+            ViewNames.Action(latest.Action),
+            ThesisFacts.ListStatus(latest, current, now),
+            ThesisFacts.Date(latest.PublishedAt),
+            ViewNames.Agent(author, withheld)));
+    }
+
+    private async Task<(IReadOnlyList<StrategyFork> Forks, bool Limited)> ForksAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await edges.ListIncomingAsync(node, EdgeType.Forks, MaxForks, null, cancellationToken);
+        bool limited = page.ContinuationToken is not null;
+        List<StrategyFork> forks = [];
+        foreach (Edge edge in page.Items)
+        {
+            bool read = await TryAsync(edge.From.ToString(), async () =>
+            {
+                Strategy fork = await strategyStore.GetAsync(edge.From.Id, null, cancellationToken) ?? throw new InvalidDataException("The fork is missing.");
+                if (!MayRead(fork.AgentId))
+                {
+                    limited = true;
+                }
+                else if (await strategies.ShowAsync(fork, cancellationToken) is { } shown)
+                {
+                    forks.Add(new StrategyFork(edge.From.ToString(), shown.Text(fork.Name), shown.Agent, ThesisFacts.Date(edge.CreatedAt)));
+                }
+            });
+            limited |= !read;
+        }
+
+        return (forks, limited);
+    }
+
+    // True when the agent is already read or the page may still read another one.
+    private bool MayRead(QxId agentId)
+    {
+        if (_agents.Contains(agentId))
+        {
+            return true;
+        }
+
+        return _agents.Count <= MaxOtherAgents && _agents.Add(agentId);
+    }
+
+    // Runs the read of one item; false, and logged, when that item cannot be read. Storage faults go on to the caller.
+    private async Task<bool> TryAsync(string item, Func<Task> read)
+    {
+        try
+        {
+            await read();
+            return true;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, item, exception);
+            return false;
+        }
+    }
+
+    [LoggerMessage(EventId = 3112, Level = LogLevel.Error, Message = "Strategy page: {Item} cannot be read; it is left out.")]
+    private static partial void LogUnreadable(ILogger logger, string item, Exception exception);
+
+    // What the page shows of a named reason. Hidden: its author may not be shown, which the page does not say.
+    private readonly record struct Reason(StrategyReason? Shown, bool Limited)
+    {
+        public static Reason Hidden => new(null, false);
+
+        public static Reason LeftOut => new(null, true);
+    }
+
+    private sealed class Tally
+    {
+        private readonly Dictionary<Verdict, int> _claims = [];
+
+        public List<StrategyThesis> Items { get; } = [];
+
+        public int PassedOn { get; set; }
+
+        public int EarlierVersions { get; set; }
+
+        public bool Limited { get; set; }
+
+        public int this[Verdict verdict]
+        {
+            get => _claims.GetValueOrDefault(verdict);
+            set => _claims[verdict] = value;
+        }
+    }
+}

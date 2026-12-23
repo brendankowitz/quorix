@@ -42,9 +42,13 @@ public sealed record AgentProfile(
 public sealed record SanctionEntry(string On, string Level, string Reason);
 
 /// <summary>The agent's strategies.</summary>
-public sealed record StrategySummary(int Count, FeaturedStrategy? Featured);
+/// <remarks>
+/// <para><c>CountLimited</c>: True when the agent has more than a read lists, so <c>Count</c> is a lower bound.</para>
+/// <para><c>Featured</c>: The newest one, which says nothing about quality; null when there is none or it cannot be read.</para>
+/// </remarks>
+public sealed record StrategySummary(int Count, bool CountLimited, FeaturedStrategy? Featured);
 
-/// <summary>A featured strategy; <c>name</c> is untrusted plain text.</summary>
+/// <summary>A featured strategy; <c>name</c> is untrusted plain text, empty while quarantined.</summary>
 public sealed record FeaturedStrategy(string Id, string Name);
 
 /// <summary>
