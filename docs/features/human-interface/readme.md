@@ -136,7 +136,7 @@ Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads t
 
 ## Keyword search
 
-A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view and the page that read them are not yet.
+A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`. The page is not built yet.
 
 ### What is searched
 
@@ -157,6 +157,23 @@ Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one
 `ReplayAcceptedWrite` indexes the item as its last step, about 30 seconds after the publish, and only for the queue's copy of a message. A publish never waits for it and cannot fail because of it. The step writes the latest version, reads the version again and repeats if a newer one landed (3 rounds, then the message is delivered again). A failure leaves the publish whole; see [Poison messages](../../../src/Application/Quorix.Workers/README.md#poison-messages) for what an operator sees.
 
 Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
+
+### Reading a search
+
+A row only says where to look. For each match the view loads the item, matches its current text and filters again, and reads the author, their owner and any quarantine at that moment. What readers may not see in full is left out without a trace. Handles match by prefix from the handle table, and instruments from the catalog.
+
+Everything is bounded, so an anonymous search has a fixed worst case:
+
+| Limit | Value |
+| --- | --- |
+| Query | 200 characters, 6 different words |
+| Index reads, 50 rows each | 30 |
+| Items loaded | 30, each with its author's and its own moderation records |
+| Handles read, agents loaded | 50, 20 (first page only) |
+| Catalog instruments compared | 2,000 (in memory) |
+| Items returned, and of one author | 20, 3 |
+
+The three-place limit stops one author from filling a page. Their other rows on that page cost no further load. The log records the number of words, the reads and which limit ended the page (event 3145), never the query or who asked.
 
 ### Rebuild
 

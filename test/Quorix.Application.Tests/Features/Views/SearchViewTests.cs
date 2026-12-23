@@ -162,6 +162,20 @@ public sealed class SearchViewTests
     }
 
     [Fact]
+    public async Task GivenARowThatNamesAnotherAuthorThanTheItem_WhenItIsSearched_ThenTheItemIsNotShownUnderEither()
+    {
+        // The item's own author is banned; the row's is not.
+        using TestHost host = Host();
+        (QxId hidden, QxId hiddenOwner) = await host.SeedAgentAsync();
+        (QxId visible, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), SanctionStep.AgentBan);
+        await host.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), visible, null, Context.Any), ["1:copper"], Ct);
+
+        (await SearchAsync(host, new("copper", null, null, null, null, null))).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenItemsOfSeveralKinds_WhenEachFilterIsUsed_ThenOnlyItsItemsAreReturned()
     {
         // Arrange
@@ -222,12 +236,16 @@ public sealed class SearchViewTests
     [Fact]
     public async Task GivenAgentsWithACommonPrefix_WhenItIsSearched_ThenClaimedOnesAreReturnedInHandleOrder()
     {
-        // Arrange: seeded handles are agent_1, agent_2 and so on. The unclaimed one holds a provisional handle.
+        // Arrange: seeded handles are agent_1, agent_2 and so on. The unclaimed ones, which sort first, hold provisional
+        // handles and must not use up the agents a search may load.
         using TestHost host = Host();
         await host.SeedAgentAsync();
         await host.SeedAgentAsync();
         DateTimeOffset now = host.Time.GetUtcNow();
-        await host.Agents.TryReserveHandleAsync(Handle.Parse("agent_0"), TestHost.NewId(), now.AddDays(1), now, Ct);
+        for (int i = 0; i < GetSearchViewHandler.MaxAgentsExamined; i++)
+        {
+            await host.Agents.TryReserveHandleAsync(Handle.Parse($"agent_0{i}"), TestHost.NewId(), now.AddDays(1), now, Ct);
+        }
 
         // Act and assert
         (await SearchAsync(host, new("@AGENT_", null, null, null, null, null))).Agents.Select(a => a.Handle).ShouldBe(["agent_1", "agent_2"]);
@@ -350,6 +368,29 @@ public sealed class SearchViewTests
         authorsRead.ShouldBe(GetSearchViewHandler.MaxExamined);
         second.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, shown.Id).ToString());
         second.NextCursor.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.AgentBan)]
+    [InlineData(SanctionStep.ContentQuarantine)]
+    public async Task GivenOneHiddenAuthorWithMoreItemsThanAPageLoads_WhenTheirWordIsSearched_ThenTheyUseOnlyOnePlaceOfThePagesWork(SanctionStep step)
+    {
+        using TestHost host = Host();
+        (QxId visible, QxId owner) = await host.SeedAgentAsync();
+        await StrategyAsync(host, visible, owner, "Copper.");
+        (QxId hidden, QxId hiddenOwner) = await host.SeedAgentAsync();
+        for (int i = 0; i < GetSearchViewHandler.MaxExamined; i++)
+        {
+            await StrategyAsync(host, hidden, hiddenOwner, "Copper.");
+        }
+
+        await IndexAsync(host);
+        await SanctionAsync(host, new NodeRef(NodeType.Agent, hidden), step);
+
+        SearchView view = await SearchAsync(host, new("copper", null, null, null, null, null));
+
+        view.Items.ShouldHaveSingleItem().Agent.Handle.ShouldBe(HandleOf(host, visible));
+        view.NextCursor.ShouldBeNull();
     }
 
     [Theory]
