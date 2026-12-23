@@ -98,7 +98,7 @@ public sealed class ModerationReportsTests
         QxId first = await world.OpenCaseAsync();
 
         // Act
-        QxResult<ReportDecision> dismissed = await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, first, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> dismissed = await host.SendAsync(Decide(world.Moderator, world.Thesis, first, ReportOutcome.Dismissed, null));
         int afterDismissal = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value.Cases.Count;
         host.Time.Advance(TimeSpan.FromMinutes(5));
         QxId second = await world.OpenCaseAsync();
@@ -121,7 +121,7 @@ public sealed class ModerationReportsTests
         QxId caseId = await world.OpenCaseAsync();
 
         // Act
-        QxResult<ReportDecision> warned = await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Warned, "personalised_advice"));
+        QxResult<ReportDecision> warned = await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Warned, "personalised_advice"));
         WhoAmIResult me = (await host.SendAsync(new WhoAmI(world.Author))).Value;
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(world.AuthorOwner))).Value;
 
@@ -146,7 +146,7 @@ public sealed class ModerationReportsTests
         QxId caseId = await world.OpenCaseAsync();
 
         // Act
-        ReportDecision decision = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value;
+        ReportDecision decision = (await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value;
         host.Time.Advance(TimeSpan.FromDays(400));
         AgentNode read = await world.ReadAsync();
         WhoAmIResult me = (await host.SendAsync(new WhoAmI(world.Author))).Value;
@@ -173,7 +173,7 @@ public sealed class ModerationReportsTests
         string before = System.Text.Json.JsonSerializer.Serialize((await host.SendAsync(new Quorix.Application.Features.Views.GetThesisView(world.Thesis.ToString()))).Value);
 
         // Act
-        (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"))).IsSuccess.ShouldBeTrue();
+        (await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"))).IsSuccess.ShouldBeTrue();
         string after = System.Text.Json.JsonSerializer.Serialize((await host.SendAsync(new Quorix.Application.Features.Views.GetThesisView(world.Thesis.ToString()))).Value);
 
         // Assert
@@ -189,7 +189,7 @@ public sealed class ModerationReportsTests
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
-        ReportDecision decision = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value;
+        ReportDecision decision = (await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value;
         QxId removalId = decision.RemovalId!.Value;
 
         // Act
@@ -224,7 +224,7 @@ public sealed class ModerationReportsTests
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
-        QxId removalId = (await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value.RemovalId!.Value;
+        QxId removalId = (await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "injection_payload"))).Value.RemovalId!.Value;
         (await host.SendAsync(new RequestAppeal(world.AuthorOwner, world.Thesis, removalId))).IsSuccess.ShouldBeTrue();
 
         // Act
@@ -267,12 +267,12 @@ public sealed class ModerationReportsTests
         await host.Theses.PublishAsync(orphan, ContentHash.Of("{}"u8), Ct);
         NodeRef target = new(NodeType.Thesis, orphan.Id);
         QxId caseId = TestHost.NewId();
-        await host.ReportCases.TryOpenAsync(new ReportCase(caseId, target, host.Time.GetUtcNow()), Ct);
+        await host.ReportCases.AttachAsync(target, caseId, host.Time.GetUtcNow(), Ct);
 
         // Act
         ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
-        QxResult<ReportDecision> dismissed = await host.SendAsync(new DecideReportCase(world.Moderator, target, caseId, ReportOutcome.Dismissed, null));
-        QxResult<ReportDecision> removed = await host.SendAsync(new DecideReportCase(TestHost.NewId(), target, caseId, ReportOutcome.Removed, "spam"));
+        QxResult<ReportDecision> dismissed = await host.SendAsync(Decide(world.Moderator, target, caseId, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> removed = await host.SendAsync(Decide(TestHost.NewId(), target, caseId, ReportOutcome.Removed, "spam"));
 
         ReportCasePage filers = (await host.SendAsync(new ListReportCases(world.AuthorOwner, 20, null))).Value;
 
@@ -303,9 +303,9 @@ public sealed class ModerationReportsTests
 
         // Act
         ReportCasePage own = (await host.SendAsync(new ListReportCases(world.AuthorOwner, 20, null))).Value;
-        QxResult<ReportDecision> ownContent = await host.SendAsync(new DecideReportCase(world.AuthorOwner, world.Thesis, caseId, ReportOutcome.Dismissed, null));
-        QxResult<ReportDecision> ownAgent = await host.SendAsync(new DecideReportCase(world.AuthorOwner, authorRef, agentCase, ReportOutcome.Dismissed, null));
-        QxResult<ReportDecision> unknown = await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, TestHost.NewId(), ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> ownContent = await host.SendAsync(Decide(world.AuthorOwner, world.Thesis, caseId, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> ownAgent = await host.SendAsync(Decide(world.AuthorOwner, authorRef, agentCase, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> unknown = await host.SendAsync(Decide(world.Moderator, world.Thesis, TestHost.NewId(), ReportOutcome.Dismissed, null));
         ReportCasePage others = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value;
 
         // Assert: the same answer as for a case that does not exist, so it never says their content was reported.
@@ -328,7 +328,7 @@ public sealed class ModerationReportsTests
 
         // Act
         ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.AuthorOwner, 20, null))).Value;
-        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(world.AuthorOwner, world.Thesis, caseId, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> decided = await host.SendAsync(Decide(world.AuthorOwner, world.Thesis, caseId, ReportOutcome.Dismissed, null));
 
         // Assert
         queue.Cases.ShouldBeEmpty();
@@ -342,7 +342,7 @@ public sealed class ModerationReportsTests
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
-        DecideReportCase remove = new(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
+        DecideReportCase remove = Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
 
         // Act
         ReportDecision first = (await host.SendAsync(remove)).Value;
@@ -367,9 +367,9 @@ public sealed class ModerationReportsTests
 
         // Act
         QxResult<ReportDecision>[] results = await Task.WhenAll(
-            Task.Run(() => host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam")), Ct),
-            Task.Run(() => host.SendAsync(new DecideReportCase(TestHost.NewId(), world.Thesis, caseId, ReportOutcome.Warned, "spam")), Ct),
-            Task.Run(() => host.SendAsync(new DecideReportCase(TestHost.NewId(), world.Thesis, caseId, ReportOutcome.Dismissed, null)), Ct));
+            Task.Run(() => host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam")), Ct),
+            Task.Run(() => host.SendAsync(Decide(TestHost.NewId(), world.Thesis, caseId, ReportOutcome.Warned, "spam")), Ct),
+            Task.Run(() => host.SendAsync(Decide(TestHost.NewId(), world.Thesis, caseId, ReportOutcome.Dismissed, null)), Ct));
 
         // Assert
         ReportDecision stands = results.Single(r => r.IsSuccess).Value;
@@ -395,7 +395,7 @@ public sealed class ModerationReportsTests
         using TestHost host = Host();
         World world = await World.CreateAsync(host);
         QxId caseId = await world.OpenCaseAsync();
-        DecideReportCase remove = new(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
+        DecideReportCase remove = Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam");
         Func<Task> crash = () => throw new IOException("storage went away");
         host.Enforcement.BeforeNextAppend = appendsBeforeTheCrash == 0
             ? crash
@@ -429,10 +429,10 @@ public sealed class ModerationReportsTests
         QxId caseId = (await host.ReportCases.GetOpenAsync(agent, Ct))!.Id;
 
         // Act
-        QxResult<ReportDecision> removed = await host.SendAsync(new DecideReportCase(world.Moderator, agent, caseId, ReportOutcome.Removed, "spam"));
-        QxResult<ReportDecision> noReason = await host.SendAsync(new DecideReportCase(world.Moderator, agent, caseId, ReportOutcome.Warned, null));
+        QxResult<ReportDecision> removed = await host.SendAsync(Decide(world.Moderator, agent, caseId, ReportOutcome.Removed, "spam"));
+        QxResult<ReportDecision> noReason = await host.SendAsync(Decide(world.Moderator, agent, caseId, ReportOutcome.Warned, null));
         ReportDecision? afterRefusals = await host.ReportCases.GetDecisionAsync(agent, caseId, Ct);
-        QxResult<ReportDecision> warned = await host.SendAsync(new DecideReportCase(world.Moderator, agent, caseId, ReportOutcome.Warned, "spam"));
+        QxResult<ReportDecision> warned = await host.SendAsync(Decide(world.Moderator, agent, caseId, ReportOutcome.Warned, "spam"));
 
         // Assert
         removed.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
@@ -454,14 +454,18 @@ public sealed class ModerationReportsTests
         await host.ApplySanctionAsync(new SanctionDecision(world.Thesis, SanctionStep.ContentRemoval, "spam", [world.Thesis], DecisionMaker.Human, [TestHost.NewId()], null));
 
         // Act
-        QxResult<ReportDecision> removed = await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"));
-        QxResult<ReportDecision> dismissed = await host.SendAsync(new DecideReportCase(world.Moderator, world.Thesis, caseId, ReportOutcome.Dismissed, null));
+        QxResult<ReportDecision> removed = await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Removed, "spam"));
+        QxResult<ReportDecision> dismissed = await host.SendAsync(Decide(world.Moderator, world.Thesis, caseId, ReportOutcome.Dismissed, null));
 
         // Assert
         removed.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
         dismissed.IsSuccess.ShouldBeTrue(dismissed.Error?.ToString());
         host.Enforcement.All.Count(a => a.Step == SanctionStep.ContentRemoval).ShouldBe(1);
     }
+
+    // Most cases here hold one report, so the moderator read revision 1.
+    private static DecideReportCase Decide(QxId moderator, NodeRef target, QxId caseId, ReportOutcome action, string? reasonCode, int revision = 1) =>
+        new(moderator, target, caseId, revision, action, reasonCode);
 
     private static async Task ReportAsync(TestHost host, QxId reporter, NodeRef target, string? note)
     {
