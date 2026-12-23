@@ -156,9 +156,29 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         }
     }
 
-    // The counts are computed from the states on every read, so there is nothing to correct.
-    public Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken) =>
-        Task.FromResult(true);
+    // The counts are computed from the states on every read, so there is nothing to correct and no change to refuse: a
+    // step only walks the attesters, as the other store does.
+    public Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        lock (_db.Gate)
+        {
+            QxId[] left =
+            [
+                .. _db.AttesterStates.Keys.Where(k => k.Claim == claimId && (!_db.RecountedTo.TryGetValue(claimId, out QxId last) || k.Agent.CompareTo(last) > 0))
+                    .Select(k => k.Agent)
+                    .Order(),
+            ];
+            if (left.Length > limit)
+            {
+                _db.RecountedTo[claimId] = left[limit - 1];
+                return Task.FromResult<AttestationRecount?>(new AttestationRecount(limit, null));
+            }
+
+            _db.RecountedTo.Remove(claimId);
+            return Task.FromResult<AttestationRecount?>(new AttestationRecount(left.Length, Counts(claimId).Reports));
+        }
+    }
 
     private AttesterState Decided((QxId, QxId) key, bool counted, long generation) =>
         _db.AttesterStates.GetValueOrDefault(key)?.Decide(counted, generation) ?? new AttesterState(null, null, counted, generation, false);

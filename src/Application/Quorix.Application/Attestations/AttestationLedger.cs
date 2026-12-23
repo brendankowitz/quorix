@@ -104,20 +104,32 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
-    /// official <paramref name="verdict"/>, and decides each from its standing now. The first page repairs what is derived
-    /// about the whole claim before its decisions, which are refused on damaged rows; it does so for a claim without reports
-    /// too, where damage would refuse the first one. Returns the number read and the next page's token.
+    /// One step of the aggregates rebuild's repair of what is derived about the whole claim, which the decisions of its
+    /// attesters (<see cref="RebuildAsync"/>) need first: they are refused on damaged rows. A claim without reports is
+    /// repaired too, where damage would refuse the first one. For an official <paramref name="verdict"/> it also closes the
+    /// claim. Call it until it gives the claim's number of reports; the store keeps where it is.
     /// </summary>
-    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, int limit, string? continuationToken, CancellationToken cancellationToken)
+    /// <exception cref="InvalidOperationException">Other writes to the claim kept winning; run it again.</exception>
+    public async Task<AttestationRecount> RecountAsync(QxId claimId, ClaimResolution? verdict, int limit, CancellationToken cancellationToken)
+    {
+        if (verdict is not null && IsOfficial(verdict))
+        {
+            await attestations.CloseAsync(claimId, cancellationToken);
+        }
+
+        return await attestations.RecountAsync(claimId, limit, standing.CountedAsync, cancellationToken)
+            ?? throw new InvalidOperationException($"The attestations of claim {claimId} kept changing while they were recounted.");
+    }
+
+    /// <summary>
+    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
+    /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
+    /// decides each from its standing now. Returns the number read and the next page's token.
+    /// </summary>
+    public async Task<(int Read, string? Next)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
-        if (official && continuationToken is null)
-        {
-            await attestations.CloseAsync(claim.Id, cancellationToken);
-        }
-
         Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
         foreach (AttestationRecord record in page.Items)
         {
@@ -129,12 +141,7 @@ public sealed partial class AttestationLedger(
             }
         }
 
-        if (continuationToken is null && !await attestations.RecountAsync(claim.Id, standing.CountedAsync, cancellationToken))
-        {
-            throw new InvalidOperationException($"The attestations of claim {claim.Id} kept changing while they were recounted.");
-        }
-
-        foreach (AttestationRecord record in page.Items)
+        foreach (AttestationRecord record in decide ? page.Items : [])
         {
             await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
         }

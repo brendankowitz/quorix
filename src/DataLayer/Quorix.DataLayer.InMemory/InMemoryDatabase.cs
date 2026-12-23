@@ -204,6 +204,9 @@ public sealed class InMemoryDatabase
     /// <summary>What is derived about each attester of a claim, the input of the counts.</summary>
     internal Dictionary<(QxId Claim, QxId Agent), AttesterState> AttesterStates { get; } = [];
 
+    /// <summary>The last attester counted by each recount of a claim that is not finished.</summary>
+    internal Dictionary<QxId, QxId> RecountedTo { get; } = [];
+
     /// <summary>Claims an official result closed to attestations.</summary>
     internal HashSet<QxId> ClosedClaims { get; } = [];
 

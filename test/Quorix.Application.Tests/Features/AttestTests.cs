@@ -928,6 +928,62 @@ public sealed class AttestTests
         (await host.Attestations.ListByAgentAsync(wrong, 10, null, Ct)).Items.ShouldBe([s.Claim.Id], "a listing that was there stays one row");
     }
 
+    [Theory]
+    [InlineData(1, 500)]
+    [InlineData(3, 500)]
+    [InlineData(2_000, 2)]
+    [InlineData(5, 3)]
+    public async Task GivenMoreAttestersThanOneRunMayRead_WhenTheRebuildRunsUntilItIsFinished_ThenNoRunPassesItsBoundsAndTheResultIsThatOfOneRun(int maxItems, int maxPages)
+    {
+        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs.
+        TestHost host = new(b => b.RegisterInstance(new RebuildLimits(maxItems, maxPages, 1_000)));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
+        QxId open = s.Thesis.Claims[1].Id;
+        List<QxId> agents = [];
+        for (int i = 0; i < 7; i++)
+        {
+            (QxId agent, _) = await s.AttesterAsync(i < 4 ? s.Confirming() : s.Disputing());
+            (await host.SendAsync(new Attest(agent, open, AttestAction.Attest, i < 5 ? s.Confirming() : s.Disputing()))).IsSuccess.ShouldBeTrue();
+            agents.Add(agent);
+        }
+
+        (QxId late, _) = await host.SeedAgentAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, agents[0]));
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        int runs = 0;
+        bool finished = false;
+        List<(int Pages, int Largest)> read = [];
+        while (!finished)
+        {
+            host.Attestations.PageLimits.Clear();
+            QxResult<JobRun> result = await host.SendAsync(new RebuildAggregates());
+            result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+            finished = result.Value.Finished;
+            read.Add((host.Attestations.PageLimits.Count, host.Attestations.PageLimits.DefaultIfEmpty().Max()));
+            (++runs).ShouldBeLessThan(200);
+            if (runs == 4)
+            {
+                await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+                (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+            }
+        }
+
+        // Assert: every page is one of the run's, and none asks for more than the items the run may still do.
+        runs.ShouldBeGreaterThan(4);
+        read.ShouldAllBe(r => r.Pages < maxPages && r.Largest <= maxItems);
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 3, 7, true));
+        (await host.Attestations.GetCountsAsync(open, Ct)).ShouldBe(new AttestationCounts(5, 2, 8, false));
+        for (int i = 0; i < agents.Count; i++)
+        {
+            (await host.AttestationAccuracy.GetAsync(agents[i], Ct)).ShouldBe(new AttestationAccuracy(1, i < 4 ? 1 : 0));
+        }
+    }
+
     [Fact]
     public async Task GivenAClaimWhoseCountsCannotBeCorrected_WhenTheAggregatesAreRebuilt_ThenOnlyThatClaimIsLeftAndTheRunFinishes()
     {

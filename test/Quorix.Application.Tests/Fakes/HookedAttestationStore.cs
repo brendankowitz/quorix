@@ -112,19 +112,26 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) => inner.GetAsync(claimId, agentId, cancellationToken);
 
-    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        claimId == EmptyFirstPageOf && continuationToken is null
+    /// <summary>The most items each page of a claim's histories and each step of a recount could hold, in the order they were asked for.</summary>
+    public List<int> PageLimits { get; } = [];
+
+    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        PageLimits.Add(limit);
+        return claimId == EmptyFirstPageOf && continuationToken is null
             ? Task.FromResult(new Page<AttestationRecord>([], EmptyPageToken))
             : inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
+    }
 
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListByAgentAsync(agentId, limit, continuationToken, cancellationToken);
 
-    public async Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
+    public async Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
+        PageLimits.Add(limit);
         if (claimId == NeverRecounted)
         {
-            return false;
+            return null;
         }
 
         if (LostDecisionOf is { } lost)
@@ -134,7 +141,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         }
 
         Damaged = Damaged == claimId ? null : Damaged;
-        return await inner.RecountAsync(claimId, standing, cancellationToken);
+        return await inner.RecountAsync(claimId, limit, standing, cancellationToken);
     }
 
     private void ThrowIfDamaged(QxId claimId)
