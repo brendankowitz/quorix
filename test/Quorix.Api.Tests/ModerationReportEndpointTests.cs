@@ -190,7 +190,7 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
 
         // Assert
         reportCase["content"]!.AsArray().Select(c => ((string)c!["field"]!, (string)c["text"]!)).ShouldBe([("symbol", "ASX:WOW"), ("name", "Woolworths Group")]);
-        ((int)reportCase["also_hides"]!["theses"]!, (bool)reportCase["also_hides"]!["or_more"]!).ShouldBe((1, false));
+        ((bool)reportCase["hides_theses"]!).ShouldBeTrue();
         removed.StatusCode.ShouldBe(HttpStatusCode.OK, await removed.Content.ReadAsStringAsync(Ct));
         before.ShouldContain(body => body.Contains("WOW", StringComparison.Ordinal));
         after.ShouldAllBe(body => !body.Contains("WOW", StringComparison.OrdinalIgnoreCase) && !body.Contains("Woolworths", StringComparison.OrdinalIgnoreCase));

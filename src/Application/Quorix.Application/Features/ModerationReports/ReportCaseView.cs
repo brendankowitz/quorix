@@ -57,14 +57,12 @@ public sealed record ReportCaseView(
     bool ReportsLinked,
     ReportDecision? Decision)
 {
-    /// <summary>For a reported instrument: the theses on it, which removing it hides too. Null for every other target.</summary>
-    public RemovalReach? AlsoHides { get; init; }
+    /// <summary>
+    /// True for a reported instrument whose removal also hides its page and every thesis on it. False for every other
+    /// target, and for an instrument the catalog has added since, which a removal of the proposal does not touch.
+    /// </summary>
+    public bool HidesTheses { get; init; }
 }
-
-/// <summary>What else a removal hides: the theses on a reported instrument, counted up to <see cref="ListReportCasesHandler.MaxThesesCounted"/>.</summary>
-/// <param name="Theses">Theses on the instrument that readers can list now.</param>
-/// <param name="OrMore">True when the count stopped at the bound, so there may be more.</param>
-public sealed record RemovalReach(int Theses, bool OrMore);
 
 /// <summary>One page of the moderation queue.</summary>
 /// <param name="Cases">The cases this moderator may decide.</param>

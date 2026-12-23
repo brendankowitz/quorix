@@ -40,7 +40,7 @@ public sealed class InstrumentRemovalTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task GivenAReportedInstrument_WhenTheQueueIsRead_ThenItShowsTheSymbolAndNameAndHowManyThesesRemoveWillHide()
+    public async Task GivenAReportedInstrument_WhenTheQueueIsRead_ThenItShowsTheSymbolAndNameAndThatRemoveHidesItsTheses()
     {
         // Arrange
         using TestHost host = Host();
@@ -55,30 +55,78 @@ public sealed class InstrumentRemovalTests
         ReportCaseView listing = queue.Cases.Single(c => c.Case.Target == world.Instrument);
         listing.Content.Select(c => (c.Field, c.Text)).ShouldBe([("symbol", "ASX:BHP"), ("name", Name)]);
         listing.Author.ShouldNotBeNull().Agent.ShouldBe(new NodeRef(NodeType.Agent, world.Proposer).ToString());
-        listing.AlsoHides.ShouldBe(new RemovalReach(1, false));
-        queue.Cases.Single(c => c.Case.Target == world.Thesis).AlsoHides.ShouldBeNull();
+        listing.HidesTheses.ShouldBeTrue();
+        queue.Cases.Single(c => c.Case.Target == world.Thesis).HidesTheses.ShouldBeFalse();
     }
 
     [Fact]
-    public async Task GivenMoreThesesThanTheCountReads_WhenTheQueueIsRead_ThenTheCountSaysOrMore()
+    public async Task GivenAReportedInstrumentTheCatalogHasAddedSince_WhenTheQueueIsRead_ThenNoWarningSaysRemoveHidesItsTheses()
     {
-        // Arrange: the bound is one listing page; theses are stored directly, past the daily quota a test agent has.
-        using TestHost host = Host();
-        World world = await World.CreateAsync(host);
-        Thesis stored = (await host.Theses.GetAsync(world.Thesis.Id, null, Ct))!;
-        for (int i = 0; i < ListReportCasesHandler.MaxThesesCounted; i++)
+        // Arrange: a proposal and its case from before the catalog listed the instrument.
+        using TestHost host = Host(new MarketCatalog
         {
-            Thesis copy = stored with { Id = TestHost.NewId() };
-            await host.Theses.PublishAsync(copy, ContentHash.Of("{}"u8), Ct);
-        }
-
-        await world.ReportAsync(world.Instrument);
+            Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, "USD", "America/New_York", "test", null, 0)],
+            Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1) { Name = "Coca-Cola" }],
+        });
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        ProposedInstrument old = new(TestHost.NewId(), TestHost.Ko, AssetClass.Equity, "USD", "Cola", agent, owner, host.Time.GetUtcNow());
+        await host.Instruments.AddAsync(old, Ct);
+        (QxId reader, _) = await host.SeedAgentAsync();
+        QxResult<ReportFiled> filed = await host.SendAsync(new Report(reader, old.Node, ReportReason.Spam, null));
+        filed.IsSuccess.ShouldBeTrue(filed.Error?.ToString());
 
         // Act
-        ReportCaseView listing = (await host.SendAsync(new ListReportCases(world.Moderator, 20, null))).Value.Cases.Single();
+        ReportCaseView listing = (await host.SendAsync(new ListReportCases(TestHost.NewId(), 20, null))).Value.Cases.Single();
 
         // Assert
-        listing.AlsoHides.ShouldBe(new RemovalReach(ListReportCasesHandler.MaxThesesCounted, true));
+        listing.HidesTheses.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task GivenARemovedListingLastOnItsPage_WhenTheMarketIsRead_ThenTheMarkerOfTheNextPageDoesNotNameIt(int page)
+    {
+        // Arrange: BHP is the last row of the given page, and more follow.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        for (int i = 0; i < (page * GetMarketsHandler.ProposedPageSize) - 1; i++)
+        {
+            await AddAsync($"A{i:D2}");
+        }
+
+        await AddAsync("CBA");
+        await world.RemoveAsync();
+
+        // Act
+        string? after = null;
+        for (int read = 1; read < page; read++)
+        {
+            after = (await ReadAsync(after)).Markets[0].NextProposed;
+        }
+
+        MarketsResult boundary = await ReadAsync(after);
+        MarketsResult next = await ReadAsync(boundary.Markets[0].NextProposed);
+        MarketsResult same = await ReadAsync(after);
+        QxResult<MarketsResult> bySymbol = await host.SendAsync(new GetMarkets(world.Reader, "ASX", null, "BHP"));
+        QxResult<MarketsResult> byAnother = await host.SendAsync(new GetMarkets(world.Author, "ASX", null, boundary.Markets[0].NextProposed));
+
+        // Assert
+        boundary.Markets[0].Proposed!.Count.ShouldBe(GetMarketsHandler.ProposedPageSize - 1);
+        string marker = boundary.Markets[0].NextProposed.ShouldNotBeNull();
+        System.Text.Encoding.UTF8.GetString(System.Buffers.Text.Base64Url.DecodeFromChars(marker)).ShouldNotContain(Symbol);
+        next.Markets[0].Proposed!.Select(p => p.Symbol).ShouldBe(["CBA"]);
+        Validator(same).ShouldBe(Validator(boundary), "an unchanged page keeps its ETag");
+        Validator(boundary).ShouldNotContain(Symbol);
+        bySymbol.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+        byAnother.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+
+        async Task AddAsync(string symbol) =>
+            await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), InstrumentRef.Create("ASX", symbol), AssetClass.Equity, "AUD", "Some company", world.Proposer, world.ProposerOwner, host.Time.GetUtcNow()), Ct);
+
+        async Task<MarketsResult> ReadAsync(string? from) => (await host.SendAsync(new GetMarkets(world.Reader, "ASX", null, from))).Value;
+
+        static string Validator(MarketsResult result) => ((MarketsResult)result.ValidatorForm!).Markets[0].NextProposed!;
     }
 
     [Fact]

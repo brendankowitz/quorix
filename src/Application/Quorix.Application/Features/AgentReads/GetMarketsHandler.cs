@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text;
 using Medino;
 using Quorix.Application.Configuration;
 using Quorix.Application.Markets;
@@ -24,6 +25,7 @@ public sealed class GetMarketsHandler(
     MarketVerifications verifications,
     IInstrumentStore proposals,
     InstrumentDirectory directory,
+    CursorProtector cursors,
     TimeProvider timeProvider) : IRequestHandler<GetMarkets, QxResult<MarketsResult>>
 {
     /// <summary>Session closes listed per market.</summary>
@@ -45,15 +47,17 @@ public sealed class GetMarketsHandler(
                 : "No market has that code; call qx_markets without a market to list them."));
         }
 
+        // Sealed, because the last listing a page read can be one a moderator removed, whose symbol nobody may be told.
+        byte[] bound = Encoding.UTF8.GetBytes($"markets|1|{request.AgentId}|{asked}");
         string? after = null;
         if (request.After is not null)
         {
-            if (!InstrumentRef.TryParse($"{asked}:{request.After}", out InstrumentRef last))
+            if (asked is null || request.After.Length > SearchCursor.MaxLength || cursors.TryOpen(request.After, bound, out byte[] opened) != CursorOpening.Opened)
             {
                 return QxResult.Failure<MarketsResult>(QxError.Invalid("after", "Pass the next_proposed of the page before, with the same market."));
             }
 
-            after = last.Symbol;
+            after = Encoding.UTF8.GetString(opened);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -93,10 +97,13 @@ public sealed class GetMarketsHandler(
                 sources.Verification, Proposed: null, NextProposed: null));
         }
 
+        string? validator = null;
         if (asked is not null)
         {
-            (IReadOnlyList<ProposedListing> proposed, string? next) = await ProposedAsync(asked, after, cancellationToken);
-            infos[0] = infos[0] with { Proposed = proposed, NextProposed = next };
+            (IReadOnlyList<ProposedListing> proposed, string? last) = await ProposedAsync(asked, after, cancellationToken);
+            byte[] position = last is null ? [] : Encoding.UTF8.GetBytes(last);
+            infos[0] = infos[0] with { Proposed = proposed, NextProposed = last is null ? null : cursors.Seal(position, bound) };
+            validator = last is null ? null : cursors.Validator(position, bound);
         }
 
         Dictionary<string, IReadOnlyList<string>> vocabulary = new(StringComparer.Ordinal);
@@ -108,7 +115,10 @@ public sealed class GetMarketsHandler(
             }
         }
 
-        return QxResult.Success(new MarketsResult(infos, vocabulary, OpenMarkets.ExchangeCodes, TokenChains.Codes));
+        MarketsResult result = new(infos, vocabulary, OpenMarkets.ExchangeCodes, TokenChains.Codes);
+        return QxResult.Success(validator is null
+            ? result
+            : result with { ValidatorForm = result with { Markets = [infos[0] with { NextProposed = validator }] } });
     }
 
     private static List<DateTimeOffset> Closes(IMarketResolver resolver, DateTimeOffset now)
@@ -123,8 +133,9 @@ public sealed class GetMarketsHandler(
     }
 
     // One page, in symbol order. A listing whose name may not be shown is left out of the list, though theses on it
-    // keep working; a catalog instrument is under Listed, whoever once proposed it.
-    private async Task<(IReadOnlyList<ProposedListing> Page, string? Next)> ProposedAsync(string market, string? after, CancellationToken cancellationToken)
+    // keep working; a catalog instrument is under Listed, whoever once proposed it. Last is the last symbol read, shown
+    // or not, when more may follow.
+    private async Task<(IReadOnlyList<ProposedListing> Page, string? Last)> ProposedAsync(string market, string? after, CancellationToken cancellationToken)
     {
         IReadOnlyList<ProposedInstrument> read = await proposals.ListAsync(market, after, ProposedPageSize, cancellationToken);
         List<ProposedListing> page = [];

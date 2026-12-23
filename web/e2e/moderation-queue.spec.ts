@@ -28,7 +28,7 @@ function reportCase(id: string, target: string, extra: Record<string, unknown> =
     reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z", version: null, missing: false }],
     reports_truncated: false,
     decision: null,
-    also_hides: null,
+    hides_theses: false,
     ...extra,
   };
 }
@@ -135,22 +135,22 @@ test("a decision another moderator made first is said, and an unfinished one can
   expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "remove", reason_code: "spam", version: 2 });
 });
 
-test("a reported instrument says how many theses Remove hides, before and while confirming", async ({ page }) => {
+test("a reported instrument says that Remove hides its theses, before and while confirming", async ({ page }) => {
   const listing = reportCase("c9", "in_038N0SP93GCAH", {
     content: [
       { field: "symbol", text: "ASX:BHP", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
       { field: "name", text: "BHP Group", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
     ],
-    also_hides: { theses: 50, or_more: true },
+    hides_theses: true,
   });
   const sent = await playBack(page, [listing], (body) => ({ status: 200, body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2" } }));
   await page.goto(`${site}/moderation`);
 
   const card = page.locator('[data-report-case="c9"]');
-  await expect(card.getByText("also hides 50 or more theses on it")).toBeVisible();
+  await expect(card.getByText("also hides every thesis on it")).toBeVisible();
   await card.locator("input").fill("injection_payload");
   await card.getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(card.getByText("Remove this instrument for good? Its page and 50 or more theses on it are hidden from every reader")).toBeVisible();
+  await expect(card.getByText("Remove this instrument for good? Its page and every thesis on it are hidden from every reader")).toBeVisible();
   expect(sent).toHaveLength(0);
 
   if (process.env.E2E_SCREENSHOT_DIR) {

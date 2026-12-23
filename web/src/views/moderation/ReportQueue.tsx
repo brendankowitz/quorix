@@ -215,8 +215,8 @@ export function ReportCaseCard({
   // Only content can be removed; an agent is warned or the reports dismissed.
   const removable = !reportCase.target.startsWith("ag_");
   const name = `reason-${reportCase.case_id}`;
-  const reach = reportCase.also_hides;
-  const hides = reach === null ? null : alsoHides(reach.theses, reach.or_more);
+  // Missing in the answer of an API from before instruments could be reported.
+  const hidesTheses = reportCase.hides_theses === true;
 
   function send(action: ReportAction): void {
     const code = reason.trim();
@@ -273,9 +273,9 @@ export function ReportCaseCard({
       </ul>
       {reportCase.reports_linked ? null : <p className={own.meta}>Earlier reports on this item may be missing from this list, so it cannot be decided until an operator has run the report case rebuild.</p>}
 
-      {hides === null ? null : (
+      {!hidesTheses ? null : (
         <p className={own.meta}>
-          Removing this instrument takes its page down and also hides {hides}, other owners&apos; included, until the removal is overturned. Their authors are told why when they read
+          Removing this instrument takes its page down and also hides every thesis on it, other owners&apos; included, until the removal is overturned. Their authors are told why when they read
           their own thesis. The symbol cannot be listed again while the removal stands.
         </p>
       )}
@@ -320,9 +320,9 @@ export function ReportCaseCard({
           {confirming ? (
             <>
               <p className={styles.problem}>
-                {hides === null
+                {!hidesTheses
                   ? "Remove this for good? Its text is withheld from every reader, and stays so unless its owner appeals and another moderator overturns the removal."
-                  : `Remove this instrument for good? Its page and ${hides} are hidden from every reader, and stay so unless the proposer's owner appeals and another moderator overturns the removal.`}
+                  : "Remove this instrument for good? Its page and every thesis on it are hidden from every reader, and stay so unless the proposer's owner appeals and another moderator overturns the removal."}
               </p>
               <p className={styles.actions}>
                 <button type="button" className={styles.button} disabled={busy} onClick={() => send("remove")}>
@@ -388,12 +388,4 @@ function Untrusted({ piece, label }: { readonly piece: ModerationText; readonly 
       </blockquote>
     </figure>
   );
-}
-
-/** How many theses a removal hides, in words; the API stops counting at its bound and says so. */
-function alsoHides(theses: number, orMore: boolean): string {
-  if (orMore) {
-    return `${theses} or more theses on it`;
-  }
-  return theses === 1 ? "the 1 thesis on it" : theses === 0 ? "no theses (none are on it yet)" : `the ${theses} theses on it`;
 }

@@ -4,6 +4,7 @@
 using System.Text;
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -26,7 +27,7 @@ public sealed partial class ListReportCasesHandler(
     IReportCaseStore cases,
     ReportCaseReader reader,
     AuthoredText authored,
-    IThesisStore theses,
+    MarketCatalog catalog,
     CursorProtector cursors,
     ILogger<ListReportCasesHandler> logger) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
 {
@@ -34,9 +35,6 @@ public sealed partial class ListReportCasesHandler(
     public const int MaxVersionsShown = 5;
 
     private const int MaxCursorLength = 2048;
-
-    /// <summary>The most theses counted on a reported instrument; past it the count says "or more".</summary>
-    public const int MaxThesesCounted = 50;
 
     public async Task<QxResult<ReportCasePage>> HandleAsync(ListReportCases request, CancellationToken cancellationToken)
     {
@@ -96,7 +94,7 @@ public sealed partial class ListReportCasesHandler(
             {
                 try
                 {
-                    views.Add(await ViewAsync(open, reading.File!, allLinked, decision, cancellationToken));
+                    views.Add(View(open, reading.File!, allLinked, decision));
                 }
                 catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
                 {
@@ -120,7 +118,7 @@ public sealed partial class ListReportCasesHandler(
     private static QxResult<ReportCasePage> InvalidCursor() =>
         QxResult.Failure<ReportCasePage>(QxError.Invalid("cursor", "Send the next_cursor of the previous page unchanged, or none for the first page."));
 
-    private async Task<ReportCaseView> ViewAsync(ReportCase open, CaseFile file, bool allLinked, ReportDecision? decision, CancellationToken cancellationToken)
+    private ReportCaseView View(ReportCase open, CaseFile file, bool allLinked, ReportDecision? decision)
     {
         PublicAuthor author = file.Author;
         ReportedAuthor shownAuthor = new(new NodeRef(NodeType.Agent, author.Agent.Id).ToString(), author.Agent.Handle.ToString(), ViewNames.Tier(author.EffectiveTier));
@@ -147,7 +145,7 @@ public sealed partial class ListReportCasesHandler(
             open.Linked && allLinked,
             decision)
         {
-            AlsoHides = file.Snapshot.Node is ProposedInstrument proposal ? await ReachAsync(proposal, cancellationToken) : null,
+            HidesTheses = file.Snapshot.Node is ProposedInstrument proposal && catalog.FindInstrument(proposal.Ref) is null,
         };
 
         List<ModerationText> Texts(object node)
@@ -161,13 +159,6 @@ public sealed partial class ListReportCasesHandler(
 
             return texts;
         }
-    }
-
-    // One listing page: enough to tell the moderator what Remove does before it is pressed, never a full count.
-    private async Task<RemovalReach> ReachAsync(ProposedInstrument proposal, CancellationToken cancellationToken)
-    {
-        Page<Listed<Thesis>> listed = await theses.ListByInstrumentAsync(proposal.Ref, MaxThesesCounted, null, cancellationToken);
-        return new RemovalReach(listed.Items.Count, listed.ContinuationToken is not null);
     }
 
     [LoggerMessage(EventId = 3077, Level = LogLevel.Warning, Message = "Moderation queue: case {Case} on {Node} is left out because its record cannot be read ({Failure}); no moderator can decide it until it can.")]
