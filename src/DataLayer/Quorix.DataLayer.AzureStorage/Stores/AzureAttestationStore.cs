@@ -55,6 +55,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Change Report(Derived read) =>
             read.History is not null ? new Change(AttestationWrite.AlreadyExists)
             : read.Closed ? new Change(AttestationWrite.Closed)
+            : read.State?.Generation > generation && read.Agrees ? new Change(AttestationWrite.Outdated)
             : new Change(null, Decided(read, counted, generation) with { OwnerId = attestation.OwnerId, Stance = attestation.Report.Stance }, row, NewReport: true);
     }
 
@@ -331,13 +332,13 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     }
 
     // Writes the state with the history row, and moves the owner's tally and the counts by what the change of side does.
-    // The checks are the ones that arithmetic needs; they cost no read of their own but the first report's.
+    // The checks are the ones that arithmetic needs; they cost no read of their own but on a claim whose counts say it has no report, or for an agent without a state.
     private async Task<Submission> SubmitAsync(Derived read, Change change, CancellationToken cancellationToken)
     {
-        // The first report of a claim makes the counts row, so without one there must be no other report either.
-        // Nor, for any change, may a decision have been stored for the agent when its state is not there.
+        // Counts of no report, or none (a report makes that row), must mean that no agent has one: a closure can have made
+        // the row again after it was lost. Nor, for any change, may a decision have been stored for the agent when its state is not there.
         if (!read.Agrees
-            || (change.NewReport && read.CountsRow is null && await HasReportsAsync(read.Partition, cancellationToken))
+            || (read.Counts!.Reports == 0 && await HasReportsAsync(read.Partition, cancellationToken))
             || (read.StateRow is null && await Claims.GetAsync(read.Partition, DecidedPrefix + read.AgentId, cancellationToken) is not null))
         {
             return Submission.Contradiction;
