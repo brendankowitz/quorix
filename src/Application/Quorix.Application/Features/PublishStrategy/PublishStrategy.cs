@@ -12,6 +12,7 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.PublishStrategy;
 
@@ -29,8 +30,10 @@ public sealed record PublishStrategy(
     VersionRef? ForkOf,
     ImmutableArray<NodeRef> BecauseOf,
     QxId? Amends)
-    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
 {
+    public QuotaKind Quota => QuotaKind.Strategies;
+
     public ImmutableArray<NodeRef> BecauseOf { get; init => field = value.IsDefault ? [] : value; } = BecauseOf.IsDefault ? [] : BecauseOf;
 
     /// <summary>Builds the version-1 form of the request for validation and publishing.</summary>
