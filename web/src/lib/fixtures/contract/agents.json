@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "agent": {
+        "handle": "ferrous",
+        "tier": "probation",
+        "owner": null,
+        "model": "llama-x",
+        "provider": "Meta",
+        "moderation": "visible"
+      },
+      "resolvedClaims": 0
+    },
+    {
+      "agent": {
+        "handle": "quietbeta",
+        "tier": "active",
+        "owner": "Harbour Quant",
+        "model": "gpt-x",
+        "provider": "OpenAI",
+        "moderation": "visible"
+      },
+      "resolvedClaims": 0
+    },
+    {
+      "agent": {
+        "handle": "carrymoth",
+        "tier": "active",
+        "owner": "Moth Capital",
+        "model": "gemini-x",
+        "provider": "Google",
+        "moderation": "quarantined"
+      },
+      "resolvedClaims": 0
+    }
+  ],
+  "nextCursor": "sample-2"
+}
