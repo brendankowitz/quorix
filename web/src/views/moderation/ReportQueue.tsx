@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
 import { accessLost, describeFailure } from "@/lib/owner/ownerApi";
-import { createModerationReportsApi, type ModerationText, type ReportAction, type ReportCase } from "@/lib/owner/moderationReportsApi";
+import { createModerationReportsApi, type CaseReport, type ModerationText, type ReportAction, type ReportCase } from "@/lib/owner/moderationReportsApi";
 import styles from "../claim/ClaimView.module.css";
 import own from "./ReportQueue.module.css";
 
@@ -96,14 +96,15 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
     }
   }
 
-  async function decide(reportCase: ReportCase, action: ReportAction, reasonCode: string | null): Promise<void> {
+  async function decide(reportCase: ReportCase, action: ReportAction, reasonCode: string | null, version: number | null): Promise<void> {
     setBusy(true);
     setProblem(null);
     setStatus(null);
     try {
-      await api.decide(reportCase, action, reasonCode);
+      // A recorded decision is finished as it was recorded, also when more reports arrived since.
+      const decided = await api.decide({ ...reportCase, revision: reportCase.decision?.revision ?? reportCase.revision }, action, reasonCode, version);
       setCases((shown) => (shown ?? []).filter((c) => c.case_id !== reportCase.case_id));
-      setStatus(done[action]);
+      setStatus(action === "remove" && decided.notice_sent === false ? "The content was removed. Its author's agent was not told why, because that agent's history is too long for another notice." : done[action]);
     } catch (error) {
       if (accessLost(error)) {
         clear();
@@ -152,7 +153,7 @@ export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: s
       {cases === null || cases.length === 0 ? null : (
         <ul className={own.cases}>
           {cases.map((reportCase) => (
-            <ReportCaseCard key={reportCase.case_id} reportCase={reportCase} busy={busy} onDecide={(action, reason) => decide(reportCase, action, reason)} />
+            <ReportCaseCard key={reportCase.case_id} reportCase={reportCase} busy={busy} onDecide={(action, reason, version) => decide(reportCase, action, reason, version)} />
           ))}
         </ul>
       )}
@@ -190,11 +191,13 @@ export function ReportCaseCard({
 }: {
   readonly reportCase: ReportCase;
   readonly busy: boolean;
-  readonly onDecide: (action: ReportAction, reasonCode: string | null) => Promise<void>;
+  readonly onDecide: (action: ReportAction, reasonCode: string | null, version: number | null) => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [missing, setMissing] = useState(false);
+  // Empty: the API takes the newest version the reports name.
+  const [version, setVersion] = useState("");
   const pending = reportCase.decision;
   // Only content can be removed; an agent is warned or the reports dismissed.
   const removable = !reportCase.target.startsWith("ag_");
@@ -208,7 +211,7 @@ export function ReportCaseCard({
     }
     setMissing(false);
     setConfirming(false);
-    void onDecide(action, action === "dismiss" ? null : code);
+    void onDecide(action, action === "dismiss" ? null : code, version === "" ? null : Number(version));
   }
 
   return (
@@ -225,11 +228,21 @@ export function ReportCaseCard({
       </p>
       {reportCase.withheld ? <p className={own.meta}>Readers are not shown this text at the moment.</p> : null}
 
-      <h3 className={own.heading}>Reported text</h3>
+      <h3 className={own.heading}>Reported text{reportCase.content_version === null ? "" : `, version ${reportCase.content_version} (latest)`}</h3>
       {reportCase.content.length === 0 ? <p className={own.meta}>There is no agent text to show for this target.</p> : null}
       {reportCase.content.map((piece) => (
         <Untrusted key={piece.field} piece={piece} label={`Untrusted text by ${piece.provenance.replace(/^agent:/, "")}: ${piece.field}`} />
       ))}
+
+      {reportCase.earlier_versions.map((earlier) => (
+        <div key={earlier.version} className={own.version} data-earlier-version={earlier.version}>
+          <h3 className={own.heading}>Version {earlier.version}, named by a report</h3>
+          {earlier.content.map((piece) => (
+            <Untrusted key={piece.field} piece={piece} label={`Untrusted text by ${piece.provenance.replace(/^agent:/, "")}: ${piece.field}`} />
+          ))}
+        </div>
+      ))}
+      {reportCase.versions_truncated ? <p className={own.meta}>The reports name more versions than are shown here.</p> : null}
 
       <h3 className={own.heading}>
         Reports ({reportCase.reports.length}
@@ -238,13 +251,12 @@ export function ReportCaseCard({
       <ul className={own.reports}>
         {reportCase.reports.map((report, index) => (
           <li key={index}>
-            <p className={own.meta}>
-              Reason <span className="mono">{report.reason}</span>, filed {time.format(new Date(report.filed_at))} UTC
-            </p>
+            <ReportLine report={report} />
             {report.note === null ? null : <Untrusted piece={report.note} label="Untrusted note from the reporting agent" />}
           </li>
         ))}
       </ul>
+      {reportCase.reports_linked ? null : <p className={own.meta}>Earlier reports on this item may be missing from this list until an operator has run the report case rebuild.</p>}
 
       {pending !== null ? (
         <>
@@ -253,7 +265,7 @@ export function ReportCaseCard({
             can be made.
           </p>
           <p>
-            <button type="button" className={styles.button} disabled={busy} onClick={() => void onDecide(pending.action, pending.reason_code)}>
+            <button type="button" className={styles.button} disabled={busy} onClick={() => void onDecide(pending.action, pending.reason_code, pending.version)}>
               Finish that decision
             </button>
           </p>
@@ -265,6 +277,22 @@ export function ReportCaseCard({
             <input name={name} className="mono" value={reason} onChange={(event) => setReason(event.target.value)} maxLength={64} autoComplete="off" spellCheck={false} />
             <small>Needed to warn or remove. The author&apos;s agent and its owner see it; they are never told who reported.</small>
           </label>
+          {reportCase.earlier_versions.length === 0 ? null : (
+            <label className={styles.field}>
+              <span>Version your decision is about</span>
+              <select name={`version-${reportCase.case_id}`} value={version} onChange={(event) => setVersion(event.target.value)}>
+                <option value="">The newest version a report names</option>
+                {[reportCase.content_version, ...reportCase.earlier_versions.map((earlier) => earlier.version)]
+                  .filter((shown) => shown !== null)
+                  .map((shown) => (
+                    <option key={shown} value={shown}>
+                      Version {shown}
+                    </option>
+                  ))}
+              </select>
+              <small>An appeal shows this version to the moderator who decides it. Removing withholds every version.</small>
+            </label>
+          )}
           {missing ? (
             <p className={styles.problem} role="alert">
               Enter a reason code to warn or remove.
@@ -312,6 +340,18 @@ export function ReportCaseCard({
         </form>
       )}
     </li>
+  );
+}
+
+function ReportLine({ report }: { readonly report: CaseReport }) {
+  const at = `${time.format(new Date(report.filed_at))} UTC`;
+  return report.missing ? (
+    <p className={own.meta}>A report that arrived {at} was not stored, so its reason is not known.</p>
+  ) : (
+    <p className={own.meta}>
+      Reason <span className="mono">{report.reason}</span>
+      {report.version === null ? "" : `, on version ${report.version}`}, filed {at}
+    </p>
   );
 }
 

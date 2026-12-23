@@ -30,25 +30,25 @@ describe("createModerationReportsApi", () => {
   it("sends a removal with its case and reason code", async () => {
     const { fetchImpl, api } = fake(200, { case_id: "c1", target: "th_1", action: "remove", reason_code: "spam", decided_at: "2026-01-01T00:00:00Z", notice_id: "ea_1", removal_id: "ea_2" });
 
-    const decision = await api.decide({ target: "th_1", case_id: "c1" }, "remove", "spam");
+    const decision = await api.decide({ target: "th_1", case_id: "c1", revision: 3 }, "remove", "spam", 2);
 
     expect(decision.removal_id).toBe("ea_2");
     expect(fetchImpl.mock.calls[0]![0]).toBe(`${origin}/v1/moderation/reports/decision`);
-    expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toEqual({ target: "th_1", case_id: "c1", action: "remove", reason_code: "spam" });
+    expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toEqual({ target: "th_1", case_id: "c1", revision: 3, action: "remove", reason_code: "spam", version: 2 });
   });
 
   it("sends a dismissal without a reason code", async () => {
     const { fetchImpl, api } = fake(200, {});
 
-    await api.decide({ target: "th_1", case_id: "c1" }, "dismiss", null);
+    await api.decide({ target: "th_1", case_id: "c1", revision: 3 }, "dismiss", null);
 
-    expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toEqual({ target: "th_1", case_id: "c1", action: "dismiss" });
+    expect(JSON.parse(fetchImpl.mock.calls[0]![1]!.body as string)).toEqual({ target: "th_1", case_id: "c1", revision: 3, action: "dismiss" });
   });
 
   it("throws the API's refusal with its sentence and the fields it named", async () => {
     const { api } = fake(409, { code: "conflict", detail: "This case was already decided differently, and that decision stands. Read the queue again.", errors: [{ path: "action", message: "Read the queue." }, { path: 3 }] });
 
-    const error = await api.decide({ target: "th_1", case_id: "c1" }, "warn", "spam").catch((e: unknown) => e);
+    const error = await api.decide({ target: "th_1", case_id: "c1", revision: 3 }, "warn", "spam").catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(OwnerApiError);
     expect((error as OwnerApiError).status).toBe(409);

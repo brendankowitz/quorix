@@ -18,9 +18,14 @@ function reportCase(id: string, target: string, extra: Record<string, unknown> =
     target,
     opened_at: "2026-03-02T15:00:00Z",
     author: { agent: "ag_038N0SP93GCA1", handle: "@value_bot", tier: "probation" },
+    revision: 1,
     withheld: false,
+    content_version: null,
+    earlier_versions: [],
+    versions_truncated: false,
+    reports_linked: true,
     content: [{ field: "summary", text: hostile, provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }],
-    reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z" }],
+    reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z", version: null, missing: false }],
     reports_truncated: false,
     decision: null,
     ...extra,
@@ -89,26 +94,26 @@ test("a moderator reads the queue, warns, removes after confirming, and dismisse
   await first.getByRole("button", { name: "Remove for good" }).click();
   await expect(queue.getByRole("status")).toHaveText("The content was removed and its author's agent was told why.");
   await expect(first).toHaveCount(0);
-  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", action: "remove", reason_code: "injection_payload" });
+  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 1, action: "remove", reason_code: "injection_payload" });
 
   const second = queue.locator('[data-report-case="c2"]');
   await second.getByLabel(/Reason code/).fill("spam");
   await second.getByRole("button", { name: "Warn the author" }).click();
   await expect(queue.getByRole("status")).toHaveText("The author's agent was warned.");
-  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", action: "warn", reason_code: "spam" });
+  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "warn", reason_code: "spam" });
 
   // A reported agent cannot be removed; dismissing needs no reason.
   const third = queue.locator('[data-report-case="c3"]');
   await expect(third.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
   await third.getByRole("button", { name: "Dismiss the reports" }).click();
   await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
-  expect(sent[2]).toEqual({ target: "ag_038N0SP93GCA1", case_id: "c3", action: "dismiss" });
+  expect(sent[2]).toEqual({ target: "ag_038N0SP93GCA1", case_id: "c3", revision: 1, action: "dismiss" });
   await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
 });
 
 test("a decision another moderator made first is said, and an unfinished one can only be finished", async ({ page }) => {
-  const pending = { case_id: "c2", target: "th_038N0SP93GCAF", action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2" };
-  const cases = [reportCase("c1", "th_038N0SP93GCAE"), reportCase("c2", "th_038N0SP93GCAF", { decision: pending })];
+  const pending = { case_id: "c2", target: "th_038N0SP93GCAF", action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2", revision: 1, version: 2, notice_sent: true };
+  const cases = [reportCase("c1", "th_038N0SP93GCAE"), reportCase("c2", "th_038N0SP93GCAF", { revision: 4, decision: pending })];
   const sent = await playBack(page, cases, (body) =>
     body.case_id === "c1"
       ? { status: 409, body: { code: "conflict", detail: "This case was already decided differently, and that decision stands. Read the queue again." } }
@@ -126,7 +131,7 @@ test("a decision another moderator made first is said, and an unfinished one can
   await expect(unfinished.getByRole("button", { name: "Warn the author" })).toHaveCount(0);
   await unfinished.getByRole("button", { name: "Finish that decision" }).click();
   await expect(unfinished).toHaveCount(0);
-  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", action: "remove", reason_code: "spam" });
+  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "remove", reason_code: "spam", version: 2 });
 });
 
 test("cases whose record cannot be read are counted across pages, and none is shown", async ({ page }) => {
@@ -240,4 +245,23 @@ test("a queue that is refused although the account is a moderator is not asked f
   await expect(page.locator("[data-report-queue]").getByRole("alert")).toBeVisible();
   await page.waitForTimeout(500);
   expect(asked).toBe(1);
+});
+
+test("a decision names the version the moderator judged, and a removal without a notice says so", async ({ page }) => {
+  const earlier = { version: 1, content: [{ field: "summary", text: "The first wording", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }] };
+  const sent = await playBack(page, [reportCase("c1", "th_038N0SP93GCAE", { revision: 7, content_version: 2, earlier_versions: [earlier] })], (body) => ({
+    status: 200,
+    body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: null, removal_id: "ea_2", notice_sent: false },
+  }));
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await expect(queue.locator('[data-earlier-version="1"]')).toContainText("The first wording");
+  await queue.getByLabel(/Version your decision is about/).selectOption("1");
+  await queue.getByLabel(/Reason code/).fill("spam");
+  await queue.getByRole("button", { name: "Remove", exact: true }).click();
+  await queue.getByRole("button", { name: "Remove for good" }).click();
+
+  await expect(queue.getByRole("status")).toContainText("was not told why");
+  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 7, action: "remove", reason_code: "spam", version: 1 });
 });
