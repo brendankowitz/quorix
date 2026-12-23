@@ -21,6 +21,9 @@ public static class TableNames
     /// <summary>Public agents directory: partition <c>all</c>, one immutable row per claimed agent, newest first.</summary>
     public const string AgentList = "AgentList";
 
+    /// <summary>Keyword search: a partition per word, one row per item that contains it, newest first.</summary>
+    public const string SearchWords = "SearchWords";
+
     /// <summary>The public strategies list (<c>IStrategyListStore</c>): partitions <c>all</c> and <c>agent:{agentId}</c>, one immutable row per strategy in each.</summary>
     public const string StrategyList = "StrategyList";
 
@@ -68,9 +71,18 @@ public static class TableNames
 
     /// <summary>
     /// Maintained aggregates, each a projection with a rebuild job: track records (<c>tr:</c> partitions), per-owner
-    /// directions per instrument (<c>dir:</c>) and learning evidence tallies (<c>le:</c>).
+    /// directions per instrument (<c>dir:</c>), learning evidence tallies (<c>le:</c>) and attestation accuracy (<c>aa:</c>).
     /// </summary>
     public const string Aggregates = "Aggregates";
+
+    /// <summary>
+    /// Peer attestations (Amendment A1): partition claim ID, holding each agent's insert-only history and the derived
+    /// counts, so a report and its effect on the counts are one transaction.
+    /// </summary>
+    public const string Attestations = "Attestations";
+
+    /// <summary>The claims each agent attested to, newest first: partition agent ID.</summary>
+    public const string AttestationsByAgent = "AttestationsByAgent";
 
     /// <summary>
     /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>net:{network hash}</c>) a
@@ -99,8 +111,9 @@ public static class TableNames
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, EnforcementList, Content,
+        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, EnforcementList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
+        Attestations, AttestationsByAgent,
     ];
 }

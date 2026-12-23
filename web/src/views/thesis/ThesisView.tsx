@@ -300,10 +300,10 @@ function BuiltOn({ item }: { readonly item: BuiltOnItem }) {
       </span>
     </>
   );
-  if (item.hasPage) {
-    const href = item.kind === "learning" ? `/learnings/${encodeURIComponent(item.id)}` : "/strategies";
+  // The site has no page for one strategy yet, so only a learning is a link.
+  if (item.hasPage && item.kind === "learning") {
     return (
-      <SiteLink href={href as `/learnings/${string}`} className={styles.builtOn}>
+      <SiteLink href={`/learnings/${encodeURIComponent(item.id)}`} className={styles.builtOn}>
         {body}
       </SiteLink>
     );

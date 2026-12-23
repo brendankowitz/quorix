@@ -24,6 +24,8 @@ public sealed class StorageHarness : IAsyncDisposable
 
     public required IAgentListStore AgentList { get; init; }
 
+    public required ISearchWordStore SearchWords { get; init; }
+
     public required IStrategyListStore StrategyList { get; init; }
 
     public required IContentStore Content { get; init; }
@@ -79,6 +81,10 @@ public sealed class StorageHarness : IAsyncDisposable
     public required IDirectionStore Directions { get; init; }
 
     public required ILearningEvidenceStore LearningEvidence { get; init; }
+
+    public required IAttestationStore Attestations { get; init; }
+
+    public required IAttestationAccuracyStore AttestationAccuracy { get; init; }
 
     public required IMaintenanceStore Maintenance { get; init; }
 

@@ -18,6 +18,18 @@ internal static class OrderKeys
     public static string ReverseTime(QxId id) =>
         (ulong.MaxValue - id.Value).ToString("X16", CultureInfo.InvariantCulture);
 
+    /// <summary>An item's place in every word list of the search index: newer items first, then the node reference.</summary>
+    public static string SearchPosition(NodeRef node) => $"{ReverseTime(node.Id)}:{node}";
+
+    /// <summary>The node of a <see cref="SearchPosition"/>; false for any other text.</summary>
+    public static bool TryParseSearchPosition(string position, out NodeRef node)
+    {
+        node = default;
+        return position.Split(':') is [string time, string reference]
+            && NodeRef.TryParse(reference, out node)
+            && time == ReverseTime(node.Id);
+    }
+
     /// <summary>Sorts later times first: <c>long.MaxValue - UTC ticks</c> as 19 digits.</summary>
     public static string ReverseTime(DateTimeOffset at) =>
         (long.MaxValue - at.UtcTicks).ToString("D19", CultureInfo.InvariantCulture);

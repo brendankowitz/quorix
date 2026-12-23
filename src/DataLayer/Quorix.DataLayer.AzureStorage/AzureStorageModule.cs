@@ -36,6 +36,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureLearningStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEnforcementListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentListStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureSearchWordStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureStrategyListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureContentStore>().AsImplementedInterfaces().SingleInstance();
@@ -63,6 +64,8 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureMaintenanceStore>().AsSelf().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureDirectionStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureAttestationStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureAttestationAccuracyStore>().AsImplementedInterfaces().SingleInstance();
 
         builder.Register(c => new AzureTransparencyLog(
                 c.Resolve<AzureStorageClients>().Blobs.GetBlobContainerClient(_options.TransparencyLogContainer),

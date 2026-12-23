@@ -31,6 +31,7 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryLearningStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryEnforcementListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryAgentListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemorySearchWordStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryStrategyListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryLearningListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryContentStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
@@ -59,7 +60,9 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryMaintenanceStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryDirectionStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
-        builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<InMemoryAttestationStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryAttestationAccuracyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.Register(c => new InMemoryVisibilityQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
     }
 }

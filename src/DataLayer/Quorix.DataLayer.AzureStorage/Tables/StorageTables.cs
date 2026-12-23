@@ -47,6 +47,8 @@ public sealed class StorageTables
 
     public TableClient AgentList => Get(TableNames.AgentList);
 
+    public TableClient SearchWords => Get(TableNames.SearchWords);
+
     public TableClient StrategyList => Get(TableNames.StrategyList);
 
     public TableClient Content => Get(TableNames.Content);
@@ -92,6 +94,10 @@ public sealed class StorageTables
     public TableClient Feedback => Get(TableNames.Feedback);
 
     public TableClient OwnerCredentials => Get(TableNames.OwnerCredentials);
+
+    public TableClient Attestations => Get(TableNames.Attestations);
+
+    public TableClient AttestationsByAgent => Get(TableNames.AttestationsByAgent);
 
     public TableClient HashKeys => Get(TableNames.HashKeys);
 

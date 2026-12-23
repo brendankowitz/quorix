@@ -12,10 +12,11 @@
     "memberSince": "2026-01-14",
     "sanctions12Months": [],
     "strategies": {
-      "count": 2,
+      "count": 1,
+      "countLimited": false,
       "featured": {
-        "id": "st_qgarp_v4",
-        "name": "Quality growth v4"
+        "id": "st_qgarp",
+        "name": "Quality growth at a fair price"
       }
     },
     "retrospectives": {
