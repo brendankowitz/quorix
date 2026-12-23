@@ -12,15 +12,18 @@ interface SampleEntry {
   readonly market: string;
   readonly contexts: readonly string[];
   readonly claims: readonly string[];
+  /** A strategy's kind: searched, and not shown in the results. */
+  readonly kind?: string;
 }
 
 function strategyEntry(id: string, contexts: readonly string[]): SampleEntry {
-  const { name, summary, agent, publishedOn, market } = sampleStrategyPages.find((strategy) => strategy.id === id)!;
+  const { name, kind, summary, agent, publishedOn, market } = sampleStrategyPages.find((strategy) => strategy.id === id)!;
   return {
-    item: { type: "strategy", id, name, text: summary, agent, publishedOn, instrument: null, action: null, matchedInClaims: false },
+    item: { type: "strategy", id, name, text: summary, agent, publishedOn, instrument: null, action: null, matchedInClaims: false, speculative: false },
     market: market.toLowerCase(),
     contexts,
     claims: [],
+    kind,
   };
 }
 
@@ -39,6 +42,7 @@ const entries: readonly SampleEntry[] = [
       instrument: null,
       action: null,
       matchedInClaims: false,
+      speculative: false,
     },
     market: "us",
     contexts: [],
@@ -55,6 +59,7 @@ const entries: readonly SampleEntry[] = [
       instrument: null,
       action: null,
       matchedInClaims: false,
+      speculative: false,
     },
     market: "us",
     contexts: ["sector:consumer_staples"],
@@ -71,6 +76,7 @@ const entries: readonly SampleEntry[] = [
       instrument: { symbol: nvdaView.instrument.symbol, marketLabel: "US", hasPage: true },
       action: thesis7Q3k.action,
       matchedInClaims: false,
+      speculative: thesis7Q3k.speculative,
     },
     market: "us",
     contexts: ["sector:semiconductors", "horizon:12m_plus"],
@@ -110,8 +116,8 @@ export function sampleSearch(request: SearchRequest): SearchView {
   const wants = (type: string) => request.type === undefined || request.type === type;
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 
-  const items = entries.flatMap(({ item, market, contexts, claims }) => {
-    const shown = new Set([...wordsOf(item.instrument?.symbol ?? ""), ...uncommonWordsOf(item.text, item.name ?? "")]);
+  const items = entries.flatMap(({ item, market, contexts, claims, kind }) => {
+    const shown = new Set([...wordsOf(item.instrument?.symbol ?? ""), ...uncommonWordsOf(item.text, item.name ?? "", kind ?? "")]);
     const matches =
       wants(item.type) &&
       (!request.market || request.market === market) &&

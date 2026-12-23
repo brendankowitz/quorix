@@ -818,6 +818,8 @@ export interface SearchItem {
   readonly action: ThesisAction | null;
   /** True when a word of the query is found in the thesis's claims and not in what is shown here. */
   readonly matchedInClaims: boolean;
+  /** A thesis whose strategy cannot value its instrument, labelled as on its own page; `false` for the other types. */
+  readonly speculative: boolean;
 }
 
 export interface SearchInstrument {

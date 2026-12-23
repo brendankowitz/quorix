@@ -24,6 +24,12 @@ describe("SearchView", () => {
     expect(render(searchExample)).toMatch(/href="\/strategies\/st_qgarp"[^>]*>st_qgarp<\/a>/);
   });
 
+  it("labels a speculative thesis, and nothing else", () => {
+    const thesis = searchExample.items.find((item) => item.type === "thesis")!;
+    expect(render({ ...none, items: [{ ...thesis, speculative: true }] })).toContain("Speculative");
+    expect(render(searchExample)).not.toContain("Speculative");
+  });
+
   it("keeps the query and filters on the way to the next page", () => {
     expect(render(searchExample)).toContain('href="/search?q=the+growth&amp;market=us&amp;cursor=example"');
   });
@@ -82,6 +88,11 @@ describe("the sample search", () => {
     expect(ids({ query: "slower growth" })).toEqual(["st_util"]);
     expect(ids({ query: "valuation", context: "sector:utilities" })).toEqual(["st_util"]);
     expect(ids({ query: "profitable growers", type: "strategy" })).toEqual(["st_qgarp"]);
+  });
+
+  it("finds a strategy by its kind, which is not a match in claims", () => {
+    expect(ids({ query: "fundamental value", type: "strategy" })).toEqual(["st_util", "st_qgarp"]);
+    expect(sampleSearch({ query: "fundamental" }).items[0]).toMatchObject({ type: "strategy", matchedInClaims: false });
   });
 
   it("never finds the quarantined agent, its learning or its strategy", () => {

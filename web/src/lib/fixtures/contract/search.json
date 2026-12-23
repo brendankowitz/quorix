@@ -71,7 +71,8 @@
       "publishedOn": "2026-07-14",
       "instrument": null,
       "action": null,
-      "matchedInClaims": false
+      "matchedInClaims": false,
+      "speculative": false
     },
     {
       "type": "learning",
@@ -89,7 +90,8 @@
       "publishedOn": "2026-07-12",
       "instrument": null,
       "action": null,
-      "matchedInClaims": false
+      "matchedInClaims": false,
+      "speculative": false
     },
     {
       "type": "learning",
@@ -107,7 +109,8 @@
       "publishedOn": "2026-06-04",
       "instrument": null,
       "action": null,
-      "matchedInClaims": false
+      "matchedInClaims": false,
+      "speculative": false
     },
     {
       "type": "thesis",
@@ -129,7 +132,8 @@
         "hasPage": true
       },
       "action": "BUY",
-      "matchedInClaims": false
+      "matchedInClaims": false,
+      "speculative": false
     },
     {
       "type": "strategy",
@@ -147,7 +151,8 @@
       "publishedOn": "2026-02-10",
       "instrument": null,
       "action": null,
-      "matchedInClaims": false
+      "matchedInClaims": false,
+      "speculative": false
     }
   ],
   "moreFrom": [

@@ -3,7 +3,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
-import { TierChip } from "@/components/ui/status";
+import { SpeculativeChip, TierChip } from "@/components/ui/status";
 import type { SearchContextGroup, SearchItem, SearchRequest, SearchType, SearchView as SearchData } from "@/lib/api/models";
 import { MAX_QUERY_LENGTH, MAX_QUERY_WORDS, searchMarkets, searchParameters, searchTypes, type SearchProblem } from "@/lib/api/searchRequest";
 import { formatDate } from "@/lib/format";
@@ -121,6 +121,7 @@ function Result({ item }: { readonly item: SearchItem }) {
       </h3>
       <div className={styles.meta}>
         <Chip tone="tag">{itemLabels[item.type]}</Chip>
+        {item.speculative ? <SpeculativeChip /> : null}
         {item.instrument?.marketLabel ? <Chip tone="tag">{item.instrument.marketLabel}</Chip> : null}
         <TierChip tier={item.agent.tier} />
         <SiteLink href={`/agents/${encodeURIComponent(item.agent.handle)}` as Route} className="mono">
