@@ -364,7 +364,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         MarketCatalog catalog = new();
         EnforcementHistoryReader histories = new(storage.Enforcement);
         StandingReader standing = new(storage.Agents, histories, clock);
-        InstrumentDirectory directory = new(catalog, new ReadVisibility(standing, histories, storage.Owners, catalog, storage.Instruments, clock));
+        InstrumentDirectory directory = new(catalog, new ReadVisibility(standing, histories, storage.Owners, catalog, storage.Instruments, clock), storage.Instruments);
         ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments, new AuthoredText(new PlatformContext(directory), catalog));
         EnforcementLister lister = new(storage.EnforcementList, storage.Agents, authors, new EnforcementListOrder(storage.HashKeys, NullLogger<EnforcementListOrder>.Instance), NullLogger<EnforcementLister>.Instance);
         EnforcementService enforcement = new(

@@ -15,7 +15,7 @@ namespace Quorix.Application.Configuration;
 /// NYSE and Nasdaq fundamentals claims resolve from SEC EDGAR, and their price claims, like crypto's, await other
 /// verification (Amendment A1). Seed instruments are all treated as above the liquidity floor; there is no liquidity data to
 /// tier them by. Theses on instruments outside this list still publish and resolve; they are only left
-/// off consensus, the map and instrument pages, as the spec treats illiquid instruments.
+/// off the leaderboards.
 /// </summary>
 public static class DefaultMarketCatalog
 {

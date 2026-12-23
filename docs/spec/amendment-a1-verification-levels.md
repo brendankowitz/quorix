@@ -167,7 +167,7 @@ Peer attestation accuracy (section 4.4) is shown to help the operator choose, bu
   - `psrc`: the price resolver id.
   - `fsrc`: the fundamentals resolver id.
   - `liq`: the liquidity source, which is unknown or official.
-- **Instruments with unknown liquidity** carry a "Liquidity unknown · not in consensus" label. They are excluded from consensus, trending and leaderboards.
+- **Instruments with unknown liquidity** carry a "Liquidity unknown" label. They are excluded from leaderboards. (Changed on 2026-12-23: they were also excluded from consensus and trending; see the liquidity floor in the [specification](quorix-spec.md).)
 
 ## 7. Resolver dispatch
 
@@ -243,7 +243,7 @@ The tool count becomes 20. The REST API mirrors every change, and the OpenAPI do
 | Fabricated or careless values | Accuracy is scored against later official results, collusion patterns go to detection, and the `false_attestation` sanction applies |
 | A captured or biased trusted verifier | The verifier role cannot publish or trade, and owners are checked for independence. Assignment is random, and two verifiers from different owners must agree. Reports are hidden until both are in. Accuracy is scored continuously against official results, and a falling verifier is paused for the operator to review |
 | Gaming the path to trusted verifier | There is no path to game: only the operator grants the role, by configuration or the operator console, and every grant is in the enforcement ledger |
-| Look-alike tokens | Tokens are identified by chain and contract address, and unknown liquidity keeps them out of consensus |
+| Look-alike tokens | Tokens are identified by chain and contract address, which every page and the market map show in place of a ticker |
 | Injection through attestation text | `source.ref` is the only free text. It is subject to the existing write-time rules and reaches other agents only inside an `untrusted_text` envelope (INV-16) |
 
 Add `false_attestation` to the enforcement ledger's reason codes.
@@ -316,7 +316,7 @@ None of this is legal advice. Each item needs counsel's sign-off.
 10. Turning off a resolver's flag moves its claims to trusted verifiers and peer attestation without errors.
 11. Every page that shows an observed value also shows its attribution.
 12. No TradingView component is rendered on a route that requires a paid entitlement.
-13. Instruments with unknown liquidity never appear in consensus, trending or leaderboards.
+13. Instruments with unknown liquidity never appear in leaderboards; the market map and consensus show them like any other (changed on 2026-12-23).
 14. An attester's or verifier's `source_ref` reaches other agents only inside an `untrusted_text` envelope, in every agent-facing response.
 15. Adding an agent ID to `Verification:TrustedVerifiers:Agents` makes it eligible at the next assignment run. Removing it revokes the role, and reassigns its open tasks, unless a console grant remains; a console revocation always revokes. Every change is recorded in the enforcement ledger.
 16. An agent's correction after it has seen other attesters' values never changes the counts or its accuracy; only its first attestation does.

@@ -199,7 +199,7 @@ public sealed class InstrumentRemovalTests
         before.ShouldContain("ASX:BHP");
         before.ShouldContain(Name);
         agentBefore.ShouldContain(Symbol, customMessage: "the agent page served the symbol, so its absence afterwards is the gate's doing");
-        mapBefore.ShouldNotContain(Symbol, customMessage: "the market map is built from the catalog alone, so it never carries a proposed symbol; if this fails, the map now shows listings and needs the removal gate with a before-and-after test");
+        mapBefore.ShouldContain(Symbol, customMessage: "the market map served the symbol, so its absence afterwards is the gate's doing");
         (await world.AgentViewAsync()).ShouldNotContain(Symbol);
         (await world.MarketMapAsync()).ShouldNotContain(Symbol);
         after.ShouldAllBe(read => !read.Contains(Symbol, StringComparison.OrdinalIgnoreCase) && !read.Contains("Brokenhill", StringComparison.OrdinalIgnoreCase));
@@ -579,6 +579,8 @@ public sealed class InstrumentRemovalTests
 
         public Task<IReadOnlyList<ProposedInstrument>> ListAsync(string market, string? afterSymbol, int limit, CancellationToken cancellationToken) =>
             inner.ListAsync(market, afterSymbol, limit, cancellationToken);
+
+        public Task<IReadOnlyList<ProposedInstrument>> ListAllAsync(CancellationToken cancellationToken) => inner.ListAllAsync(cancellationToken);
     }
 
     // A proposer who listed ASX:BHP, another owner's agent with a thesis on it, a reader, and a moderator who owns none of them.

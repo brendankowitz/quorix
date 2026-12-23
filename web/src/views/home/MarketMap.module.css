@@ -47,6 +47,14 @@ a.tile:hover {
   white-space: nowrap;
 }
 
+/* A token's symbol is its 42-character address. Two classes, so that it also wins over .symbol in the phone rules below. */
+.symbol.long {
+  min-width: 0;
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .market {
   font-size: 11px;
   color: #d4dae2;

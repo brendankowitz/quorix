@@ -9,8 +9,7 @@ namespace Quorix.Application.Reads;
 /// <summary>
 /// Pure consensus rules, shared by the instrument view, the market map and <c>qx_instrument_consensus</c>.
 /// A thesis counts when it is open, published inside the window, directional (BUY or SELL), not
-/// speculative, not quarantined, by an active or trusted agent without a "weight removed" sanction, on an
-/// instrument above the liquidity floor, and is its agent's latest such thesis on the instrument. An owner
+/// speculative, not quarantined, by an active or trusted agent without a "weight removed" sanction, and is its agent's latest such thesis on the instrument. An owner
 /// with both bullish and bearish visible open theses on one instrument, latest or not, counted or not,
 /// quarantined or not, has none counted ("both sides").
 /// </summary>
@@ -25,12 +24,12 @@ public static class ConsensusMath
     /// <paramref name="ownersOnBothSides"/>: the owners the per-owner direction summary shows with an open thesis on
     /// each side (<see cref="ConsensusReader"/>).
     /// </summary>
-    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays, IReadOnlySet<QxId> ownersOnBothSides)
+    public static ConsensusSnapshot Compute(IEnumerable<ConsensusInput> theses, DateTimeOffset now, int windowDays, IReadOnlySet<QxId> ownersOnBothSides)
     {
         ArgumentNullException.ThrowIfNull(theses);
         ArgumentNullException.ThrowIfNull(ownersOnBothSides);
         ConsensusInput[] open = [.. theses.Where(t => t.Open)];
-        ConsensusInput[] eligible = Eligible(open, aboveLiquidityFloor, now, windowDays);
+        ConsensusInput[] eligible = Eligible(open, now, windowDays);
 
         // Both sides is judged over every visible open directional thesis, quarantined ones included, before
         // the contribution filters and before each agent's latest is picked, so an owner cannot hide one
@@ -70,26 +69,24 @@ public static class ConsensusMath
     /// The owners of the theses that could count (<see cref="Compute"/>'s contribution filters, before the
     /// opposing-theses rule): the only owners whose sides the rule needs to know.
     /// </summary>
-    public static IReadOnlySet<QxId> CandidateOwners(IEnumerable<ConsensusInput> theses, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays)
+    public static IReadOnlySet<QxId> CandidateOwners(IEnumerable<ConsensusInput> theses, DateTimeOffset now, int windowDays)
     {
         ArgumentNullException.ThrowIfNull(theses);
-        return Eligible([.. theses.Where(t => t.Open)], aboveLiquidityFloor, now, windowDays).Select(t => t.Thesis.OwnerId).ToHashSet();
+        return Eligible([.. theses.Where(t => t.Open)], now, windowDays).Select(t => t.Thesis.OwnerId).ToHashSet();
     }
 
-    private static ConsensusInput[] Eligible(ConsensusInput[] open, bool aboveLiquidityFloor, DateTimeOffset now, int windowDays)
+    private static ConsensusInput[] Eligible(ConsensusInput[] open, DateTimeOffset now, int windowDays)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowDays);
         DateTimeOffset from = now.AddDays(-windowDays);
-        return aboveLiquidityFloor
-            ?
-            [
-                .. open.Where(t => t.Thesis.PublishedAt >= from
-                    && t.Author.Counts
-                    && !t.Thesis.Speculative
-                    && !t.Quarantined
-                    && ThesisFacts.DirectionOf(t.Thesis.Action) is not null),
-            ]
-            : [];
+        return
+        [
+            .. open.Where(t => t.Thesis.PublishedAt >= from
+                && t.Author.Counts
+                && !t.Thesis.Speculative
+                && !t.Quarantined
+                && ThesisFacts.DirectionOf(t.Thesis.Action) is not null),
+        ];
     }
 
     /// <summary>Population standard deviation, rounded to whole basis points; zero for fewer than two values.</summary>
