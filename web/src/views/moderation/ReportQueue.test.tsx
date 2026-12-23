@@ -87,7 +87,7 @@ describe("ReportCaseCard versions and reports", () => {
     expect(html).toContain("Version 1, named by a report");
     expect(html).toContain("The first wording");
     expect(html).toContain("The reports name more versions than are shown here.");
-    expect(html).toMatch(/<option value="3">.*<option value="1">/);
+    expect(html).toMatch(/<option value="3"[^>]*selected[^>]*>.*<option value="1">/);
   });
 
   it("does not ask for a version when only one is shown", () => {

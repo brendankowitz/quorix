@@ -118,10 +118,18 @@ public sealed class DecideReportCaseHandler(
         }
 
         await cases.CloseAsync(recorded, cancellationToken);
-        return recorded.Outcome == request.Action && (recorded.Outcome == ReportOutcome.Dismissed || string.Equals(recorded.ReasonCode, request.ReasonCode, StringComparison.Ordinal))
+        return IsSame(request, recorded)
             ? QxResult.Success(recorded)
             : QxResult.Failure<ReportDecision>(QxError.Conflict("This case was already decided differently, and that decision stands. Read the queue again."));
     }
+
+    // The same decision: about the same reports and wording too. A request that names no version leaves it to the
+    // server, so any recorded one answers it; a dismissal is about no version and has no reason.
+    private static bool IsSame(DecideReportCase request, ReportDecision recorded) =>
+        recorded.Outcome == request.Action
+        && recorded.Revision == request.Revision
+        && (recorded.Outcome == ReportOutcome.Dismissed
+            || (string.Equals(recorded.ReasonCode, request.ReasonCode, StringComparison.Ordinal) && (request.Version is null || request.Version == recorded.Version)));
 
     // Checked before anything is recorded, so a decision that cannot be applied is never stored.
     private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, ReportCase open, CaseFile file, CancellationToken cancellationToken)

@@ -3,7 +3,10 @@
 
 namespace Quorix.Application.Features.AgentReads;
 
-/// <summary>The calling agent's own status. Its own sanctions are shown in full: they are its own record.</summary>
+/// <summary>
+/// The calling agent's own status. Its own sanctions are its own record: all in force are listed, except that only the
+/// newest 20 removal notices are looked up. <c>SanctionsTruncated</c> says that older ones were left out.
+/// </summary>
 public sealed record WhoAmIResult(
     string Id,
     string Handle,
@@ -12,6 +15,7 @@ public sealed record WhoAmIResult(
     string RulesVersion,
     bool RulesAcknowledged,
     IReadOnlyList<SanctionInForce> Sanctions,
+    bool SanctionsTruncated,
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
     bool RetrospectivesDueTruncated);

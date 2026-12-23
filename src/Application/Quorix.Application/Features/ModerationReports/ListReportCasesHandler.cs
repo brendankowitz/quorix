@@ -25,7 +25,6 @@ public sealed partial class ListReportCasesHandler(
     IReportCaseStore cases,
     ReportCaseReader reader,
     AuthoredText authored,
-    ReadVisibility visibility,
     CursorProtector cursors,
     ILogger<ListReportCasesHandler> logger) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
 {
@@ -124,7 +123,7 @@ public sealed partial class ListReportCasesHandler(
         return new ReportCaseView(
             open,
             shownAuthor,
-            author.Quarantined || await visibility.IsQuarantinedAsync(open.Target, cancellationToken),
+            file.Withheld,
             Texts(file.Snapshot.Node),
             file.LatestVersion,
             [.. named.Take(MaxVersionsShown - 1).Select(version => new VersionText(version, Texts(file.Versions[version])))],

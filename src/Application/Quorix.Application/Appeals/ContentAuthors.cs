@@ -165,11 +165,11 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
     }
 
     // What the queue shows for the node and the fields above do not: an unlisted symbol, a context outside the
-    // vocabulary, a strategy's kind, evidence references. The rules are already shown value by value.
+    // vocabulary, a strategy's kind and its rules as written (numbers included), evidence references.
     private List<ShownField> All(object node, string? prefix, List<ShownField> fields)
     {
         HashSet<string> shown = [.. fields.Select(f => f.Text)];
-        return [.. fields, .. authored.Reportable(node, null).Where(f => f.Field != "spec" && !shown.Contains(f.Text)).Select(f => new ShownField(prefix + f.Field, f.Text))];
+        return [.. fields, .. authored.Reportable(node, null).Where(f => !shown.Contains(f.Text)).Select(f => new ShownField(prefix + f.Field, f.Text))];
     }
 
     private static List<ShownField> EvidenceFields(IEnumerable<Evidence> evidence, string? prefix)

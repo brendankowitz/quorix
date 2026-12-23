@@ -32,7 +32,8 @@ public sealed record AttachedRead(AttachedReport Attached, int Number, ContentRe
 /// <param name="LatestVersion">The latest version of a thesis or strategy; null for an unversioned node.</param>
 /// <param name="Versions">The earlier versions that were read, by number.</param>
 /// <param name="Reports">The case's kept reports, oldest first.</param>
-public sealed record CaseFile(NodeSnapshot Snapshot, PublicAuthor Author, int? LatestVersion, IReadOnlyDictionary<int, object> Versions, IReadOnlyList<AttachedRead> Reports);
+/// <param name="Withheld">True while readers are not shown the node's text: it or its author is quarantined, or it was removed.</param>
+public sealed record CaseFile(NodeSnapshot Snapshot, PublicAuthor Author, int? LatestVersion, IReadOnlyDictionary<int, object> Versions, IReadOnlyList<AttachedRead> Reports, bool Withheld);
 
 /// <summary>The outcome of <see cref="ReportCaseReader.ReadAsync"/>.</summary>
 /// <param name="Access">What the moderator may do.</param>
@@ -54,7 +55,7 @@ public sealed record CaseReading(CaseAccess Access, string? Failure, CaseFile? F
 /// report of the case names or a decision judged, or in the newest versions, up to <see cref="MaxVersionReads"/> version reads; or the
 /// moderator's account owns the author now. Ownership known to be the moderator's is answered first, so nothing
 /// (a count, a log line, a different refusal) tells them the case exists.</para>
-/// <para>Unreadable: the node, a version that was looked at, the author's agent row, an attached report's row or
+/// <para>Unreadable: the node, its enforcement history, a version that was looked at, the author's agent row, an attached report's row or
 /// the author's standing (<see cref="ReadVisibility.AuthorForModeratorAsync"/>, the bounded read of
 /// <see cref="Standing.StandingReader"/>) is missing or fails on its own data (<see cref="IsRecordFailure"/>). A
 /// storage fault and a cancellation are not the record's: they propagate.</para>
@@ -148,7 +149,7 @@ public sealed class ReportCaseReader(
             }
 
             return await visibility.AuthorForModeratorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author
-                ? new CaseReading(CaseAccess.Readable, null, new CaseFile(snapshot, author, latest, versions, attached))
+                ? new CaseReading(CaseAccess.Readable, null, new CaseFile(snapshot, author, latest, versions, attached, await visibility.IsQuarantinedAsync(target, cancellationToken) || author.Quarantined))
                 : CaseReading.Unreadable("AuthorNotStored");
         }
         catch (Exception exception) when (IsRecordFailure(exception, cancellationToken))
