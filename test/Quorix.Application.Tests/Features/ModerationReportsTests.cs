@@ -238,6 +238,25 @@ public sealed class ModerationReportsTests
     }
 
     [Fact]
+    public async Task GivenContentFiledUnderAModeratorsAccountByAnAgentTheyNoLongerOwn_WhenTheyDecideTheCase_ThenItIsStillTheirOwn()
+    {
+        // Arrange: the agent moved to another owner after it published.
+        using TestHost host = new();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        Versioned<Agent> stored = (await host.Agents.GetAsync(world.Author, Ct))!;
+        await host.Agents.UpdateAsync(stored.Value with { OwnerId = TestHost.NewId() }, stored.Version, Ct);
+
+        // Act
+        ReportCasePage queue = (await host.SendAsync(new ListReportCases(world.AuthorOwner, 20, null))).Value;
+        QxResult<ReportDecision> decided = await host.SendAsync(new DecideReportCase(world.AuthorOwner, world.Thesis, caseId, ReportOutcome.Dismissed, null));
+
+        // Assert
+        queue.Cases.ShouldBeEmpty();
+        decided.Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+    }
+
+    [Fact]
     public async Task GivenADecidedCase_WhenTheSameDecisionIsSentAgain_ThenNothingIsAppliedTwiceAndADifferentOneIsRefused()
     {
         // Arrange
