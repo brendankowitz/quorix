@@ -1,13 +1,17 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
+using Quorix.Application.Features.PublishThesis;
+using Quorix.Application.Features.UpdateThesis;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -76,6 +80,34 @@ public sealed class StrategyQuotaTests
         // Assert
         amended.IsSuccess.ShouldBeTrue(amended.Error?.ToString());
         host.Quotas.AgentUsed(agentId, QuotaKind.Strategies, Day(host)).ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenAProbationAgentWhoseRequestsAreRefused_WhenItCorrectsThem_ThenOnlyWhatWasPublishedIsCounted()
+    {
+        // Arrange: each request passes every behavior and is refused by its handler, more often than the limit of 3.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync(TrustTier.Probation);
+        VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
+        int before = host.Quotas.AgentUsed(agentId, QuotaKind.Strategies, Day(host));
+        for (int i = 0; i < 4; i++)
+        {
+            (await host.SendAsync(Strategy(agentId, i) with { Amends = TestHost.NewId() })).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+            (await host.SendAsync(new ReviseThesis(agentId, TestHost.NewId(), TestHost.Ko, host.Thesis(strategy)))).Error!.Code.ShouldBe(QxErrorCodes.NotFound);
+            (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(new VersionRef(TestHost.NewId(), 1))))).Error!.Code.ShouldBe(QxErrorCodes.Invalid);
+            QxResult<WriteReceipt> learning = await host.SendAsync(new ProposeLearning(
+                agentId, Context.Any, "After a volume miss", new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()]));
+            learning.Error!.Details.ShouldContain(d => d.Path == "derived_from[0]", learning.Error.ToString());
+        }
+
+        // Act
+        QxResult<WriteReceipt> corrected = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy)));
+
+        // Assert
+        corrected.IsSuccess.ShouldBeTrue(corrected.Error?.ToString());
+        host.Quotas.AgentUsed(agentId, QuotaKind.Theses, Day(host)).ShouldBe(1);
+        host.Quotas.AgentUsed(agentId, QuotaKind.Strategies, Day(host)).ShouldBe(before);
+        host.Quotas.AgentUsed(agentId, QuotaKind.Learnings, Day(host)).ShouldBe(0);
     }
 
     private static readonly string[] Words =

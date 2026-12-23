@@ -178,7 +178,7 @@ public sealed class PublishThesisTests
     }
 
     [Fact]
-    public async Task GivenARequestTheHandlerRefuses_WhenItHasPassedThePipeline_ThenItStillCostsItsQuotaUnit()
+    public async Task GivenARequestTheHandlerRefuses_WhenItHasPassedThePipeline_ThenItCostsNothing()
     {
         // Arrange: an unknown strategy is only discovered by the handler.
         using TestHost host = new();
@@ -189,7 +189,7 @@ public sealed class PublishThesisTests
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.Invalid);
-        host.Quotas.AgentUsed(agentId, QuotaKind.Theses, Day(host)).ShouldBe(1);
+        host.Quotas.AgentUsed(agentId, QuotaKind.Theses, Day(host)).ShouldBe(0);
     }
 
     [Fact]

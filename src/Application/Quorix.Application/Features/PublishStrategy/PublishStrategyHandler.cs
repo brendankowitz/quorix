@@ -17,6 +17,7 @@ public sealed class PublishStrategyHandler(
     IStrategyStore strategies,
     NodeReader nodes,
     IQxIdGenerator ids,
+    QuotaCharger quota,
     WriteCommitter committer,
     Projector projector,
     TimeProvider timeProvider) : IRequestHandler<PublishStrategy, QxResult<WriteReceipt>>
@@ -61,6 +62,11 @@ public sealed class PublishStrategyHandler(
         if (strategy.Validate() is { Count: > 0 } errors)
         {
             return Fail(QxError.Invalid(errors));
+        }
+
+        if (await quota.ChargeAsync(request.AgentId, QuotaKind.Strategies, cancellationToken) is { } refusal)
+        {
+            return Fail(refusal);
         }
 
         ContentHash hash = CanonicalJson.Hash(strategy);
