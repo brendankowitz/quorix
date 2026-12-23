@@ -42,6 +42,7 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureEndorsementStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureDueClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEnforcementStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureContentQuarantineStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureQuotaStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();

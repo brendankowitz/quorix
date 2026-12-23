@@ -56,6 +56,7 @@ internal sealed class TestHost : IDisposable
         TrackRecords = new InMemoryTrackRecordStore(jobs);
         Directions = new InMemoryDirectionStore(jobs);
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
+        ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
         Maintenance = new InMemoryMaintenanceStore(jobs);
@@ -91,6 +92,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Votes).As<IVoteStore>();
         builder.RegisterInstance(Endorsements).As<IEndorsementStore>();
         builder.RegisterInstance(Enforcement).As<IEnforcementStore>();
+        builder.RegisterInstance(ContentQuarantines).As<IContentQuarantineStore>();
         builder.RegisterInstance(Quotas).As<IQuotaStore>();
         builder.RegisterInstance(DueClaims).As<IDueClaimStore>();
         builder.RegisterInstance(Accepted).As<IAcceptedQueue>();
@@ -153,6 +155,8 @@ internal sealed class TestHost : IDisposable
     public FakeEndorsementStore Endorsements { get; } = new();
 
     public FakeEnforcementStore Enforcement { get; } = new();
+
+    public InMemoryContentQuarantineStore ContentQuarantines { get; }
 
     public FakeQuotaStore Quotas { get; } = new();
 

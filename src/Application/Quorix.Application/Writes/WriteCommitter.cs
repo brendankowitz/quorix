@@ -31,6 +31,7 @@ public sealed class WriteCommitter(
     IQxIdGenerator ids,
     RulesOptions rules,
     IWriteJournal journal,
+    IContentQuarantineStore quarantines,
     TimeProvider timeProvider)
 {
     /// <summary>How long the accepted message stays invisible, giving the API time to finish first.</summary>
@@ -52,7 +53,14 @@ public sealed class WriteCommitter(
     public async Task<QxResult<WriteReceipt>> CommitAsync(PendingWrite write, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(write);
-        AcceptedQuarantine? quarantine = safety.TakeQuarantine() is { } reason ? new AcceptedQuarantine(ids.NewId(), reason, rules.CurrentVersion) : null;
+        AcceptedQuarantine? quarantine = safety.TakeQuarantine() is { } reason
+            ? new AcceptedQuarantine(ids.NewId(), reason, rules.CurrentVersion)
+            {
+                AgentId = write.AuthorAgentId,
+                SubjectVersion = write.Node.Type is NodeType.Thesis or NodeType.Strategy ? write.Version : null,
+                SubjectHash = write.Hash,
+            }
+            : null;
         AcceptedWrite accepted = new(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine };
 
         // Noted first, so a retry under the same idempotency key resumes this write whatever fails later.
@@ -60,7 +68,7 @@ public sealed class WriteCommitter(
         await queue.EnqueueAsync(accepted, AcceptedInvisibility, cancellationToken);
         if (quarantine is not null)
         {
-            QxResult<EnforcementAction> applied = await ApplyQuarantineAsync(enforcement, write.Node, quarantine, write.AcceptedAt, cancellationToken);
+            QxResult<EnforcementAction> applied = await ApplyQuarantineAsync(enforcement, quarantines, write.Node, quarantine, write.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<WriteReceipt>(applied.Error!);
@@ -95,18 +103,30 @@ public sealed class WriteCommitter(
     /// <paramref name="acceptedAt"/>; all come from the accepted message, so a replay rebuilds the identical
     /// action (even after the rules version changed) and applying it twice records it once.
     /// </summary>
-    public static Task<QxResult<EnforcementAction>> ApplyQuarantineAsync(
+    public static async Task<QxResult<EnforcementAction>> ApplyQuarantineAsync(
         EnforcementService enforcement,
+        IContentQuarantineStore quarantines,
         NodeRef node,
         AcceptedQuarantine quarantine,
         DateTimeOffset acceptedAt,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(enforcement);
+        ArgumentNullException.ThrowIfNull(quarantines);
         ArgumentNullException.ThrowIfNull(quarantine);
-        return enforcement.ApplyAsync(
+        QxResult<EnforcementAction> applied = await enforcement.ApplyAsync(
             new SanctionDecision(node, SanctionStep.ContentQuarantine, quarantine.ReasonCode, [node], DecisionMaker.Automated, [], SanctionPolicy.MaxQuarantine),
-            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion),
+            new FixedSanction(quarantine.ActionId, acceptedAt, quarantine.RulesVersion) { SubjectVersion = quarantine.SubjectVersion, SubjectHash = quarantine.SubjectHash },
             cancellationToken);
+        if (applied.IsSuccess && quarantine.AgentId is { } agentId)
+        {
+            WriteOutcome listed = await quarantines.TryAddAsync(new ContentQuarantinePointer(agentId, quarantine.ActionId, node, acceptedAt), cancellationToken);
+            if (listed == WriteOutcome.Conflict)
+            {
+                throw new InvalidOperationException($"The quarantine pointer for {quarantine.ActionId} already names a different action.");
+            }
+        }
+
+        return applied;
     }
 }

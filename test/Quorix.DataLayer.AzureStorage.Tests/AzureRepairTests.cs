@@ -63,6 +63,45 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAStoredRowWithoutItsHash_WhenTheHashIsRead_ThenItIsAbsentInsteadOfAFault()
+    {
+        // Arrange: one row of each quarantinable type, with the hash property removed.
+        Thesis thesis = Samples.Thesis();
+        Strategy strategy = Samples.Strategy();
+        Learning learning = Samples.Learning();
+        Critique critique = Samples.Critique(new NodeRef(NodeType.Thesis, thesis.Id));
+        Retrospective retrospective = Samples.Retrospective(new VersionRef(thesis.Id, 1));
+        AzureThesisStore theses = new(fixture.Tables);
+        AzureStrategyStore strategies = new(fixture.Tables);
+        AzureLearningStore learnings = new(fixture.Tables);
+        AzureContentStore content = new(fixture.Tables);
+        await theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        await strategies.PublishAsync(strategy, Samples.Hash("s"), Ct);
+        await learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
+        await content.PublishCritiqueAsync(critique, Samples.Hash("c"), Ct);
+        await content.PublishRetrospectiveAsync(retrospective, Samples.Hash("r"), Ct);
+        await RemoveHashAsync(fixture.Tables.Theses, StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VersionRow(1));
+        await RemoveHashAsync(fixture.Tables.Strategies, StorageKeys.ObjectPartition(strategy.Id), StorageKeys.VersionRow(1));
+        await RemoveHashAsync(fixture.Tables.Learnings, StorageKeys.ObjectPartition(learning.Id), StorageKeys.Head);
+        await RemoveHashAsync(fixture.Tables.Content, StorageKeys.NodePartition(new NodeRef(NodeType.Critique, critique.Id)), StorageKeys.Head);
+        await RemoveHashAsync(fixture.Tables.Content, StorageKeys.NodePartition(new NodeRef(NodeType.Retrospective, retrospective.Id)), StorageKeys.Head);
+
+        // Act and Assert
+        (await theses.GetHashAsync(thesis.Id, 1, Ct)).ShouldBeNull();
+        (await strategies.GetHashAsync(strategy.Id, 1, Ct)).ShouldBeNull();
+        (await learnings.GetHashAsync(learning.Id, Ct)).ShouldBeNull();
+        (await content.GetCritiqueHashAsync(critique.Id, Ct)).ShouldBeNull();
+        (await content.GetRetrospectiveHashAsync(retrospective.Id, Ct)).ShouldBeNull();
+    }
+
+    private static async Task RemoveHashAsync(TableClient table, string partitionKey, string rowKey)
+    {
+        TableEntity row = (await table.GetEntityAsync<TableEntity>(partitionKey, rowKey, cancellationToken: Ct)).Value;
+        row.Remove("h").ShouldBeTrue();
+        await table.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+    }
+
+    [Fact]
     public async Task GivenAnEdgeWhoseOutgoingWriteFailed_WhenItIsAddedAgainWithAnotherTime_ThenBothEndsHoldTheStoredCopy()
     {
         // Arrange: the first attempt fails on EdgesOut; the retry carries a later time, as a handler using "now" would.
@@ -581,6 +620,34 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         finally
         {
             await tables.Handles.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task GivenADamagedEnforcementRow_WhenAllActionsAreListed_ThenItComesBackWithoutAnActionAndTheRestIsListed()
+    {
+        // Arrange: tables of its own, so the damaged rows are in no other test's scan.
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.Enforcement.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementStore store = new(tables);
+            EnforcementAction sound = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId()));
+            await store.AppendAsync(sound, Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_missing", StorageKeys.Head), Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_malformed", StorageKeys.Head) { ["i"] = "not-an-id" }, Ct);
+            await tables.Enforcement.AddEntityAsync(new TableEntity("ea_number", StorageKeys.Head) { ["i"] = 7 }, Ct);
+
+            // Act
+            List<StoredEnforcementAction> listed = await Equivalence.ReadAllAsync(t => store.ListAllAsync(1, t, Ct));
+
+            // Assert
+            listed.Where(row => row.Action is null).Select(row => row.Row).ShouldBe(["ea_missing", "ea_malformed", "ea_number"], ignoreOrder: true);
+            listed.Single(row => row.Action is not null).Action!.Id.ShouldBe(sound.Id);
+        }
+        finally
+        {
+            await tables.Enforcement.DeleteAsync(CancellationToken.None);
         }
     }
 

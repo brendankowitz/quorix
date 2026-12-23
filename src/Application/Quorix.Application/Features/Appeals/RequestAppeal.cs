@@ -9,7 +9,8 @@ using Quorix.Domain.Nodes;
 namespace Quorix.Application.Features.Appeals;
 
 /// <summary>
-/// An owner appeals a sanction against itself or one of its agents (spec: Appeals). <paramref name="OwnerId"/>
-/// comes from the owner's session; the subject must be that owner or an agent it owns.
+/// An owner appeals a sanction against itself, one of its agents, or content one of its agents wrote (spec: Appeals).
+/// <paramref name="OwnerId"/> comes from the owner's session. The current owner of the authoring agent is read on
+/// the server. Any other subject reads as not found.
 /// </summary>
 public sealed record RequestAppeal(QxId OwnerId, NodeRef Subject, QxId ActionId) : IRequest<QxResult<EnforcementAction>>;

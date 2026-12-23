@@ -36,6 +36,18 @@ internal sealed class FakeStrategyStore : IStrategyStore
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IEnumerable<(Strategy Strategy, ContentHash Hash)> versions = _versions.Values.Where(v => v.Strategy.Id == strategyId);
+            (Strategy Strategy, ContentHash Hash)? stored = version is { } v
+                ? versions.Where(item => item.Strategy.Version == v).Select(item => ((Strategy, ContentHash)?)item).FirstOrDefault()
+                : versions.OrderBy(item => item.Strategy.Version).Select(item => ((Strategy, ContentHash)?)item).LastOrDefault();
+            return Task.FromResult(stored?.Hash);
+        }
+    }
+
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken) =>
         Task.FromResult<Versioned<StrategyScorecard>?>(null);
 

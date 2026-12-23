@@ -19,6 +19,12 @@ public interface IStrategyStore
     /// <summary>Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent.</summary>
     Task<Strategy?> GetAsync(QxId strategyId, int? version, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The hash the version was accepted with, or the latest version's hash when <paramref name="version"/> is null.
+    /// Null when that version or its hash is absent. Reads only the stored hash.
+    /// </summary>
+    Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken);
+
     /// <summary>The scorecard in one context with its concurrency token, or null when none has been computed.</summary>
     Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken);
 

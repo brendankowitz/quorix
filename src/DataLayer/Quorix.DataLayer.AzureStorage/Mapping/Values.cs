@@ -83,6 +83,9 @@ internal static class Values
     public static ContentHash Hash(TableEntity entity, string name) =>
         ContentHash.TryParse(String(entity, name), out ContentHash hash) ? hash : throw Malformed(entity, name);
 
+    public static ContentHash? OptionalHash(TableEntity entity, string name) =>
+        entity.GetString(name) is null ? null : Hash(entity, name);
+
     public static Context Context(TableEntity entity, string name) => ContextCodec.Parse(String(entity, name));
 
     /// <summary>A version reference as <c>{id}:{version}</c>.</summary>

@@ -57,9 +57,12 @@ public static class WorkerJobs
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
+    /// <summary>Inserts missing content-quarantine pointers for the last 30 days (operator). Safe while publishing continues.</summary>
+    public const string QuarantinePointerRebuild = "quarantine-pointer-rebuild";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator, QuarantinePointerRebuild];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -79,6 +82,7 @@ public static class WorkerJobs
             (PublishingResume, []) => new SetPublishingPaused(Paused: false),
             (AggregatesRebuild, []) => new RebuildAggregates(),
             (LearningListRebuild, []) => new RebuildLearningList(),
+            (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
             (AgentListRebuild, []) => new RebuildAgentList(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),

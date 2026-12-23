@@ -36,6 +36,14 @@ public sealed class InMemoryLearningStore(InMemoryDatabase database) : ILearning
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId learningId, CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.Learnings.TryGetValue(learningId, out (Learning Learning, ContentHash Hash) stored) ? stored.Hash : (ContentHash?)null);
+        }
+    }
+
     public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
