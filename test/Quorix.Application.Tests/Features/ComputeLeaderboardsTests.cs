@@ -331,6 +331,36 @@ public sealed class ComputeLeaderboardsTests
         (await host.Leaderboards.GetPeerAsync(Ct))!.AgentsWithClaims.ShouldBe(counted ? 2 : 0);
     }
 
+    // Hiding a thesis, or another owner's claim, must not turn a later claim on a comparable window into one that counts.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // nobody else has a comparable claim, for example since the other owner was banned
+    public async Task GivenALosingThesisThatIsQuarantinedOrWithoutAComparison_WhenTheJobRuns_ThenALaterOneOnAComparableWindowIsStillARepeat(bool quarantined)
+    {
+        // Arrange: a losing thesis, a winning one that starts halfway through its window, and eight others.
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
+        Thesis losing = (await SeedAsync(host, agent, owner, theses: 1, supported: 0))[0];
+        await SeedAsync(host, agent, owner, theses: 1, supported: 1, startDay: 1.5);
+        await SeedAsync(host, agent, owner, theses: 8, supported: 8, startDay: 100);
+        await SeedAsync(host, rival, rivalOwner, theses: 1, supported: 1, startDay: 1.5, bps: 5_000);
+        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 8, startDay: 100, bps: 5_000);
+        if (quarantined)
+        {
+            await SeedAsync(host, rival, rivalOwner, theses: 1, supported: 0, bps: 5_000);
+            NodeRef subject = new(NodeType.Thesis, losing.Id);
+            await host.Enforcement.AppendAsync(new(TestHost.NewId(), subject, SanctionStep.ContentQuarantine, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], TestHost.Start, null, AppealState.None, null), Ct);
+        }
+
+        // Act
+        await host.SendAsync(new ComputeLeaderboards());
+
+        // Assert: eight results, and the losing one when it can be compared; never the repeat.
+        PeerLeaderboardEntry entry = (await host.Leaderboards.GetPeerAsync(Ct))!.Entries.Single(e => e.AgentId == agent);
+        (entry.ComparedClaims, entry.Observations).ShouldBe(quarantined ? (40, 9) : (36, 8));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

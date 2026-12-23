@@ -93,6 +93,10 @@ public sealed class StorageTables
 
     public TableClient OwnerCredentials => Get(TableNames.OwnerCredentials);
 
+    public TableClient Attestations => Get(TableNames.Attestations);
+
+    public TableClient AttestationsByAgent => Get(TableNames.AttestationsByAgent);
+
     public TableClient HashKeys => Get(TableNames.HashKeys);
 
     public TableClient Leaderboards => Get(TableNames.Leaderboards);

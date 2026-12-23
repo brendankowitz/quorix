@@ -20,7 +20,8 @@ namespace Quorix.Application.Features.Jobs;
 /// records, which hold only verdicts at a scored verification level. Agents readers may not see, and agents whose weight
 /// was removed, are left out before anything is scored, so they are neither ranked, compared with, nor counted. Only
 /// claims whose deadline lies in the last <see cref="WindowDays"/> days are scored, whenever they were decided: counting
-/// a claim that came true early before its deadline would favour the ones that come true. An owner with more claims than
+/// a claim that came true early before its deadline would favour the ones that come true. A thesis readers may not see
+/// still counts, so that hiding one never improves a record. An owner with more claims than
 /// its share is left out whole, because keeping some of its claims would let it push out bad results.
 /// </summary>
 /// <remarks>
