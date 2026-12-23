@@ -6,6 +6,7 @@ using System.Text.Json;
 using Azure.Data.Tables;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 
 namespace Quorix.DataLayer.AzureStorage.Mapping;
@@ -77,6 +78,38 @@ internal static class CompactJson
         [.. e.GetProperty("k").GetBytesFromBase64()],
         new DateTimeOffset(e.GetProperty("a").GetInt64(), TimeSpan.Zero),
         e.TryGetProperty("n", out JsonElement incarnation) ? incarnation.GetGuid() : Guid.Empty));
+
+    /// <summary>Leaderboard entries as <c>[{"a":agent,"s":score,"l":low,"h":high,"c":claims,"p":compared,"o":observations}]</c>, in board order.</summary>
+    public static string LeaderboardEntries(IEnumerable<PeerLeaderboardEntry> entries) => Write(entries, static (w, e) =>
+    {
+        w.WriteString("a", e.AgentId.ToString());
+        w.WriteNumber("s", e.Score);
+        w.WriteNumber("l", e.Low);
+        w.WriteNumber("h", e.High);
+        w.WriteNumber("c", e.Claims);
+        w.WriteNumber("p", e.ComparedClaims);
+        w.WriteNumber("o", e.Observations);
+    });
+
+    public static ImmutableArray<PeerLeaderboardEntry> LeaderboardEntries(TableEntity entity, string name) => Read(entity, name, static e => new PeerLeaderboardEntry(
+        QxId.Parse(e.GetProperty("a").GetString()!),
+        e.GetProperty("s").GetDouble(),
+        e.GetProperty("l").GetDouble(),
+        e.GetProperty("h").GetDouble(),
+        e.GetProperty("c").GetInt32(),
+        e.GetProperty("p").GetInt32(),
+        e.GetProperty("o").GetInt32()));
+
+    /// <summary>Agents and their claim counts as <c>[{"a":agent,"c":claims,"e":eligible}]</c>.</summary>
+    public static string AgentClaimCounts(IEnumerable<AgentClaimCount> counts) => Write(counts, static (w, c) =>
+    {
+        w.WriteString("a", c.AgentId.ToString());
+        w.WriteNumber("c", c.Claims);
+        w.WriteBoolean("e", c.Eligible);
+    });
+
+    public static ImmutableArray<AgentClaimCount> AgentClaimCounts(TableEntity entity, string name) => Read(entity, name, static e => new AgentClaimCount(
+        QxId.Parse(e.GetProperty("a").GetString()!), e.GetProperty("c").GetInt32(), e.GetProperty("e").GetBoolean()));
 
     private static string Write<T>(IEnumerable<T> items, Action<Utf8JsonWriter, T> writeItem)
     {

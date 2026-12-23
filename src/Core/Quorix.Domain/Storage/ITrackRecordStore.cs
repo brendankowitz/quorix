@@ -50,5 +50,12 @@ public interface ITrackRecordStore
 
     /// <summary>The instrument's tally over the agents shown there; empty when nothing has resolved.</summary>
     Task<ResolutionTally> GetInstrumentAsync(InstrumentRef instrument, CancellationToken cancellationToken);
-}
 
+    /// <summary>
+    /// Up to <paramref name="limit"/> (at most 1,000) contributions to the instrument's track record, one per resolved
+    /// claim, ordered by agent, thesis, version and claim. Every agent's are listed, whether or not readers may see the
+    /// agent: the caller decides that. A row that cannot be read is named in the page instead of failing it.
+    /// </summary>
+    /// <exception cref="ArgumentException">The token is not one this listing returned for this instrument.</exception>
+    Task<InstrumentContributionPage> ListInstrumentContributionsAsync(InstrumentRef instrument, int limit, string? continuationToken, CancellationToken cancellationToken);
+}
