@@ -9,12 +9,12 @@ internal sealed class CapturingLogger<T> : ILogger<T>
 {
     private readonly Lock _gate = new();
     private readonly List<(LogLevel Level, EventId EventId, string Message)> _entries = [];
-    private readonly List<Exception?> _exceptions = [];
+    private readonly List<Exception> _exceptions = [];
 
     public IReadOnlyList<(LogLevel Level, EventId EventId, string Message)> Entries { get { lock (_gate) { return [.. _entries]; } } }
 
-    /// <summary>The exception each entry was logged with, or null.</summary>
-    public IReadOnlyList<Exception?> Exceptions { get { lock (_gate) { return [.. _exceptions]; } } }
+    /// <summary>The exceptions passed to the log, which a sink would write out with their messages.</summary>
+    public IReadOnlyList<Exception> Exceptions { get { lock (_gate) { return [.. _exceptions]; } } }
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
@@ -26,7 +26,10 @@ internal sealed class CapturingLogger<T> : ILogger<T>
         lock (_gate)
         {
             _entries.Add((logLevel, eventId, formatter(state, exception)));
-            _exceptions.Add(exception);
+            if (exception is not null)
+            {
+                _exceptions.Add(exception);
+            }
         }
     }
 }

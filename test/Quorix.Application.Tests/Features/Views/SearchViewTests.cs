@@ -479,7 +479,7 @@ public sealed class SearchViewTests
         view.Items.ShouldHaveSingleItem().Id.ShouldBe(new NodeRef(NodeType.Strategy, sound.Id).ToString());
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3143, 3144, 3145]);
         logger.Entries.ShouldAllBe(e => !e.Message.Contains("copper", StringComparison.OrdinalIgnoreCase));
-        logger.Exceptions.ShouldAllBe(e => e == null, "an exception's message may hold the author's text");
+        logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
     }
 
     [Fact]
