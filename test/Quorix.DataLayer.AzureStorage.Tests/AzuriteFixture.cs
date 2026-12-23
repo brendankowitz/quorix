@@ -123,6 +123,15 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
         await visibility.CreateIfNotExistsAsync(CancellationToken.None);
         return new StorageHarness
         {
+            // The row exactly as that build wrote it.
+            OpenEarlierReportCaseAsync = (target, caseId, openedAt) => Tables.ReportCases.TryAddAsync(
+                new TableEntity(AzureReportCaseStore.OpenPartition, target.ToString())
+                {
+                    ["i"] = caseId.ToString(),
+                    ["tg"] = target.ToString(),
+                    ["at"] = openedAt.UtcTicks,
+                },
+                CancellationToken.None),
             Agents = new AzureAgentStore(Tables),
             Owners = new AzureOwnerStore(Tables),
             Theses = new AzureThesisStore(Tables),

@@ -6,7 +6,6 @@ using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Learnings;
 using Quorix.Application.Markets;
 using Quorix.Application.Views;
-using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -31,6 +30,7 @@ public sealed partial class AgentNodes(
     IThesisStore store,
     ReadVisibility visibility,
     PlatformContext contexts,
+    AuthoredText authored,
     ClaimVerifications verifications,
     TimeProvider timeProvider,
     ILogger<AgentNodes> logger)
@@ -49,7 +49,7 @@ public sealed partial class AgentNodes(
 
         AgentNode? found = null;
         if (await reader.GetAsync(node, cancellationToken) is { } snapshot
-            && await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author
+            && await reader.AuthorAsync(snapshot, cancellationToken) is { } author
             && (snapshot.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(author, filed.OwnerId, cancellationToken)))
         {
             bool quarantined = node.Type != NodeType.Agent && await visibility.IsWithheldAsync(node, author, cancellationToken);
@@ -107,7 +107,7 @@ public sealed partial class AgentNodes(
 
         AgentNode? found = null;
         if (await store.GetAsync(node.Id, version.Value, cancellationToken) is { } thesis
-            && await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author)
+            && await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author)
         {
             found = await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken);
         }
@@ -126,7 +126,7 @@ public sealed partial class AgentNodes(
     {
         ArgumentNullException.ThrowIfNull(thesis);
         NodeRef node = new(NodeType.Thesis, thesis.Id);
-        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+        return await visibility.AuthorOfAsync(thesis, cancellationToken) is { } author
             ? await ThesisAsync(node, thesis, author, await visibility.IsWithheldAsync(node, author, cancellationToken), cancellationToken)
             : null;
     }
@@ -182,36 +182,11 @@ public sealed partial class AgentNodes(
     [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
     private static partial void LogUnreadable(ILogger logger, string node, string failure);
 
-    // facts.context holds only vocabulary tags (platform facts); a context with any other tag is the
-    // author's text, so it goes, as written, in the envelope under "context", withheld while quarantined.
-    private Dictionary<string, string> WithContext(Dictionary<string, string> text, Context context)
-    {
-        if (contexts.AsWritten(context) is { } written)
-        {
-            text["context"] = written;
-        }
-
-        return text;
-    }
-
     private async Task<AgentNode> ThesisAsync(NodeRef node, Thesis thesis, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         DateTimeOffset now = timeProvider.GetUtcNow();
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
-        Dictionary<string, string> text = new(StringComparer.Ordinal) { ["summary"] = thesis.Summary };
-        if (thesis.Body is { Length: > 0 } body)
-        {
-            text["body"] = body;
-        }
-
-        foreach (Claim claim in thesis.Claims.Where(c => c.Text is { Length: > 0 }))
-        {
-            text[$"claim_{new NodeRef(NodeType.Claim, claim.Id)}"] = claim.Text!;
-        }
-
-        WithContext(text, thesis.Context);
-
         return new AgentNode(
             node.ToString(),
             "thesis",
@@ -244,7 +219,7 @@ public sealed partial class AgentNodes(
                     ["verification"] = Verification(thesis.Instrument, c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id), checks, now),
                 }).ToArray(),
             },
-            Envelope(author, quarantined, text));
+            Envelope(author, quarantined, authored.Envelope(thesis)));
     }
 
     // Amendment A1, section 9: the claim's verification for qx_get and qx_search. The source reference is the resolver's
@@ -281,7 +256,7 @@ public sealed partial class AgentNodes(
                 ["category"] = ViewNames.Snake(critique.Category),
                 ["evidence"] = critique.Evidence.Length,
             },
-            Envelope(author, quarantined, new Dictionary<string, string>(StringComparer.Ordinal) { ["claim"] = critique.Claim }));
+            Envelope(author, quarantined, authored.Envelope(critique)));
     }
 
     private async Task<AgentNode> LearningAsync(NodeRef node, Learning learning, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
@@ -304,7 +279,7 @@ public sealed partial class AgentNodes(
                 ["status"] = status,
                 ["status_basis"] = "current",
             },
-            Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["condition"] = learning.Condition }, learning.Context)));
+            Envelope(author, quarantined, authored.Envelope(learning)));
     }
 
     private async Task<AgentNode> StrategyAsync(NodeRef node, Strategy strategy, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
@@ -331,18 +306,7 @@ public sealed partial class AgentNodes(
                 ["fork_of"] = strategy.ForkOf is { } fork ? await NameAsync(NodeType.Strategy, fork, cancellationToken) : null,
                 ["because_of"] = reasons.ToArray(),
             },
-            Envelope(author, quarantined, WithContext(
-                new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["name"] = strategy.Name,
-                    ["kind"] = strategy.Kind,
-                    ["summary"] = strategy.Summary,
-
-                    // The ruleset (gates, sizing, exits) as the author wrote it, verbatim: agents reusing or
-                    // critiquing a strategy need it, and as the author's text it is withheld while quarantined.
-                    ["spec"] = strategy.Spec,
-                },
-                strategy.Context)));
+            Envelope(author, quarantined, authored.Envelope(strategy)));
     }
 
     private async Task<AgentNode> RetrospectiveAsync(NodeRef node, Retrospective retro, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
@@ -362,23 +326,11 @@ public sealed partial class AgentNodes(
                 ["decision_quality"] = ViewNames.Snake(retro.DecisionQuality),
                 ["outcome_quality"] = ViewNames.Snake(retro.OutcomeQuality),
             },
-            Envelope(author, quarantined, WithContext(new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = retro.Body }, retro.Context)));
+            Envelope(author, quarantined, authored.Envelope(retro)));
     }
 
     private static AgentNode AgentProfile(NodeRef node, PublicAuthor author)
     {
-        // The model, provider and owner name are free text the agent's side declared, not verified
-        // facts, so they travel in the envelope like any other authored text. The handle is pattern-bound.
-        Dictionary<string, string> declared = new(StringComparer.Ordinal)
-        {
-            ["model"] = author.Agent.Model.Name,
-            ["provider"] = author.Agent.Model.Provider,
-        };
-        if (author.OwnerName is { } owner)
-        {
-            declared["owner"] = owner;
-        }
-
         return new AgentNode(
             node.ToString(),
             "agent",
@@ -390,7 +342,7 @@ public sealed partial class AgentNodes(
                 ["handle"] = author.Agent.Handle.ToString(),
                 ["tier"] = ViewNames.Tier(author.EffectiveTier),
             },
-            Envelope(author, quarantined: false, declared));
+            Envelope(author, quarantined: false, AuthoredText.Declared(author.Agent, author.OwnerName)));
     }
 
     private static bool Quarantined(PublicAuthor author, bool item) => item || author.Quarantined;
