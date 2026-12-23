@@ -58,13 +58,18 @@ namespace Quorix.Scoring.Reputation;
 /// </remarks>
 public static class PeerScores
 {
+    /// <summary>
+    /// Two fundamentals claims whose deadlines are fewer days apart than this can be decided by one filing. It follows from
+    /// the filings reader, which lets one decide every deadline until the next fiscal year's end, at most the longest year
+    /// it reads (<c>SecEdgarFundamentalsSource.MaxYearDays</c>) and a day later: a change there is a change here.
+    /// </summary>
+    public const int SharedFilingDays = 380;
+
     private const double Scale = 100.0;
 
     // Compared claims start no further apart than the longer window divided by this.
     private const int StartShare = 10;
 
-    // 53 weeks.
-    private static readonly TimeSpan LongestFiscalYear = TimeSpan.FromDays(371);
 
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
@@ -114,7 +119,7 @@ public static class PeerScores
     // every figure of a fiscal year, which decides every deadline up to the next year-end. Any other value is taken from the
     // market's one close of the deadline's day, even if a correction of the calendar moved the hour.
     private static bool CanShareResult(PeerClaim a, PeerClaim b) => a.YearlyResult
-        ? (a.Window.End - b.Window.End).Duration() < LongestFiscalYear
+        ? (a.Window.End - b.Window.End).Duration() < TimeSpan.FromDays(SharedFilingDays)
         : a.Window.End.UtcDateTime.Date == b.Window.End.UtcDateTime.Date;
 
     private static bool IsComparedByRule(PeerClaim claim) => claim.Question is { Test: ClaimTest.At } question && (claim.YearlyResult || question.EntryClose is not null);

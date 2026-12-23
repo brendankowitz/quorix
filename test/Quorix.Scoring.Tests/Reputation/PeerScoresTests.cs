@@ -226,7 +226,7 @@ public sealed class PeerScoresTests
     [InlineData(false, 1, 1)] // price, and return a day later: nearly the same move
     [InlineData(false, 30, 1)] // half of the longer period
     [InlineData(false, 31, 2)]
-    [InlineData(true, 371, 2)] // another year's figure, though the periods overlap by more than half
+    [InlineData(true, 380, 2)] // another year's figure, though the periods overlap by more than half
     public void GivenAnotherMetricOverASimilarPeriod_WhenScored_ThenOnlyMarketMovesAreARepeat(bool yearly, int daysLonger, int expected)
     {
         int days = yearly ? 1_000 : 30;
@@ -262,8 +262,8 @@ public sealed class PeerScoresTests
     }
 
     [Theory]
-    [InlineData(true, 370, 0, 1)]
-    [InlineData(true, 371, 0, 2)]
+    [InlineData(true, 379, 0, 1)]
+    [InlineData(true, 380, 0, 2)]
     [InlineData(false, 1, 0, 2)]
     [InlineData(false, 1, -3, 1)] // the same day, whose close a calendar correction moved
     public void GivenALaterDeadline_WhenItCanRestOnTheSameResult_ThenItIsARepeat(bool yearly, int daysLater, int hours, int expected)
@@ -929,7 +929,7 @@ public sealed class PeerScoresTests
         {
             if (!counted.Any(c => c.Thesis != claim.Thesis && (ComparableClaims.AreComparable(c.YearlyResult || claim.YearlyResult ? c.Window : c.Window with { Metric = claim.Window.Metric }, claim.Window)
                 || (c.Window.Instrument == claim.Window.Instrument && c.YearlyResult == claim.YearlyResult
-                    && (claim.YearlyResult ? Math.Abs((c.Window.End - claim.Window.End).TotalDays) < 371 : c.Window.End.Date == claim.Window.End.Date)))))
+                    && (claim.YearlyResult ? Math.Abs((c.Window.End - claim.Window.End).TotalDays) < 380 : c.Window.End.Date == claim.Window.End.Date)))))
             {
                 counted.Add(claim);
             }

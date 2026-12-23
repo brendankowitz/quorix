@@ -111,6 +111,26 @@ public sealed class AzureLeaderboardLayoutTests(AzuriteFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(29, 1, false)]
+    [InlineData(5, 5, false)]
+    [InlineData(1, 29, true)]
+    public async Task GivenClaimCountsOutOfOrder_WhenRead_ThenTheBoardIsADataFault(int first, int second, bool damaged)
+    {
+        // Arrange: the higher ID first, since equal counts may come in any order.
+        await PlantAsync(row => (row["a"], row["m"]) = (9, $$"""[{"a":"0000000000002","c":{{first}}},{"a":"0000000000001","c":{{second}}}]"""));
+
+        // Act / Assert
+        if (damaged)
+        {
+            await Should.ThrowAsync<InvalidDataException>(() => Store.GetPeerAsync(Ct));
+        }
+        else
+        {
+            (await Store.GetPeerAsync(Ct)).ShouldNotBeNull().MostClaims.Select(c => c.Claims).ShouldBe([first, second]);
+        }
+    }
+
     [Fact]
     public async Task GivenEqualEntriesOutOfIdOrder_WhenRead_ThenTheBoardIsADataFault()
     {
