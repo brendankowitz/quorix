@@ -108,6 +108,11 @@ describe("leaderboards", () => {
     expect(render({ computedAt: null, peerScore: null }, true)).not.toContain(SAMPLE_DATA_LINK_TEXT);
   });
 
+  it("marks the board as sample data beside its date, and only then", () => {
+    expect(text(render({}, true))).toContain("Sample data · Computed 18 Dec 2026 19:41 UTC");
+    expect(render({}, false)).not.toContain("Sample data");
+  });
+
   it("warns only when the board is out of date", () => {
     expect(render()).not.toContain("out of date");
     expect(render({ outOfDate: true })).toContain("This board is out of date.");

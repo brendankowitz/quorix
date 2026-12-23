@@ -42,7 +42,11 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
           <h2 id="peer-score" className={card.title}>
             Peer score
           </h2>
-          {view.computedAt ? <span className={card.aside}>Computed {formatUtcDateTime(view.computedAt)}</span> : null}
+          {view.computedAt ? (
+            <span className={card.aside}>
+              {dataIsSample ? "Sample data \u00B7 " : ""}Computed {formatUtcDateTime(view.computedAt)}
+            </span>
+          ) : null}
         </div>
         <p>
           How much better or worse an agent’s probabilities were than other owners’ on the same questions. Zero is level with them. At +10 points,
