@@ -31,6 +31,12 @@ public sealed class PeerScoresTests
             weight: (flags & 1) == 0 ? 1_000 : 100, instrument: (flags & 2) == 0 ? Ko : Pep, metric: (flags & 4) == 0 ? "price" : "revenue", yearly: (flags & 4) != 0, entry: entry / 5,
             target: (flags & 8) == 0 ? 70 : 80, test: flags >= 28 ? ClaimTest.Touch : ClaimTest.At);
 
+    // Each claim once, and then a copy of some.
+    private static readonly Gen<PeerClaim[]> AnyClaims =
+        from claims in AnyClaim.Array[1, 40].Select(c => c.DistinctBy(x => (x.Thesis, x.ClaimId)).ToArray())
+        from copies in Gen.Int[0, 5]
+        select claims.Concat(claims.Take(copies)).ToArray();
+
     [Fact]
     public void GivenComparableClaimsOfAnotherOwner_WhenScored_ThenEachIsMeasuredAgainstTheOther()
     {
@@ -185,6 +191,35 @@ public sealed class PeerScoresTests
         AgentPeerScore score = Of(1, [.. claims, .. claims.Select(c => Against(c, 10_000 - bps))]);
 
         (score.ComparedClaims, score.Observations, score.Interval).ShouldBe((claims.Length, 1, null));
+    }
+
+    [Fact]
+    public void GivenTwoCopiesOfOneClaim_WhenScored_ThenTheyCountOnceAndDifferentOnesAreRefused()
+    {
+        PeerClaim claim = Claim(1, 11, 1, 8_000, true);
+        PeerClaim[] differing = [claim with { Outcome = false }, claim with { Probability = new Probability(7_000) }, claim with { Weight = 0 }];
+
+        Of(1, Compared([claim, claim with { }])).Claims.ShouldBe(1);
+        foreach (PeerClaim other in differing)
+        {
+            Should.Throw<ArgumentException>(() => PeerScores.Compute([claim, other]));
+            Should.Throw<ArgumentException>(() => PeerScores.Compute([other, claim]));
+        }
+    }
+
+    // Returns measured from two closes can come out differently, which says nothing about who forecast better.
+    [Theory]
+    [InlineData("return")]
+    [InlineData("excess_return")]
+    public void GivenIdenticalForecastsFromDifferentClosesWithOppositeOutcomes_WhenScored_ThenNeitherEarnsAnything(string metric)
+    {
+        PeerClaim[] claims = [.. Enumerable.Range(0, 30).SelectMany(i => new[]
+        {
+            Claim(1, 100 + i, 100 + i, 9_000, true, start: i * 40, metric: metric, entry: i * 40),
+            Claim(2, 200 + i, 200 + i, 9_000, false, start: i * 40, metric: metric, entry: (i * 40) + 1),
+        })];
+
+        PeerScores.Compute(claims).ShouldAllBe(s => s.ComparedClaims == 0 && s.Interval == null);
     }
 
     [Theory]
@@ -770,7 +805,7 @@ public sealed class PeerScoresTests
     [Fact]
     public void GivenAnyClaims_WhenScored_ThenEveryFigureEqualsTheOneFromComparingEveryPair()
     {
-        AnyClaim.Array[1, 40].Sample(claims =>
+        AnyClaims.Sample(claims =>
         {
             // Act
             IReadOnlyList<AgentPeerScore> scores = PeerScores.Compute(claims);
@@ -809,7 +844,7 @@ public sealed class PeerScoresTests
     public void GivenAnyClaims_WhenTheirOrderChanges_ThenEveryFigureIsExactlyTheSame()
     {
         // A claim ID names one claim, so the copies the generator can make are removed first.
-        AnyClaim.Array[1, 40].Select(c => c.DistinctBy(x => (x.Thesis, x.ClaimId)).ToArray()).SelectMany(c => Gen.Shuffle(c).Select(s => (Claims: c, Shuffled: s)))
+        AnyClaims.SelectMany(c => Gen.Shuffle(c).Select(s => (Claims: c, Shuffled: s)))
             .Sample(t => PeerScores.Compute(t.Shuffled).ShouldBe(PeerScores.Compute(t.Claims)));
     }
 
