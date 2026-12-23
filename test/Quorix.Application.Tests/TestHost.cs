@@ -61,6 +61,7 @@ internal sealed class TestHost : IDisposable
         ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
+        SearchWords = new InMemorySearchWordStore(jobs);
         StrategyList = new InMemoryStrategyListStore(jobs);
         EnforcementList = new FakeEnforcementListStore(jobs);
         HashKeys = new FakeHashKeyStore(jobs);
@@ -94,6 +95,7 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(Learnings).As<ILearningStore>();
         builder.RegisterInstance(LearningList).As<ILearningListStore>();
         builder.RegisterInstance(AgentList).As<IAgentListStore>();
+        builder.RegisterInstance(SearchWords).As<ISearchWordStore>();
         builder.RegisterInstance(StrategyList).As<IStrategyListStore>();
         builder.RegisterInstance(EnforcementList).As<IEnforcementListStore>();
         builder.RegisterInstance(HashKeys).As<IHashKeyStore>();
@@ -159,6 +161,8 @@ internal sealed class TestHost : IDisposable
     public InMemoryLearningListStore LearningList { get; }
 
     public InMemoryAgentListStore AgentList { get; }
+
+    public InMemorySearchWordStore SearchWords { get; }
 
     public InMemoryStrategyListStore StrategyList { get; }
 

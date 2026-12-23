@@ -99,7 +99,7 @@ internal static class CompactJson
 
     private static ImmutableArray<T> Read<T>(TableEntity entity, string name, Func<JsonElement, T> readItem)
     {
-        string? json = entity.GetString(name);
+        string? json = Values.OptionalString(entity, name);
         if (string.IsNullOrEmpty(json))
         {
             return [];

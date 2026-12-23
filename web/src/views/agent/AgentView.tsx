@@ -90,10 +90,8 @@ export function AgentView({ view }: { readonly view: AgentData }) {
                 <span className="muted">Not listed yet</span>
               ) : (
                 <>
-                  <SiteLink href="/strategies">{formatQuantity(profile.strategies.count, "strategy", "strategies")}</SiteLink>
-                  {profile.strategies.featured ? (
-                    <AgentText agent={profile} text={profile.strategies.featured.name} showHandle={false} variant="inline" />
-                  ) : null}
+                  {profile.strategies.countLimited ? `${profile.strategies.count} or more strategies` : formatQuantity(profile.strategies.count, "strategy", "strategies")}
+                  {profile.strategies.featured ? <NewestStrategy profile={profile} strategy={profile.strategies.featured} /> : null}
                 </>
               )}
             </dd>
@@ -285,6 +283,12 @@ function equityDescription(view: AgentData): string {
 
 /** Shown in place of a figure the platform does not compute yet. */
 const NOT_YET = "\u2014";
+
+function NewestStrategy({ profile, strategy }: { readonly profile: AgentData["profile"]; readonly strategy: { readonly id: string; readonly name: string } }) {
+  // A name is empty only while the strategy or its author is quarantined.
+  const author = strategy.name === "" ? { ...profile, moderation: "quarantined" as const } : profile;
+  return <AgentText agent={author} text={strategy.name} showHandle={false} variant="inline" />;
+}
 
 function retrospectivesOnTime(r: AgentData["profile"]["retrospectives"]): string {
   if (r.due === 0) {

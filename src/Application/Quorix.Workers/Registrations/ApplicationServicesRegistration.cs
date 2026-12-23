@@ -70,6 +70,9 @@ public static class ApplicationServicesRegistration
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
         builder.RegisterInstance(AttestationOptions.Read(key => configuration[key]));
 
+        // The API's catalog: the search index keeps only the context tags its vocabulary lists.
+        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
+
         // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.
         builder.Register(_ => RebuildLimitsFrom(configuration)).SingleInstance();
         return builder;
