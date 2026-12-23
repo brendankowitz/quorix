@@ -141,7 +141,7 @@ The projector inserts both rows after each version's home write. They are two in
 | Part | Limit | Order |
 |---|---|---|
 | Versions | latest 20 | newest first |
-| Reasons (learnings and critiques) | 20 different ones a page | newest version first |
+| Reasons (learnings and critiques), and the critiques a reason answers | 20 different ones a page, each counted once | newest version first |
 | Theses counted | 20 | oldest first, as the graph lists them |
 | Earlier thesis versions with verdicts | 20 a page | newest first in each thesis |
 | Forks | 10 | oldest first |
@@ -149,7 +149,7 @@ The projector inserts both rows after each version's home write. They are two in
 
 With every limit reached and nothing cached, one request makes 311 store calls. A test counts them. This is not the number of storage requests: the latest version of a node, for example, takes two (its head, then the version). An agent costs five calls the first time, which is why the page also limits how many it looks up. A part that left something out says so (`originUnreadable`, `versionsLimited`, `reasonsLimited`, `scorecard.limited`, `forksLimited`), and every scorecard count is then a lower bound.
 
-- **Critiques as reasons:** one is shown only when what it was written about may be shown too, because its text can name it. While that work is quarantined or removed, or its author is quarantined, the critique's text is withheld too, because it can quote it. Every read follows this rule (see [Safety and enforcement](../safety-and-enforcement/readme.md#critiques-of-withheld-work)).
+- **Critiques as reasons:** one is shown only when what it was written about may be shown too, because its text can name it. While that work is quarantined or removed, or its author is quarantined, the critique's text is withheld too, because it can quote it. Every read follows this rule (see [Safety and enforcement](../safety-and-enforcement/readme.md#text-that-quotes-withheld-work)).
 - **Counted:** every claim of a thesis's latest version, when that version declares the strategy, and the decided claims of its earlier versions that declared it, because a revision never removes a verdict (INV-6). Kill criteria are not claims. Any version of the strategy counts, because the graph names the strategy and not its version.
 - **Passed on:** theses whose latest version declares the strategy and decided NO_ACTION.
 - **Not computed:** log and peer scores by strategy. They are `null`, and the page must say so.

@@ -47,7 +47,7 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
         await Store.PublishCritiqueAsync(Samples.Critique(new NodeRef(NodeType.Strategy, Samples.NewId())), Samples.Hash("other"), Ct);
 
         // Act
-        List<Critique> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListCritiquesAsync(target, 3, t, Ct))).Select(l => l.Item)];
+        List<Critique> listed = [.. (await Equivalence.ReadAllAsync(t => Store.ListCritiquesAsync(target, 3, t, Ct))).Select(l => l.Entry!.Item)];
 
         // Assert
         listed.Select(c => c.Id).ShouldBe(critiques.Select(c => c.Id));
@@ -60,12 +60,12 @@ public abstract class ContentStoreContract(IStorageFactory factory) : StorageCon
         NodeRef target = new(NodeType.Thesis, Samples.NewId());
         Critique critique = Samples.Critique(target);
         await Store.PublishCritiqueAsync(critique, Samples.Hash(critique.Id.ToString()), Ct);
-        Listed<Critique> first = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        Listed<Critique> first = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem().Entry.ShouldNotBeNull();
         await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
 
         // Act
         await Store.PublishCritiqueAsync(critique, Samples.Hash(critique.Id.ToString()), Ct);
-        Listed<Critique> again = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem();
+        Listed<Critique> again = (await Store.ListCritiquesAsync(target, 10, null, Ct)).Items.ShouldHaveSingleItem().Entry.ShouldNotBeNull();
 
         // Assert
         again.ListedAt.ShouldBe(first.ListedAt);
