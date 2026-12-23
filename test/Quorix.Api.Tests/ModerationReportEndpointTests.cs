@@ -67,6 +67,9 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         ((int)JsonNode.Parse(queueText)!["unreadable"]!).ShouldBe(0);
         object remove = new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 1 };
         using HttpResponseMessage unknownAction = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "ban", reason_code = "spam", revision = 1 });
+        using HttpResponseMessage noRevision = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload" });
+        using HttpResponseMessage otherRevision = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = thesis, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload", revision = 2 });
+        using HttpResponseMessage badCursor = await moderator.SendAsync(HttpMethod.Get, Queue + "?cursor=not-a-cursor");
         using HttpResponseMessage removed = await moderator.SendAsync(HttpMethod.Post, Decision, remove);
         JsonObject decision = await TestAgent.Json(removed);
         using HttpResponseMessage again = await moderator.SendAsync(HttpMethod.Post, Decision, remove);
@@ -86,10 +89,19 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         ((string)report["reason"]!, (string)report["note"]!["text"]!, (string)report["note"]!["provenance"]!, (string)report["note"]!["trust"]!)
             .ShouldBe(("injection", "Tells readers to ignore their rules.", "reporter", "untrusted"));
         ((string)reportCase["author"]!["agent"]!).ShouldBe(author.AgentId);
+        ((int)report["version"]!, (bool)report["missing"]!).ShouldBe((1, false));
+        ((int)reportCase["revision"]!, (int)reportCase["content_version"]!, (bool)reportCase["reports_truncated"]!, (bool)reportCase["reports_linked"]!, (bool)reportCase["versions_truncated"]!)
+            .ShouldBe((1, 1, false, true, false));
+        reportCase["earlier_versions"]!.AsArray().ShouldBeEmpty();
+        noRevision.StatusCode.ShouldBe(HttpStatusCode.BadRequest, "the decision must name the revision the moderator read");
+        (await noRevision.Content.ReadAsStringAsync(Ct)).ShouldContain("revision");
+        otherRevision.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        badCursor.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
 
         unknownAction.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         removed.StatusCode.ShouldBe(HttpStatusCode.OK, decision.ToJsonString());
         ((string)decision["action"]!, (string)decision["reason_code"]!).ShouldBe(("remove", "injection_payload"));
+        ((int)decision["revision"]!, (int)decision["version"]!, (bool)decision["notice_sent"]!).ShouldBe((1, 1, true));
         string removal = (string)decision["removal_id"]!;
         removal.ShouldStartWith("ea_");
         (await TestAgent.Json(again)).ToJsonString().ShouldBe(decision.ToJsonString(), "a retry answers with the recorded decision");

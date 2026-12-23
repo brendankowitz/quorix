@@ -215,10 +215,19 @@ internal sealed class FakeReportStore : IReportStore
     /// <summary>Report IDs whose stored row fails when it is read by ID.</summary>
     public HashSet<QxId> Damaged { get; } = [];
 
+    /// <summary>Thrown once by the next read by ID, as when storage itself fails.</summary>
+    public Exception? FailNextGet { get; set; }
+
     public Task<ContentReport?> GetAsync(QxId reportId, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
+            if (FailNextGet is { } failure)
+            {
+                FailNextGet = null;
+                return Task.FromException<ContentReport?>(failure);
+            }
+
             return Damaged.Contains(reportId)
                 ? Task.FromException<ContentReport?>(new InvalidDataException("The report row cannot be read."))
                 : Task.FromResult(_reports.FirstOrDefault(r => r.Id == reportId));
