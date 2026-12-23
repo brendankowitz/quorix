@@ -120,7 +120,8 @@ public sealed class WriteReplayTests
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
-        AcceptedWrite inFlight = host.Accepted.Enqueued.Single().Message with { Version = 2 };
+        AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
+        AcceptedWrite inFlight = message with { Version = 2, Quarantine = message.Quarantine! with { SubjectVersion = 2 } };
         host.Time.Advance(TimeSpan.FromMinutes(10));
 
         // Act
@@ -298,6 +299,8 @@ public sealed class WriteReplayTests
         message.Quarantine!.RulesVersion.ShouldBe("2026-01");
         EnforcementAction action = host.Enforcement.All.ShouldHaveSingleItem();
         action.RulesVersion.ShouldBe("2026-01");
+        message.Quarantine!.SubjectVersion.ShouldBe(1);
+        action.SubjectVersion.ShouldBe(1);
         System.Text.Json.JsonSerializer.Serialize(action).ShouldBe(System.Text.Json.JsonSerializer.Serialize(committed));
         EnforcementAction fresh = await host.ApplySanctionAsync(new Quorix.Application.Enforcement.SanctionDecision(
             message.Node, SanctionStep.ContentQuarantine, "spam", [message.Node], DecisionMaker.Automated, [], Quorix.Application.Enforcement.SanctionPolicy.MaxQuarantine));
@@ -355,7 +358,10 @@ public sealed class WriteReplayTests
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy) with { Summary = "The rumour is the numbers leaked early." }));
         AcceptedWrite message = host.Accepted.Enqueued.Single().Message;
-        AcceptedWrite discarded = lostRace ? message with { Hash = ContentHash.Of("{\"other\":1}"u8) } : message with { Version = 2 };
+        ContentHash loser = ContentHash.Of("{\"other\":1}"u8);
+        AcceptedWrite discarded = lostRace
+            ? message with { Hash = loser, Quarantine = message.Quarantine! with { SubjectHash = loser } }
+            : message with { Version = 2, Quarantine = message.Quarantine! with { SubjectVersion = 2 } };
         host.Time.Advance(ReplayAcceptedWriteHandler.AbandonAfter);
 
         // Act

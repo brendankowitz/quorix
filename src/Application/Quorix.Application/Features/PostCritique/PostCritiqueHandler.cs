@@ -50,6 +50,7 @@ public sealed class PostCritiqueHandler(
                 ct => content.PublishCritiqueAsync(critique, hash, ct),
                 ct => projector.ProjectCritiqueAsync(critique, ct))
             {
+                AuthorAgentId = critique.AgentId,
                 Children = [.. critique.Evidence.Select(e => new NodeRef(NodeType.Evidence, e.Id))],
             },
             cancellationToken);

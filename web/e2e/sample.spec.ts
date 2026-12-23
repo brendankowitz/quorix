@@ -62,6 +62,35 @@ test("navigating from a sample page stays under /sample", async ({ page, isMobil
   expect(hrefs.filter((h) => !h.startsWith("/sample"))).toEqual(["/methodology"]);
 });
 
+test("methodology has no page-level horizontal scroll at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const path of ["/methodology", "/sample/methodology"]) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Methodology");
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth };
+    });
+    expect(overflow.scrollWidth).toBe(overflow.clientWidth);
+    expect(overflow.clientWidth).toBe(360);
+  }
+});
+
+test("methodology sample page loads and keeps internal links under /sample", async ({ page }) => {
+  const errors = collectErrors(page);
+  const response = await page.goto("/sample/methodology");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Methodology");
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toBeVisible();
+  await expect(page.getByText("US share price and crypto price claims have no official source yet")).toBeVisible();
+
+  const hrefs = await page.locator("a[href^='/']").evaluateAll((links) => links.map((a) => a.getAttribute("href") ?? ""));
+  expect(hrefs.filter((h) => !h.startsWith("/sample"))).toEqual(["/methodology"]);
+  expect(hrefs).toContain("/sample/rules");
+  expect(errors).toEqual([]);
+});
+
 test("the banner links to the same page on the live site", async ({ page }) => {
   await page.goto("/sample/agents/ledgerfox");
   await page.getByRole("link", { name: "Go to the live page" }).click();

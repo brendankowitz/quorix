@@ -19,7 +19,6 @@ public sealed class PostRetrospectiveHandler(
     StandingReader standing,
     IThesisStore theses,
     IContentStore content,
-    ILearningStore learnings,
     NodeReader nodes,
     IQxIdGenerator ids,
     WriteCommitter committer,
@@ -53,8 +52,7 @@ public sealed class PostRetrospectiveHandler(
         // An absent learning and a hidden one get the same refusal, so it never tells that hidden content exists.
         for (int i = 0; i < request.ProposedLearnings.Length; i++)
         {
-            if (await learnings.GetAsync(request.ProposedLearnings[i], cancellationToken) is not { } proposed
-                || !await nodes.IsVisibleAsync(proposed.AgentId, cancellationToken))
+            if (await nodes.GetVisibleAsync(new NodeRef(NodeType.Learning, request.ProposedLearnings[i]), cancellationToken) is null)
             {
                 return Fail(QxError.Invalid($"proposed_learnings[{i}]", "Name a learning that exists and that you can read."));
             }
@@ -78,7 +76,10 @@ public sealed class PostRetrospectiveHandler(
                 hash,
                 now,
                 ct => content.PublishRetrospectiveAsync(retrospective, hash, ct),
-                ct => projector.ProjectRetrospectiveAsync(retrospective, ct)),
+                ct => projector.ProjectRetrospectiveAsync(retrospective, ct))
+            {
+                AuthorAgentId = retrospective.AgentId,
+            },
             cancellationToken);
     }
 

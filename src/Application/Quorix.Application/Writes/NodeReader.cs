@@ -3,6 +3,7 @@
 
 using Quorix.Application.Reads;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Writes;
@@ -22,8 +23,22 @@ public sealed class NodeReader(
     ReadVisibility visibility)
 {
     /// <summary>The node when it exists and readers may see it; null when absent or hidden, alike.</summary>
-    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken) =>
-        await GetAsync(node, cancellationToken) is { } snapshot && await IsVisibleAsync(snapshot.AuthorAgentId, cancellationToken) ? snapshot : null;
+    public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (await GetAsync(node, cancellationToken) is not { } snapshot
+            || await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+        {
+            return null;
+        }
+
+        // A learning filed under an owner that no longer owns its author stays hidden while that owner is banned.
+        if (snapshot.Node is Learning learning && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken))
+        {
+            return null;
+        }
+
+        return snapshot;
+    }
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>
     public async Task<bool> IsVisibleAsync(QxId authorId, CancellationToken cancellationToken) =>

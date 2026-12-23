@@ -2,13 +2,16 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.ClaimAgent;
+using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.RegisterAgent;
 using Quorix.Application.Features.RevokeAgentKey;
 using Quorix.Application.Results;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -77,6 +80,7 @@ public sealed class OnboardingTests
         claimed.IsSuccess.ShouldBeTrue(claimed.Error?.ToString());
         again.IsSuccess.ShouldBeTrue();
         host.Agents.All.Single().OwnerId.ShouldBe(ownerId);
+        (await ListedAsync(host)).ShouldBe([agentId]);
     }
 
     [Fact]
@@ -94,6 +98,7 @@ public sealed class OnboardingTests
         // Assert
         result.IsSuccess.ShouldBeFalse();
         host.Agents.All.Single().OwnerId.ShouldBeNull();
+        (await ListedAsync(host)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -116,6 +121,7 @@ public sealed class OnboardingTests
         // Assert
         result.IsSuccess.ShouldBeFalse();
         host.Agents.All.Count(a => a.OwnerId == ownerId).ShouldBe(3);
+        (await ListedAsync(host)).ShouldBe(host.Agents.All.Where(a => a.OwnerId == ownerId).Select(a => a.Id), ignoreOrder: true);
     }
 
     [Fact]
@@ -159,6 +165,34 @@ public sealed class OnboardingTests
     }
 
     [Fact]
+    public async Task GivenAClaimThatStoppedAtItsDirectoryRow_WhenTheOwnerNeverRetries_ThenTheSweepFreesTheHandleAndTheSlot()
+    {
+        // Arrange
+        using TestHost host = new(builder => builder.RegisterInstance(new FailingAgentList()).As<IAgentListStore>());
+        QxId ownerId = await SeedOwnerAsync(host);
+        AgentRegistration registration = (await host.SendAsync(Register("scout_one"))).Value;
+        await Should.ThrowAsync<IOException>(() => host.SendAsync(new ClaimAgent(ownerId, registration.Agent.Id, Token(registration), true, true)));
+        host.Owners.SlotsHeld(ownerId).ShouldBe(1);
+
+        // Act: past the claim URL's expiry, its grace period and the time a redeemed claim is held.
+        host.Time.Advance(TimeSpan.FromDays(60));
+        await host.SendAsync(new SweepUnclaimedAgents());
+
+        // Assert
+        host.Owners.SlotsHeld(ownerId).ShouldBe(0);
+        (await host.SendAsync(Register("scout_one"))).IsSuccess.ShouldBeTrue();
+    }
+
+    private static async Task<IReadOnlyList<QxId>> ListedAsync(TestHost host) => (await host.AgentList.ListAsync(100, null, TestContext.Current.CancellationToken)).Items;
+
+    private sealed class FailingAgentList : IAgentListStore
+    {
+        public Task<WriteOutcome> TryAddAsync(QxId agentId, CancellationToken cancellationToken) => throw new IOException("Storage is unavailable.");
+
+        public Task<Page<QxId>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task GivenAClaimThatStoppedAfterTheProfileWrite_WhenTheOwnerRetries_ThenTheOwnersListIncludesTheAgent()
     {
         // Arrange: the agent's profile records the owner; the owner's list row was never written.
@@ -199,6 +233,7 @@ public sealed class OnboardingTests
         results.Count(r => r.IsSuccess).ShouldBe(3);
         host.Agents.All.Count(a => a.OwnerId == ownerId).ShouldBe(3);
         host.Owners.SlotsHeld(ownerId).ShouldBe(3);
+        (await ListedAsync(host)).ShouldBe(host.Agents.All.Where(a => a.OwnerId == ownerId).Select(a => a.Id), ignoreOrder: true);
     }
 
     [Fact]
@@ -279,6 +314,7 @@ public sealed class OnboardingTests
         // Assert
         results.ShouldAllBe(r => r.IsSuccess);
         host.Owners.SlotsHeld(ownerId).ShouldBe(1);
+        (await ListedAsync(host)).ShouldBe([registration.Agent.Id]);
         host.Owners.SlotRows(ownerId).ShouldBe(1);
         host.Agents.All.Single().OwnerId.ShouldBe(ownerId);
     }

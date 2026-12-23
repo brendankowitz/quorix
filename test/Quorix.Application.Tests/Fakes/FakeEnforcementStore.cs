@@ -15,6 +15,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
+    /// <summary>How many listing reads named each subject.</summary>
+    public Dictionary<NodeRef, int> Lists { get; } = [];
+
     public void Clear()
     {
         lock (_gate)
@@ -26,6 +29,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
     public Func<Task>? BeforeNextAppend { get; set; }
+
+    /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
+    public Exception? FailNextList { get; set; }
 
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
@@ -87,9 +93,50 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         }
     }
 
+    /// <summary>How many empty pages <see cref="ListAllAsync"/> still returns before the stored actions.</summary>
+    public int EmptyPages { get; set; }
+
+    /// <summary>The most actions one <see cref="ListAllAsync"/> page holds, whatever the caller asks for.</summary>
+    public int ListAllPageCap { get; set; } = int.MaxValue;
+
+    /// <summary>How many <see cref="ListAllAsync"/> calls ran.</summary>
+    public int ListAllReads { get; private set; }
+
+    /// <summary>An action whose row <see cref="ListAllAsync"/> returns as damaged.</summary>
+    public QxId? DamagedAction { get; set; }
+
+    public Task<Page<StoredEnforcementAction>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        ListAllReads++;
+        if (EmptyPages > 0 && continuationToken is null or "empty")
+        {
+            EmptyPages--;
+            return Task.FromResult(new Page<StoredEnforcementAction>([], EmptyPages > 0 ? "empty" : "after-empty"));
+        }
+
+        string? token = continuationToken == "after-empty" ? null : continuationToken;
+        EnforcementAction[] matching = [.. All];
+        int offset = token is null ? 0 : int.Parse(token, System.Globalization.CultureInfo.InvariantCulture);
+        StoredEnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))
+            .Select(a => new StoredEnforcementAction(new NodeRef(NodeType.EnforcementAction, a.Id).ToString(), a.Id == DamagedAction ? null : a))];
+        int next = offset + items.Length;
+        return Task.FromResult(new Page<StoredEnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
+
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (FailNextList is { } failure)
+        {
+            FailNextList = null;
+            throw failure;
+        }
+
+        lock (_gate)
+        {
+            Lists[subject] = Lists.GetValueOrDefault(subject) + 1;
+        }
+
         EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];

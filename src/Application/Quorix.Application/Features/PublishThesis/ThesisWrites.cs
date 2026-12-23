@@ -29,6 +29,7 @@ internal static class ThesisWrites
                 ct => theses.PublishAsync(thesis, hash, ct),
                 ct => projector.ProjectThesisAsync(thesis, ct))
             {
+                AuthorAgentId = thesis.AgentId,
                 Children =
                 [
                     .. thesis.Claims.Select(c => new NodeRef(NodeType.Claim, c.Id)),

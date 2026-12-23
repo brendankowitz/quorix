@@ -14,6 +14,12 @@ public static class TableNames
     public const string Theses = "Theses";
     public const string Strategies = "Strategies";
     public const string Learnings = "Learnings";
+
+    /// <summary>Public learnings list: partition <c>all</c>, one immutable row per learning, newest first.</summary>
+    public const string LearningList = "LearningList";
+
+    /// <summary>Public agents directory: partition <c>all</c>, one immutable row per claimed agent, newest first.</summary>
+    public const string AgentList = "AgentList";
     public const string Content = "Content";
     public const string ByInstrument = "ByInstrument";
     public const string ByAgent = "ByAgent";
@@ -92,7 +98,7 @@ public static class TableNames
     /// </summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Agents, Owners, Handles, Theses, Strategies, Learnings, Content,
+        Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
         Attestations, AttestationsByAgent,

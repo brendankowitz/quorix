@@ -29,6 +29,7 @@ public sealed class ViewContractTests
         { "agent", typeof(AgentView) },
         { "claim-verification", typeof(ClaimVerificationView) },
         { "learning", typeof(LearningView) },
+        { "learnings", typeof(LearningsView) },
     };
 
     [Theory]
@@ -92,7 +93,7 @@ public sealed class ViewContractTests
             return;
         }
 
-        PropertyInfo[] properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo[] properties = [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>() is null)];
         Dictionary<string, PropertyInfo> byName = properties.ToDictionary(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name), StringComparer.Ordinal);
         foreach (string extra in obj.Select(p => p.Key).Where(k => !byName.ContainsKey(k)))
         {

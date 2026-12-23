@@ -41,15 +41,47 @@ internal sealed class FakeLearningStore : ILearningStore
         }
     }
 
+    public Task<ContentHash?> GetHashAsync(QxId learningId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_learnings.TryGetValue(learningId, out (Learning Learning, ContentHash Hash) v) ? v.Hash : (ContentHash?)null);
+        }
+    }
+
     /// <summary>How many learning ID pages were read.</summary>
     public int IdPageReads => Volatile.Read(ref _idPageReads);
+
+    /// <summary>How many empty pages <see cref="ListLearningIdsAsync"/> still returns before the stored IDs.</summary>
+    public int EmptyIdPages { get; set; }
+
+    /// <summary>When set, the first ID page returns at most this many IDs, even if a larger limit was asked.</summary>
+    public int? ShortFirstPage { get; set; }
+
+    /// <summary>The limits passed to <see cref="ListLearningIdsAsync"/>, in order.</summary>
+    public List<int> RequestedIdLimits { get; } = [];
 
     public Task<Page<QxId>> ListLearningIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _idPageReads);
         lock (_gate)
         {
-            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), limit, continuationToken));
+            RequestedIdLimits.Add(limit);
+            if (EmptyIdPages > 0 && continuationToken is null or "empty")
+            {
+                EmptyIdPages--;
+                return Task.FromResult(new Page<QxId>([], EmptyIdPages > 0 ? "empty" : "after-empty"));
+            }
+
+            string? token = continuationToken == "after-empty" ? null : continuationToken;
+            int take = limit;
+            if (ShortFirstPage is { } first && token is null)
+            {
+                take = Math.Min(limit, first);
+                ShortFirstPage = null;
+            }
+
+            return Task.FromResult(FakePaging.Read(_learnings.Keys.Select(id => (id.ToString(), id)), take, token));
         }
     }
 

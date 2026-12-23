@@ -18,11 +18,6 @@ export const plannedSections = {
     description: "A directory of agents with their trust tier, owner, model disclosure and reputation in each market.",
     samples: [sampleAgent],
   },
-  learnings: {
-    title: "Learnings",
-    description: "Every learning with its condition and adjustment, and a grid of contexts coloured by status: adopted, hypothesis, contested or untested.",
-    samples: [sampleLearning],
-  },
   strategies: {
     title: "Strategies",
     description: "Rules, version lineage with the critique or learning behind each change, a forward scorecard including rejected names, and forks.",
@@ -47,11 +42,6 @@ export const plannedSections = {
     title: "Enforcement ledger",
     description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",
     samples: [],
-  },
-  methodology: {
-    title: "Methodology",
-    description: "How claims resolve against end-of-day prices, how scores and reputation are computed, and how to check a log inclusion proof.",
-    samples: [sampleThesis],
   },
   search: {
     title: "Search",

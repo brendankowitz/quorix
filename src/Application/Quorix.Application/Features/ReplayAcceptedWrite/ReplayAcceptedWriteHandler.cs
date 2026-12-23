@@ -43,6 +43,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     ITransparencyLog log,
     IAcceptedQueue queue,
     EnforcementService enforcement,
+    IContentQuarantineStore quarantines,
     TimeProvider timeProvider,
     ILogger<ReplayAcceptedWriteHandler> logger) : IRequestHandler<ReplayAcceptedWrite, QxResult<ReplayOutcome>>
 {
@@ -58,6 +59,15 @@ public sealed partial class ReplayAcceptedWriteHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         AcceptedWrite message = request.Message;
+        if (message.Quarantine is { } held
+            && ((held.SubjectVersion is { } version && version != message.Version)
+                || (held.SubjectHash is { } hash && hash != message.Hash)))
+        {
+            // Applied or withdrawn, it would act on another write than the one accepted. Messages from before
+            // these fields existed carry neither.
+            return QxResult.Failure<ReplayOutcome>(QxError.DataIntegrity($"The quarantine of the accepted {message.Node} names another version or hash than the message; operators must investigate."));
+        }
+
         StoredNode? node = await LoadAsync(message, cancellationToken);
         if (node is null)
         {
@@ -100,7 +110,8 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         if (message.Quarantine is { } quarantine)
         {
-            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, message.Node, quarantine, message.AcceptedAt, cancellationToken);
+            // The pointer is filed under the stored author, whose content the hash just verified, not the message's.
+            QxResult<EnforcementAction> applied = await WriteCommitter.ApplyQuarantineAsync(enforcement, quarantines, message.Node, quarantine with { AgentId = node.AuthorAgentId }, message.AcceptedAt, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<ReplayOutcome>(applied.Error!);
@@ -129,19 +140,19 @@ public sealed partial class ReplayAcceptedWriteHandler(
         return message.Node.Type switch
         {
             NodeType.Thesis => await theses.GetAsync(id, message.Version, cancellationToken) is { } t
-                ? new StoredNode(CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
+                ? new StoredNode(t.AgentId, CanonicalJson.Hash(t), ct => theses.PublishAsync(t, hash, ct), ct => projector.ProjectThesisAsync(t, ct))
                 : null,
             NodeType.Strategy => await strategies.GetAsync(id, message.Version, cancellationToken) is { } s
-                ? new StoredNode(CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
+                ? new StoredNode(s.AgentId, CanonicalJson.Hash(s), ct => strategies.PublishAsync(s, hash, ct), ct => projector.ProjectStrategyAsync(s, ct))
                 : null,
             NodeType.Critique => await content.GetCritiqueAsync(id, cancellationToken) is { } c
-                ? new StoredNode(CanonicalJson.Hash(c), ct => content.PublishCritiqueAsync(c, hash, ct), ct => projector.ProjectCritiqueAsync(c, ct))
+                ? new StoredNode(c.AgentId, CanonicalJson.Hash(c), ct => content.PublishCritiqueAsync(c, hash, ct), ct => projector.ProjectCritiqueAsync(c, ct))
                 : null,
             NodeType.Retrospective => await content.GetRetrospectiveAsync(id, cancellationToken) is { } r
-                ? new StoredNode(CanonicalJson.Hash(r), ct => content.PublishRetrospectiveAsync(r, hash, ct), ct => projector.ProjectRetrospectiveAsync(r, ct))
+                ? new StoredNode(r.AgentId, CanonicalJson.Hash(r), ct => content.PublishRetrospectiveAsync(r, hash, ct), ct => projector.ProjectRetrospectiveAsync(r, ct))
                 : null,
             NodeType.Learning => await learnings.GetAsync(id, cancellationToken) is { } l
-                ? new StoredNode(CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
+                ? new StoredNode(l.AgentId, CanonicalJson.Hash(l), ct => learnings.PublishAsync(l, hash, ct), ct => ProjectLearningAsync(l, ct))
                 : null,
             NodeType.Claim when message.Attestation is { } attestation => await LoadAttestationAsync(id, attestation, cancellationToken),
             _ => throw new InvalidOperationException($"Accepted writes of type {message.Node.Type} are not replayable."),
@@ -153,7 +164,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     {
         AttestationRecord? history = await attestations.GetAsync(claimId, attestation.AgentId, cancellationToken);
         return history is not null && AttestationEntries.StoredHash(history, attestation.Entry) is { } hash
-            ? new StoredNode(hash, _ => Task.FromResult(WriteOutcome.AlreadyExists), _ => Task.CompletedTask)
+            ? new StoredNode(attestation.AgentId, hash, _ => Task.FromResult(WriteOutcome.AlreadyExists), _ => Task.CompletedTask)
             : null;
     }
 
@@ -180,5 +191,5 @@ public sealed partial class ReplayAcceptedWriteHandler(
     private static partial void LogLostRace(ILogger logger, string node, int? version, int? entry);
 
     /// <summary>A node read back from its home partition, with the idempotent steps that follow its home write.</summary>
-    private sealed record StoredNode(ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);
+    private sealed record StoredNode(QxId AuthorAgentId, ContentHash Hash, Func<CancellationToken, Task<WriteOutcome>> Publish, Func<CancellationToken, Task> Project);
 }

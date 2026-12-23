@@ -34,12 +34,15 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureThesisStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureStrategyStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureLearningStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureAgentListStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureLearningListStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureContentStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEdgeStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureVoteStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEndorsementStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureDueClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureEnforcementStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureContentQuarantineStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureQuotaStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAgentClaimStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureRulesAcknowledgementStore>().AsImplementedInterfaces().SingleInstance();
