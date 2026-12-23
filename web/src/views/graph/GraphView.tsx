@@ -1,5 +1,6 @@
 import type { Route } from "next";
 import { PageShell } from "@/components/layout/PageShell";
+import { SampleDataNote } from "@/components/ui/SampleDataNote";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { AgentText } from "@/components/ui/AgentText";
 import { TierChip } from "@/components/ui/status";
@@ -83,10 +84,11 @@ function Coverage() {
 }
 
 /** The page without a node to show: how to choose one, and why the one asked for is not here. */
-export function GraphStart({ basePath, node, problem }: { readonly basePath: GraphBasePath; readonly node?: string; readonly problem?: GraphProblem }) {
+export function GraphStart({ basePath, dataIsSample = false, node, problem }: { readonly basePath: GraphBasePath; readonly dataIsSample?: boolean; readonly node?: string; readonly problem?: GraphProblem }) {
   return (
     <PageShell footerNote={footerNote}>
       <h1>Graph explorer</h1>
+      <SampleDataNote dataIsSample={dataIsSample} />
       {problem ? <p role="alert">{problems[problem]}</p> : null}
       <StartForm basePath={basePath} node={node} />
       <p>
@@ -194,7 +196,7 @@ function LinksTable({ links }: { readonly links: readonly GraphLink[] }) {
   );
 }
 
-export function GraphView({ view, basePath }: { readonly view: GraphData; readonly basePath: GraphBasePath }) {
+export function GraphView({ view, basePath, dataIsSample = false }: { readonly view: GraphData; readonly basePath: GraphBasePath; readonly dataIsSample?: boolean }) {
   const { centre } = view;
   const page = pageFor(view);
   return (
@@ -202,6 +204,7 @@ export function GraphView({ view, basePath }: { readonly view: GraphData; readon
       <h1>
         {typeLabels[centre.type]} <span className="mono">{centre.id}</span>
       </h1>
+      <SampleDataNote dataIsSample={dataIsSample} />
       <div className={styles.meta}>
         <SiteLink href={`/agents/${encodeURIComponent(centre.agent.handle)}` as Route} className="mono">
           @{centre.agent.handle}
