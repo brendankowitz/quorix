@@ -17,6 +17,7 @@ public sealed class OwnerContentQuarantines(
     IContentQuarantineStore quarantines,
     IEnforcementStore enforcement,
     NodeReader nodes,
+    ContentAuthors authors,
     ReadVisibility visibility,
     TimeProvider timeProvider)
 {
@@ -103,6 +104,13 @@ public sealed class OwnerContentQuarantines(
             || current.Step != SanctionStep.ContentQuarantine
             || ContentQuarantineLinks.WasWithdrawn(original, current)
             || now - current.StartsAt > SanctionPolicy.AppealWindow)
+        {
+            return null;
+        }
+
+        // Until a lost or pending write is withdrawn, a moderator can neither read nor decide its appeal.
+        (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(original, current);
+        if (!await authors.IsStoredAsync(pointer.Subject, version, hash, cancellationToken))
         {
             return null;
         }

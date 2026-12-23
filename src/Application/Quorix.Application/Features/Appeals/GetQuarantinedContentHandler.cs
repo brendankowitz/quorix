@@ -27,25 +27,19 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
         }
 
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, request.Subject, cancellationToken);
-        EnforcementAction? started = history.FirstOrDefault(action => action.Id == request.ActionId);
-        if (started is null
+        if (ContentQuarantineLinks.Original(history, request.ActionId) is not { } original
             || ContentQuarantineLinks.Current(history, request.ActionId) is not { Step: SanctionStep.ContentQuarantine } current)
         {
             return Missing();
         }
 
-        if (ContentQuarantineLinks.Original(history, request.ActionId) is not { } original
-            || ContentQuarantineLinks.WasWithdrawn(original, current))
+        if (ContentQuarantineLinks.WasWithdrawn(original, current))
         {
             return QxResult.Failure<QuarantinedContent>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be decided."));
         }
 
-        ShownContent? written = await authors.ReadShownAsync(
-            request.Subject,
-            current.SubjectVersion ?? started.SubjectVersion,
-            current.SubjectHash ?? started.SubjectHash,
-            cancellationToken);
-        if (written is null)
+        (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(original, current);
+        if (await authors.ReadShownAsync(request.Subject, version, hash, cancellationToken) is not { } written)
         {
             return QxResult.Failure<QuarantinedContent>(ContentAuthors.NotStored());
         }

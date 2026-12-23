@@ -96,6 +96,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>How many empty pages <see cref="ListAllAsync"/> still returns before the stored actions.</summary>
     public int EmptyPages { get; set; }
 
+    /// <summary>The most actions one <see cref="ListAllAsync"/> page holds, whatever the caller asks for.</summary>
+    public int ListAllPageCap { get; set; } = int.MaxValue;
+
     /// <summary>How many <see cref="ListAllAsync"/> calls ran.</summary>
     public int ListAllReads { get; private set; }
 
@@ -112,7 +115,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         continuationToken = token;
         EnforcementAction[] matching = [.. All];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
-        EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
+        EnforcementAction[] items = [.. matching.Skip(offset).Take(Math.Min(limit, ListAllPageCap))];
         int next = offset + items.Length;
         return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
     }

@@ -52,7 +52,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
             do
             {
                 pages++;
-                Page<EnforcementAction> page = await enforcement.ListAllAsync(PageSize, token, cancellationToken);
+                Page<EnforcementAction> page = await enforcement.ListAllAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
                 foreach (EnforcementAction action in page.Items)
                 {
                     examined++;

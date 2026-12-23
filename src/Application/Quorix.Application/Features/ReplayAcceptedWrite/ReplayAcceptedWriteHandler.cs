@@ -56,6 +56,15 @@ public sealed partial class ReplayAcceptedWriteHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         AcceptedWrite message = request.Message;
+        if (message.Quarantine is { } held
+            && ((held.SubjectVersion is { } version && version != message.Version)
+                || (held.SubjectHash is { } hash && hash != message.Hash)))
+        {
+            // Applied or withdrawn, it would act on another write than the one accepted. Messages from before
+            // these fields existed carry neither.
+            return QxResult.Failure<ReplayOutcome>(QxError.DataIntegrity($"The quarantine of the accepted {message.Node} names another version or hash than the message; operators must investigate."));
+        }
+
         StoredNode? node = await LoadAsync(message, cancellationToken);
         if (node is null)
         {

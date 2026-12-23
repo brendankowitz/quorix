@@ -54,6 +54,14 @@ internal static class ContentQuarantineLinks
         return end < original.StartsAt ? original.StartsAt : end;
     }
 
+    /// <summary>
+    /// The version and hash of the write a quarantine holds: those of its current link, or of the original
+    /// action where a link recorded none. The owner's list, the moderator read and the decision all ask
+    /// <see cref="ContentAuthors"/> about this same write.
+    /// </summary>
+    public static (int? Version, ContentHash? Hash) HeldWrite(EnforcementAction original, EnforcementAction current) =>
+        (current.SubjectVersion ?? original.SubjectVersion, current.SubjectHash ?? original.SubjectHash);
+
     /// <summary>The first action of the chain that contains <paramref name="actionId"/>, or null when that ID is absent.</summary>
     public static EnforcementAction? Original(IReadOnlyList<EnforcementAction> history, QxId actionId)
     {

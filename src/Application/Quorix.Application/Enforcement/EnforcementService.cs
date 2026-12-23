@@ -603,18 +603,8 @@ public sealed class EnforcementService(
             return false;
         }
 
-        ContentHash? hash = current.SubjectHash;
-        int? version = current.SubjectVersion;
-        if (hash is null || version is null)
-        {
-            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
-            if (history.FirstOrDefault(action => action.Id == actionId) is { } started)
-            {
-                hash ??= started.SubjectHash;
-                version ??= started.SubjectVersion;
-            }
-        }
-
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+        (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(ContentQuarantineLinks.Original(history, actionId) ?? current, current);
         return !await authors.IsStoredAsync(subject, version, hash, cancellationToken);
     }
 
