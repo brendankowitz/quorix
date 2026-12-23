@@ -90,7 +90,7 @@ public sealed class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: decides each again and, for an official
+    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, decides each and, for an official
     /// <paramref name="verdict"/>, scores it. After the last page the counts are corrected from the decisions.
     /// Returns the number read and the next page's token.
     /// </summary>
@@ -106,6 +106,8 @@ public sealed class AttestationLedger(
         Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
         foreach (AttestationRecord record in page.Items)
         {
+            // Under the time it was first listed with, so a listing that is there stays one row.
+            await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
             await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);
             if (official)
             {
