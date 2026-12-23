@@ -1,0 +1,11 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using Quorix.Domain.Identifiers;
+
+namespace Quorix.Domain.Storage;
+
+/// <summary>One stored row of the enforcement ledger's listing (<see cref="IEnforcementListStore.ListAsync"/>).</summary>
+/// <param name="ListingId">The ID the row is ordered by, from its key.</param>
+/// <param name="Entry">The entry, or null when the row cannot be read as one. The caller reports it: one such row must not hide the rest of its page.</param>
+public sealed record StoredEnforcementListEntry(QxId ListingId, EnforcementListEntry? Entry);

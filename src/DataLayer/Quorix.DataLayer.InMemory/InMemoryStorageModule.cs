@@ -29,6 +29,7 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryThesisStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryStrategyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryLearningStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryEnforcementListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryAgentListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryLearningListStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryContentStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();

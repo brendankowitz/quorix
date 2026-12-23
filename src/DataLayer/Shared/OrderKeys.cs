@@ -22,6 +22,23 @@ internal static class OrderKeys
     public static string ReverseTime(DateTimeOffset at) =>
         (long.MaxValue - at.UtcTicks).ToString("D19", CultureInfo.InvariantCulture);
 
+    /// <summary>An enforcement listing row: later listing IDs first, then newer action IDs.</summary>
+    public static string EnforcementList(QxId listingId, QxId actionId) => $"{ReverseTime(listingId)}:{actionId}";
+
+    /// <summary>
+    /// The keys <c>first &lt;= key &lt; end</c> of the <see cref="EnforcementList"/> rows whose listing ID has a time from
+    /// <paramref name="from"/> up to but not including <paramref name="before"/>.
+    /// </summary>
+    public static (string First, string End) EnforcementListRange(DateTimeOffset from, DateTimeOffset before)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(from, before);
+        QxId oldest = QxId.Create(from.ToUnixTimeMilliseconds(), 0, 0);
+        QxId afterNewest = QxId.Create(before.ToUnixTimeMilliseconds(), 0, 0);
+
+        // ';' is the character after ':', so the end is past every row of the oldest ID.
+        return ($"{ReverseTime(new QxId(afterNewest.Value - 1))}:", $"{ReverseTime(oldest)};");
+    }
+
     /// <summary>A content-quarantine pointer: later starts first, then newer action IDs.</summary>
     public static string ContentQuarantine(ContentQuarantineCursor at)
     {

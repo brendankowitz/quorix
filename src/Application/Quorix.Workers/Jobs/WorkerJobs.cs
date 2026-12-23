@@ -60,9 +60,15 @@ public static class WorkerJobs
     /// <summary>Inserts missing content-quarantine pointers for the last 30 days (operator). Safe while publishing continues.</summary>
     public const string QuarantinePointerRebuild = "quarantine-pointer-rebuild";
 
+    /// <summary>
+    /// Inserts enforcement actions missing from the public ledger. Safe while publishing and moderation continue (operator).
+    /// Start it after the first deploy: actions recorded earlier are absent until it finishes.
+    /// </summary>
+    public const string EnforcementListRebuild = "enforcement-list-rebuild";
+
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator, QuarantinePointerRebuild];
+        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
@@ -83,6 +89,7 @@ public static class WorkerJobs
             (AggregatesRebuild, []) => new RebuildAggregates(),
             (LearningListRebuild, []) => new RebuildLearningList(),
             (QuarantinePointerRebuild, []) => new RebuildQuarantinePointers(),
+            (EnforcementListRebuild, []) => new RebuildEnforcementList(),
             (AgentListRebuild, []) => new RebuildAgentList(),
             (VisibilityRecompute, [{ } subject]) when NodeRef.TryParse(subject, out NodeRef node) && node.Type is NodeType.Agent or NodeType.Owner =>
                 new QueueVisibilityRecompute(node),

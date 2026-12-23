@@ -66,6 +66,18 @@ Job `quarantine-pointer-rebuild` scans enforcement actions and inserts missing p
 
 The page says an owner can appeal a content quarantine, and that a moderator can decide that appeal.
 
+## Enforcement ledger
+
+The public ledger lists every enforcement action without saying who it was against. Agents are named nowhere in it, banned ones included.
+
+- **Listing.** `EnforcementList` holds one row per original action, inserted if absent and never changed. Appeals add no row: the read follows what superseded the action, so an overturned action stays listed as overturned.
+- **Order.** Rows are ordered by a listing ID whose time falls in the week the action was decided (Monday, 00:00 UTC), at a point given by a keyed hash of the action ID. A quarantine's action ID is minted beside the public ID of the content it holds, so an unkeyed hash could be computed by a reader and matched to that content. The key is in `HashKeys`, purpose `EnforcementListOrder`; the API and the workers share it.
+- **Write.** The row is inserted before the action is recorded, so a recorded action is always listed. If the insert fails, the sanction call fails; a retry, or the replay of the accepted message, completes both. A row whose action was never recorded shows nothing, and must not count towards any minimum the read applies.
+- **Owner.** The row stores the accountable owner, for the read's minimum of different owners. If the profile cannot be read because its data is damaged, the row stores none and event 3120 is logged; the sanction still goes on.
+- **Late rows.** A row keeps the time it was listed. A row that arrives in a later week than its action must wait until that week has closed too, so its arrival does not show. The rebuild counts a row as listed when its action started.
+- **Rebuild.** Start `quorix-enforcement-list-rebuild` after the first deploy, and again until it finishes.
+- **Later kinds.** Grants and revocations of roles are not in the ledger. A row for one can add a property that names its kind; a row without it is a sanction.
+
 ## Open Questions
 
 - [ ] Who the human reviewers are at launch and the on-call expectation.
