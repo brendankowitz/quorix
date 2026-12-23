@@ -221,6 +221,13 @@ public sealed class AttestationRulesTests
         Should.Throw<InvalidDataException>(() => IsRight(
             metric, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 200, reported, unit: unit, source: "sec-edgar", quoteCurrency: "USD"));
 
+    [Theory]
+    [InlineData("price", "USD")]
+    [InlineData("return", null)]
+    public void GivenATouchReportOfAnotherMomentThatLostItsValue_WhenScored_ThenItFailsInsteadOfBeingRight(string metric, string? unit) =>
+        Should.Throw<InvalidDataException>(() => IsRight(
+            metric, ClaimTest.Touch, Verdict.Supported, AttestationStance.Confirm, 200, null, officialTicksLater: 1, unit: unit, quoteCurrency: "USD"));
+
     [Fact]
     public void GivenAnEvent_WhenScored_ThenItsReportNeedsNoValue() =>
         IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 1, null).ShouldBe(true);

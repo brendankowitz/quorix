@@ -401,7 +401,9 @@ public sealed class AttestTests
     [Theory]
     [InlineData("USD", true)]
     [InlineData("USD\n", false)]
-    public async Task GivenAPriceOnAnInstrumentOfNoKnownCurrency_WhenItsUnitEndsInALineBreak_ThenItIsRefused(string unit, bool accepted)
+    [InlineData("percent", false)]
+    [InlineData("usd", false)]
+    public async Task GivenAPriceOnAnInstrumentOfNoKnownCurrency_WhenItsUnitIsNoCurrencyCode_ThenItIsRefused(string unit, bool accepted)
     {
         TestHost host = new(b => b.RegisterInstance(new MarketCatalog()));
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
