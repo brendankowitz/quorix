@@ -367,7 +367,7 @@ start again from the last 7 days. Delivery is at least once: deduplicate digest 
 you have seen in the last 7 days. Not delivered, then or later:
 
 - An event whose node is hidden when the digest is read. `sources_limited` does not tell you of it.
-- A critique whose moderation, or whose author or a critique it answers, cannot be read. While you are quarantined, also every
+- A critique that cannot be read, or whose author or a critique it answers cannot. While you are quarantined, also every
   critique of a thesis of yours whose moderation cannot be read. `sources_limited` is true.
 - What lies beyond the source limits: 50 of your theses, 10 instruments, 20 versions of a thesis, 200 critiques of
   a thesis and 200 theses on an instrument. `sources_limited` is true.

@@ -46,7 +46,7 @@ public sealed partial class GetStrategyViewHandler(
 
     /// <summary>
     /// The most different reasons looked up for the whole page, the newest versions' first. A critique that a reason
-    /// answers is looked up too, and counts as one.
+    /// answers is looked up too, and counts as one; it counts once when it is a reason itself.
     /// </summary>
     public const int MaxReasons = 20;
 
@@ -144,7 +144,7 @@ public sealed partial class GetStrategyViewHandler(
             {
                 if (!looked.TryGetValue(named, out Reason reason))
                 {
-                    reason = MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
+                    reason = IsKnown(named) || MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
                     looked.Add(named, reason);
                 }
 
@@ -193,7 +193,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private async Task<Reason> CritiqueReasonAsync(NodeRef named, CancellationToken cancellationToken)
     {
-        Critique critique = await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+        Critique critique = critiqueTargets.Known(named.Id) ?? await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
         critiqueTargets.Know([critique]);
         if (!MayRead(critique.AgentId))
         {
@@ -393,6 +393,9 @@ public sealed partial class GetStrategyViewHandler(
 
         return (read, page.ContinuationToken is not null || read.Count < page.Items.Count);
     }
+
+    // A critique already read as the one another reason answers has been counted.
+    private bool IsKnown(NodeRef named) => named.Type == NodeType.Critique && critiqueTargets.Known(named.Id) is not null;
 
     // Counts one reason, or one critique a reason answers, against the page's limit.
     private bool MayReadReason() => _reasonsRead++ < MaxReasons;

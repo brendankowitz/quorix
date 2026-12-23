@@ -56,6 +56,9 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
         }
     }
 
+    /// <summary>The critique when this request has read it already, as the parent of another one too; null when it has not.</summary>
+    public Critique? Known(QxId critiqueId) => _read.GetValueOrDefault(critiqueId);
+
     /// <summary>
     /// The rule for a reply from every critique above it, because each can quote the one it answers; shown when it is
     /// no reply. A caller that bounds its reads is asked before a parent is read (<paramref name="mayRead"/>) and before

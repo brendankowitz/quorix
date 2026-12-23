@@ -141,7 +141,7 @@ The projector inserts both rows after each version's home write. They are two in
 | Part | Limit | Order |
 |---|---|---|
 | Versions | latest 20 | newest first |
-| Reasons (learnings and critiques), and the critiques a reason answers | 20 different ones a page | newest version first |
+| Reasons (learnings and critiques), and the critiques a reason answers | 20 different ones a page, each counted once | newest version first |
 | Theses counted | 20 | oldest first, as the graph lists them |
 | Earlier thesis versions with verdicts | 20 a page | newest first in each thesis |
 | Forks | 10 | oldest first |

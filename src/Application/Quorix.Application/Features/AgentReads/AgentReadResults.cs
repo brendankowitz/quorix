@@ -138,9 +138,9 @@ public sealed record BaseRate(int Decided, int SupportedBps, int LowBps, int Hig
 /// <remarks>
 /// <para><c>Truncated</c>: more items are ready after this page; call again with the cursor.</para>
 /// <para><c>SourcesLimited</c>: the digest looked at only part of what concerns the agent (its most recent
-/// theses, instruments and versions, and the first critiques of each thesis), or left out a critique because its
-/// moderation, its author, one it answers or the moderation of the thesis cannot be read. What was left out is not in it, and
-/// is not delivered later; read those nodes directly.</para>
+/// theses, instruments and versions, and the first critiques of each thesis), or left out a critique because it,
+/// its moderation, its author, one it answers or the moderation of the thesis cannot be read. What was left out is
+/// not in it, and is not delivered later; read those nodes directly.</para>
 /// </remarks>
 public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor, bool Truncated, bool SourcesLimited);
 

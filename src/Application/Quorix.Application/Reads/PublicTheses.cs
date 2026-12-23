@@ -148,7 +148,7 @@ public sealed partial class PublicTheses(
     /// <summary>
     /// Critiques of a target readers may see, by authors who are shown, oldest first, at most <see cref="MaxCritiques"/>.
     /// While the target's own text is withheld (<paramref name="targetWithheld"/>, which the caller has already read)
-    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A critique whose author or moderation does not
+    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says. A critique whose row, author or moderation does not
     /// read is logged and left out, and so are all of them when the target's moderation does not read, also when a
     /// quarantine elsewhere already withholds the text. A reply also follows the critiques above it
     /// (<see cref="CritiqueTargets.OfParentsAsync"/>); one whose parents cannot be read is logged and left out.
@@ -169,11 +169,19 @@ public sealed partial class PublicTheses(
             int pages = 0;
             do
             {
-                Page<Listed<Critique>> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
-                all.AddRange(page.Items.Select(l => l.Item));
-                foreach (Listed<Critique> listed in page.Items)
+                Page<StoredCritique> page = await content.ListCritiquesAsync(target, PageSize, token, cancellationToken);
+                foreach (StoredCritique row in page.Items)
                 {
-                    _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    if (row.Entry is { } listed)
+                    {
+                        all.Add(listed.Item);
+                        _critiqueListedAt[listed.Item.Id] = listed.ListedAt;
+                    }
+                    else
+                    {
+                        LogUnreadable(logger, (row.Id is { } id ? new NodeRef(NodeType.Critique, id) : target).ToString(), row.Failure ?? "Unknown");
+                        _cut.Add(target);
+                    }
                 }
 
                 token = page.ContinuationToken;

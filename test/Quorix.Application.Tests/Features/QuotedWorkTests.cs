@@ -334,6 +334,53 @@ public sealed class QuotedWorkTests
         (version.Reasons.Count, version.ReasonsLimited).ShouldBe((GetStrategyViewHandler.MaxReasons / 2, true));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenRepliesAndWhatTheyAnswerAsReasons_WhenThePageIsRead_ThenEachCritiqueCountsOnce(bool replyFirst)
+    {
+        // Arrange: sixteen critiques, which is within the limit only if none counts twice.
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        List<NodeRef> reasons = [];
+        for (int i = 0; i < 8; i++)
+        {
+            NodeRef parent = await StrategySeeds.CritiqueAsync(host, thread.Critic, thread.Thesis);
+            NodeRef reply = await StrategySeeds.CritiqueAsync(host, thread.Replier, thread.Thesis, Quote, parent.Id);
+            reasons.AddRange(replyFirst ? [reply, parent] : [parent, reply]);
+        }
+
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, thread.Author, "Naming", null, null, [.. reasons]);
+        int before = host.Content.CritiqueReads;
+
+        // Act
+        StrategyVersion version = await ReasonsAsync(host, strategy);
+
+        // Assert
+        version.Reasons.Select(r => r.Id).ShouldBe(reasons.Select(r => r.ToString()));
+        version.ReasonsLimited.ShouldBeFalse();
+        (host.Content.CritiqueReads - before).ShouldBe(reasons.Count, "each is read once");
+    }
+
+    [Fact]
+    public async Task GivenACritiqueWhoseStoredRowCannotBeRead_WhenTheThesisIsRead_ThenItAndItsRepliesAreLeftOutAndLogged()
+    {
+        // Arrange
+        CapturingLogger<PublicTheses> logger = new();
+        using TestHost host = Host(logger);
+        Thread thread = await ThreadAsync(host);
+        NodeRef other = await StrategySeeds.CritiqueAsync(host, thread.Critic, thread.Thesis);
+        host.Content.DamagedCritique = thread.Parent.Id;
+
+        // Act
+        ThesisView page = (await host.SendAsync(new GetThesisView(thread.Thesis.ToString()))).Value;
+
+        // Assert
+        page.Critiques.ShouldHaveSingleItem().Id.ShouldBe(other.ToString());
+        page.CritiquesLimited.ShouldBeTrue();
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe([3117, 3115]);
+    }
+
     [Fact]
     public async Task GivenRepliesThatAllHaveDifferentAuthors_WhenTheStrategyPageIsRead_ThenTheAuthorsOfWhatTheyAnswerCountAsLookups()
     {
