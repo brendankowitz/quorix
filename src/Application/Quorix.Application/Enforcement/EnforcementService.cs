@@ -172,8 +172,8 @@ public sealed class EnforcementService(
             && string.Equals(recorded.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
             && string.Equals(recorded.RulesVersion, fixedAs.RulesVersion, StringComparison.Ordinal)
             && recorded.StartsAt == fixedAs.DecidedAt
-            && recorded.SubjectVersion == fixedAs.SubjectVersion
-            && recorded.SubjectHash == fixedAs.SubjectHash
+            && Agree(recorded.SubjectVersion, fixedAs.SubjectVersion)
+            && Agree(recorded.SubjectHash, fixedAs.SubjectHash)
             && recorded.EndsAt == (decision.Duration is { } duration ? fixedAs.DecidedAt + duration : null)
             && recorded.DecidedBy == decision.DecidedBy
             && recorded.Evidence.SequenceEqual(decision.Evidence)
@@ -194,6 +194,11 @@ public sealed class EnforcementService(
         await BanEffectsAsync(recorded, cancellationToken);
         await QueueVisibilityAsync(mark, cancellationToken);
         return QxResult.Success(recorded);
+
+        // During a rolling deploy a worker that does not know the held version and hash can drop them from a
+        // message it queues again, or record the action without them. What one side does not say is no conflict.
+        static bool Agree<T>(T? stored, T? sent)
+            where T : struct => stored is null || sent is null || stored.Value.Equals(sent.Value);
     }
 
     /// <summary>
