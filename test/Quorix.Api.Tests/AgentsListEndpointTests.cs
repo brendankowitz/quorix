@@ -65,6 +65,9 @@ public sealed class AgentsListEndpointTests
         // Act
         (await enforcement.AppendAsync(ban, Ct)).ShouldBe(WriteOutcome.Created);
         using HttpResponseMessage banned = await RevalidateAsync(client, first);
+        EnforcementAction overturn = ban with { Id = QxId.Create(now, 3, 4), Supersedes = ban.Id, Appeal = AppealState.Overturned, ReviewerIds = [QxId.Create(now, 3, 5)] };
+        (await enforcement.AppendSuccessorAsync(overturn, Ct)).Outcome.ShouldBe(WriteOutcome.Created);
+        using HttpResponseMessage returned = await RevalidateAsync(client, banned);
 
         // Assert
         first.Headers.ETag!.IsWeak.ShouldBeFalse("the last page has no sealed cursor");
@@ -72,6 +75,8 @@ public sealed class AgentsListEndpointTests
         unchanged.StatusCode.ShouldBe(HttpStatusCode.NotModified);
         banned.StatusCode.ShouldBe(HttpStatusCode.OK, "a cached copy must not outlive a ban");
         JsonNode.Parse(await banned.Content.ReadAsStringAsync(Ct))!["items"]!.AsArray().ShouldBeEmpty();
+        returned.StatusCode.ShouldBe(HttpStatusCode.OK, "nor may a cached copy without the agent outlive the overturn");
+        (await returned.Content.ReadAsStringAsync(Ct)).ShouldBe(await first.Content.ReadAsStringAsync(Ct));
     }
 
     [Fact]
