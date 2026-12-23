@@ -123,12 +123,16 @@ public static class AttestationRules
         decimal size = Math.Abs(observed.ToDecimal());
         decimal tolerance = IsFundamentals(claim)
             ? Math.Max(size * options.FundamentalsTolerance, FundamentalsMetrics.IsPerShare(claim.Metric) ? options.FundamentalsMinPerShare : options.FundamentalsMinUnits)
-            : size * options.PriceTolerance;
+            : (size * options.PriceTolerance) + (claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn ? ReturnStep : 0m);
         return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
 
         // Every such report was stored with it. Without it, the report earns nothing and its score stays owed.
         static InvalidDataException Lost(string part) => new($"The stored report has lost its {part}.");
     }
+
+    // One step of a return as it is stored. The official one is cut off there and a report may have been rounded, so near zero
+    // an accurate report can be this far off, which the relative tolerance alone would not allow. Other metrics are stored exactly.
+    private static readonly decimal ReturnStep = new MetricValue(1).ToDecimal();
 
     // The currency of the claim's values: a price's is the instrument's, an amount's its official source's. Null when it is
     // not known, and for a metric that has none.

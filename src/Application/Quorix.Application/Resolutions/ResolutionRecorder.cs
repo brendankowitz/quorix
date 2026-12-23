@@ -36,10 +36,11 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         // The claim is closed first, so that no report is accepted once the verdict is stored. Before that the verdict is
         // kept: after a crash in between, the resolver, which still has the claim on its schedule, finishes with it whatever
         // has become of the source, so no claim stays closed without a verdict.
+        bool? reported = null;
         if (AttestationLedger.IsOfficial(resolution))
         {
             resolution = await theses.ChooseResolutionAsync(resolution, cancellationToken);
-            await attestations.RefuseNewAsync(resolution, cancellationToken);
+            reported = await attestations.RefuseNewAsync(resolution, cancellationToken);
         }
 
         bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
@@ -47,7 +48,7 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.
         ClaimResolution kept = (await theses.GetResolutionsAsync(resolution.Thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == resolution.ClaimId)
             ?? throw new InvalidOperationException($"The verdict on claim {resolution.ClaimId} of {resolution.Thesis} was recorded but cannot be read.");
-        await ApplyAsync(kept, cancellationToken);
+        await ApplyStoredAsync(kept, reported, cancellationToken);
         return recorded;
     }
 
@@ -56,11 +57,26 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
     /// entry and the author's inclusion on the instrument) and closes the claim to attestations. Safe to repeat.
     /// </summary>
     /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
-    public async Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
+    public Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(kept);
+        return ApplyStoredAsync(kept, null, cancellationToken);
+    }
+
+    // `reported` is what closing the claim told in this same call: whether it has reports to score. Null when this call has
+    // not closed it; it is closed here then.
+    private async Task ApplyStoredAsync(ClaimResolution kept, bool? reported, CancellationToken cancellationToken)
+    {
         await ApplyCountsAsync(kept, cancellationToken);
-        await attestations.CloseAsync(kept, cancellationToken);
+        if (reported is null)
+        {
+            await attestations.CloseAsync(kept, cancellationToken);
+        }
+        else if (reported.Value)
+        {
+            await attestations.OweScoresAsync(kept.ClaimId, cancellationToken);
+        }
+
         if (kept.Verdict != Verdict.Pending && await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
         {
             await listings.ReconcileAsync(latest, cancellationToken);
