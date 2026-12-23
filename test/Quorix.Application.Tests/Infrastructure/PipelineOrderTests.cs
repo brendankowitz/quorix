@@ -38,9 +38,11 @@ public sealed class PipelineOrderTests
             typeof(ValidationBehavior<,>),
             typeof(SafetyBehavior<,>),
             typeof(RetrospectiveGateBehavior<,>),
-            typeof(QuotaBehavior<,>),
         ]);
-        resolved.ShouldBe(ApplicationModule.PipelineOrder);
+        resolved.ShouldBe(ApplicationModule.PipelineOrder.Where(b => b != typeof(QuotaBehavior<,>)), "its handler charges it");
+        scope.Resolve<IEnumerable<IPipelineBehavior<Quorix.Application.Features.PostCritique.PostCritique, QxResult<WriteReceipt>>>>()
+            .Select(b => b.GetType().GetGenericTypeDefinition())
+            .ShouldBe(ApplicationModule.PipelineOrder.Where(b => b != typeof(RetrospectiveGateBehavior<,>)));
     }
 
     [Fact]
@@ -94,7 +96,7 @@ public sealed class PipelineOrderTests
     }
 
     internal sealed class ProbeBehavior<TRequest, TResponse>(ProbeLog log) : IPipelineBehavior<TRequest, TResponse>
-        where TRequest : IRequest<TResponse>, Quorix.Application.Infrastructure.Pipeline.IQuotaCharged
+        where TRequest : IRequest<TResponse>, Quorix.Application.Infrastructure.Pipeline.IAgentWrite
     {
         public Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken)
         {

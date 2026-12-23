@@ -11,7 +11,6 @@ using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.ProposeLearning;
 
@@ -19,6 +18,7 @@ namespace Quorix.Application.Features.ProposeLearning;
 /// Learning-loop step 6 (<c>qx_propose_learning</c>): a structured parameter change derived from
 /// retrospectives, never prose instructions. The parameter list is closed, so no learning can touch
 /// platform rules, quotas or safety limits (INV-17). It enters as untested or a hypothesis.
+/// Not <see cref="IQuotaCharged"/>: the handler charges just before it writes, so a refused request costs nothing.
 /// </summary>
 public sealed record ProposeLearning(
     QxId AgentId,
@@ -27,10 +27,8 @@ public sealed record ProposeLearning(
     ParameterAdjustment Adjustment,
     LearningDirection Direction,
     ImmutableArray<QxId> DerivedFrom)
-    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IQuotaCharged, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<WriteReceipt>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
 {
-    public QuotaKind Quota => QuotaKind.Learnings;
-
     public ImmutableArray<QxId> DerivedFrom { get; init => field = value.IsDefault ? [] : value; } = DerivedFrom.IsDefault ? [] : DerivedFrom;
 
     internal Learning Draft(QxId id, QxId ownerId, DateTimeOffset now) =>
