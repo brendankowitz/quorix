@@ -138,8 +138,12 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
             : null;
     }
 
-    /// <summary>Critiques of a target whose authors are shown, oldest first, at most <see cref="MaxCritiques"/>.</summary>
-    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, CancellationToken cancellationToken)
+    /// <summary>
+    /// Critiques of a target readers may see, by authors who are shown, oldest first, at most <see cref="MaxCritiques"/>.
+    /// While the target's own text is withheld (<paramref name="targetWithheld"/>, which the caller has already read)
+    /// every one is flagged, as <see cref="CritiqueTarget.Withheld"/> says.
+    /// </summary>
+    public async Task<IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)>> CritiquesAsync(NodeRef target, bool targetWithheld, CancellationToken cancellationToken)
     {
         if (!_critiques.TryGetValue(target, out IReadOnlyList<Critique>? stored))
         {
@@ -173,7 +177,7 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         {
             if (await visibility.AuthorAsync(critique.AgentId, cancellationToken) is { } author)
             {
-                visible.Add((critique, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
+                visible.Add((critique, author, targetWithheld || await visibility.IsWithheldAsync(new NodeRef(NodeType.Critique, critique.Id), author, cancellationToken)));
             }
         }
 

@@ -22,6 +22,7 @@ namespace Quorix.Application.Reads;
 /// node or author comes back flagged with its text withheld, and claim verdicts come from the resolver.
 /// A fact that names another node is null, or leaves it out of a list, when that node may not be shown: its ID
 /// alone would point at its author.
+/// A critique also follows its target (<see cref="CritiqueTargets"/>).
 /// Scoped; caches what it reads for the request.
 /// </summary>
 public sealed partial class AgentNodes(
@@ -30,6 +31,7 @@ public sealed partial class AgentNodes(
     LearningStateService learningStates,
     IThesisStore store,
     ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
     PlatformContext contexts,
     ClaimVerifications verifications,
     TimeProvider timeProvider,
@@ -38,9 +40,21 @@ public sealed partial class AgentNodes(
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
     private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
     private readonly Dictionary<(NodeRef Node, int? Version), bool> _nameable = [];
+    private readonly Dictionary<NodeRef, CritiqueTarget> _critiqueTargets = [];
+    private readonly HashSet<NodeRef> _byIdOnly = [];
 
-    /// <summary>The node, or null when it is absent, of a type the tools do not return, or hidden.</summary>
-    public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken)
+    /// <summary>
+    /// The node, or null when it is absent, of a type the tools do not return, or hidden. A critique of hidden work is
+    /// hidden here; only <see cref="GetByIdAsync"/> returns it.
+    /// </summary>
+    public async Task<AgentNode?> GetAsync(NodeRef node, CancellationToken cancellationToken) =>
+        await GetByIdAsync(node, cancellationToken) is { } found && !_byIdOnly.Contains(node) ? found : null;
+
+    /// <summary>
+    /// <see cref="GetAsync(NodeRef, CancellationToken)"/> for the ID the caller itself asked for: a critique of hidden
+    /// work is returned, without its target and without its text.
+    /// </summary>
+    public async Task<AgentNode?> GetByIdAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (_nodes.TryGetValue(node, out AgentNode? cached))
         {
@@ -49,8 +63,7 @@ public sealed partial class AgentNodes(
 
         AgentNode? found = null;
         if (await reader.GetAsync(node, cancellationToken) is { } snapshot
-            && await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is { } author
-            && (snapshot.Node is not Learning filed || !await visibility.FilingOwnerHidesAsync(author, filed.OwnerId, cancellationToken)))
+            && await reader.VisibleAuthorAsync(snapshot, cancellationToken) is { } author)
         {
             bool quarantined = node.Type != NodeType.Agent && await visibility.IsWithheldAsync(node, author, cancellationToken);
             found = snapshot.Node switch
@@ -160,7 +173,9 @@ public sealed partial class AgentNodes(
         {
             try
             {
-                shown = await reader.GetVisibleAsync(named, version, cancellationToken) is not null;
+                NodeSnapshot? snapshot = await reader.GetVisibleAsync(named, version, cancellationToken);
+                shown = snapshot is not null
+                    && (snapshot.Node is not Critique critique || await CritiqueTargetAsync(critique.Target, cancellationToken) != CritiqueTarget.Hidden);
                 if (shown)
                 {
                     // A quarantined node is still named. This finds one whose own history is too long to read.
@@ -177,6 +192,27 @@ public sealed partial class AgentNodes(
         }
 
         return shown ? named.ToString() : null;
+    }
+
+    // A target that cannot be read cannot be judged, so it is logged and counts as hidden.
+    private async Task<CritiqueTarget> CritiqueTargetAsync(NodeRef target, CancellationToken cancellationToken)
+    {
+        if (!_critiqueTargets.TryGetValue(target, out CritiqueTarget found))
+        {
+            try
+            {
+                found = await critiqueTargets.OfAsync(target, cancellationToken);
+            }
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+            {
+                LogUnreadable(logger, target.ToString(), exception.GetType().Name);
+                found = CritiqueTarget.Hidden;
+            }
+
+            _critiqueTargets[target] = found;
+        }
+
+        return found;
     }
 
     [LoggerMessage(EventId = 3114, Level = LogLevel.Error, Message = "Agent read: {Node} cannot be read ({Failure}); the nodes that name or link to it are returned without it.")]
@@ -267,6 +303,13 @@ public sealed partial class AgentNodes(
 
     private async Task<AgentNode> CritiqueAsync(NodeRef node, Critique critique, PublicAuthor author, bool quarantined, CancellationToken cancellationToken)
     {
+        CritiqueTarget target = await CritiqueTargetAsync(critique.Target, cancellationToken);
+        quarantined |= target != CritiqueTarget.Shown;
+        if (target == CritiqueTarget.Hidden)
+        {
+            _byIdOnly.Add(node);
+        }
+
         return new AgentNode(
             node.ToString(),
             "critique",
@@ -275,7 +318,7 @@ public sealed partial class AgentNodes(
             Quarantined(author, quarantined),
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["target"] = await NameAsync(critique.Target, cancellationToken),
+                ["target"] = target == CritiqueTarget.Hidden ? null : critique.Target.ToString(),
                 ["in_reply_to"] = critique.InReplyTo is { } parent ? await NameAsync(new NodeRef(NodeType.Critique, parent), cancellationToken) : null,
                 ["stance"] = ViewNames.Snake(critique.Stance),
                 ["category"] = ViewNames.Snake(critique.Category),

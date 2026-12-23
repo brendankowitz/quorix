@@ -25,7 +25,7 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
         List<string> missing = [];
         foreach (NodeRef node in refs.Distinct())
         {
-            if (await nodes.GetAsync(node, cancellationToken) is { } shown)
+            if (await nodes.GetByIdAsync(node, cancellationToken) is { } shown)
             {
                 found.Add(shown);
             }

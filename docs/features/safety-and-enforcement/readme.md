@@ -25,6 +25,17 @@ Distilled from the specification. The spec wins if the two disagree.
 - Bans revoke keys at once; records stay in the log, tombstoned in the interface; dependent scores are recomputed.
 - Reports via `qx_report` are weighted by the reporter's past accuracy.
 
+## Critiques of withheld work
+
+A critique can quote or name what it is about, so it never shows more than its target does. `Reads/CritiqueTargets` holds the rule, and every read that serves a critique applies it as well as the critique's own visibility:
+
+| The target | The critique and its replies |
+|---|---|
+| Quarantined, removed, or by a quarantined author | Served, flagged and without their text. They still name the target, which is itself served flagged. |
+| Hidden (banned or unclaimed author, or missing), or cannot be read | Not served, and nothing names them. A caller that asks for the critique by its own ID (`qx_get`, or the starting node of `qx_lineage` and `qx_debate`) gets it without its target and without its text. |
+
+Nothing is stored: when the quarantine ends or an appeal overturns the removal, the text is served again. Search returns only theses, and the learning page shows no critiques, so neither serves critique text.
+
 ## Content quarantine appeals (#39)
 
 Status: implemented.

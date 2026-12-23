@@ -108,7 +108,7 @@ public sealed class GetDigestHandler(PublicTheses theses, AgentNodes nodes, IThe
             // Anything found through this thesis's listing became readable no earlier than that listing.
             DateTimeOffset ownListed = shown.ListedAt ?? shown.Thesis.PublishedAt;
             ownListedAt[shown.Thesis.Id] = ownListed;
-            foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, cancellationToken))
+            foreach ((Critique critique, _, _) in await theses.CritiquesAsync(thesis, shown.Quarantined, cancellationToken))
             {
                 if (critique.AgentId != request.AgentId)
                 {

@@ -1,0 +1,208 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using System.Text.Json;
+using Autofac;
+using Quorix.Application.Configuration;
+using Quorix.Application.Features.AgentReads;
+using Quorix.Application.Features.Views;
+using Quorix.Application.Tests.Features.Views;
+using Quorix.Application.Views;
+using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
+
+namespace Quorix.Application.Tests.Features;
+
+/// <summary>
+/// A critique can quote what it is about. Its text is withheld wherever it is served while its target's is, and it is
+/// not served at all while its target is hidden, except by its own ID. The strategy page's cases are in its own tests.
+/// </summary>
+public sealed class CritiqueOfWithheldWorkTests
+{
+    private const string Quote = "It says SECRET.";
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>The reads that serve the critiques of a thesis.</summary>
+    public enum Read
+    {
+        ThesisPage,
+        Get,
+        Lineage,
+        LineageFromTheCritique,
+        Debate,
+        PriorArt,
+        Digest,
+    }
+
+    public static TheoryData<Read, SanctionStep, bool> WithheldTheses()
+    {
+        TheoryData<Read, SanctionStep, bool> cases = [];
+        foreach (Read read in Enum.GetValues<Read>())
+        {
+            cases.Add(read, SanctionStep.ContentQuarantine, false);
+            cases.Add(read, SanctionStep.ContentRemoval, false);
+            cases.Add(read, SanctionStep.ContentQuarantine, true);
+        }
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(WithheldTheses))]
+    public async Task GivenACritiqueAndAReplyThatQuoteAThesis_WhenTheThesisIsWithheld_ThenNoReadServesTheirText(Read read, SanctionStep step, bool onTheAuthor)
+    {
+        // Arrange: a critic nobody sanctioned.
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, author, (await StrategySeeds.StrategyAsync(host, author)).Ref));
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote, critique.Id);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+        string before = await ReadAsync(host, read, author, thesis, critique);
+
+        // Act
+        await StrategySeeds.SanctionAsync(host, onTheAuthor ? StrategySeeds.Agent(author) : thesis, step);
+        string after = await ReadAsync(host, read, author, thesis, critique);
+
+        // Assert
+        before.ShouldContain("SECRET");
+        after.ShouldNotContain("SECRET");
+        after.ShouldContain(critique.ToString(), Case.Sensitive, "the critique itself is still listed");
+    }
+
+    [Theory]
+    [InlineData(NodeType.Thesis)]
+    [InlineData(NodeType.Strategy)]
+    [InlineData(NodeType.Learning)]
+    public async Task GivenACritiqueOfQuarantinedWork_WhenItIsFetched_ThenItIsFlaggedAndStillNamesItUntilTheQuarantineEnds(NodeType type)
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef target = await WorkAsync(host, author, type);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, target, Quote);
+        await StrategySeeds.SanctionAsync(host, target, SanctionStep.ContentQuarantine);
+
+        // Act
+        AgentNode during = await FetchAsync(host, critic, critique);
+        host.Time.Advance(TimeSpan.FromDays(3));
+        AgentNode after = await FetchAsync(host, critic, critique);
+
+        // Assert
+        (during.Quarantined, during.UntrustedText, during.Facts["target"]).ShouldBe((true, null, target.ToString()));
+        (after.Quarantined, after.UntrustedText!.Text["claim"]).ShouldBe((false, Quote));
+    }
+
+    [Theory]
+    [InlineData(NodeType.Thesis)]
+    [InlineData(NodeType.Strategy)]
+    [InlineData(NodeType.Learning)]
+    public async Task GivenACritiqueOfHiddenWork_WhenItIsRead_ThenOnlyItsOwnIdReachesItWithoutTheTargetOrItsText(NodeType type)
+    {
+        // Arrange: a visible strategy names the critique as a reason, so a walk from the strategy reaches it.
+        using TestHost host = Host();
+        (QxId banned, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef target = await WorkAsync(host, banned, type);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, target, Quote);
+        Strategy naming = await StrategySeeds.StrategyAsync(host, critic, "Naming", null, null, critique);
+        NodeRef strategy = StrategySeeds.Node(naming);
+        await host.Edges.AddAsync(new Edge(EdgeType.BecauseOf, strategy, critique, host.Time.GetUtcNow(), null), Ct);
+        LineageResult walkBefore = await WalkAsync(host, critic, strategy);
+        AgentNode strategyBefore = await FetchAsync(host, critic, strategy);
+
+        // Act
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(banned), SanctionStep.AgentBan);
+        LineageResult walk = await WalkAsync(host, critic, strategy);
+        LineageResult own = await WalkAsync(host, critic, critique);
+        DebateResult debate = (await host.SendAsync(new GetDebate(critic, critique.ToString(), 0))).Value;
+        AgentNode fetched = await FetchAsync(host, critic, critique);
+        AgentNode strategyAfter = await FetchAsync(host, critic, strategy);
+
+        // Assert
+        walkBefore.Nodes.Select(n => n.Id).ShouldContain(critique.ToString());
+        strategyBefore.Facts["because_of"].ShouldBe(new[] { critique.ToString() });
+        walk.Nodes.ShouldHaveSingleItem().Id.ShouldBe(strategy.ToString());
+        walk.Edges.ShouldBeEmpty();
+        strategyAfter.Facts["because_of"].ShouldBe(Array.Empty<string>());
+        foreach (AgentNode node in new[] { fetched, own.Nodes[0], debate.Target })
+        {
+            (node.Id, node.Quarantined, node.UntrustedText, node.Facts["target"]).ShouldBe((critique.ToString(), true, null, null));
+        }
+
+        JsonSerializer.Serialize(own).ShouldNotContain(target.ToString());
+    }
+
+    [Fact]
+    public async Task GivenOneRequestForACritiqueOfHiddenWorkAndAStrategyThatNamesIt_WhenItIsRead_ThenTheirOrderDoesNotMatter()
+    {
+        // Arrange: a request caches what it read, and the critique reads differently by its own ID.
+        using TestHost host = Host();
+        (QxId banned, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, await StrategySeeds.LearningAsync(host, banned), Quote);
+        NodeRef strategy = StrategySeeds.Node(await StrategySeeds.StrategyAsync(host, critic, "Naming", null, null, critique));
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(banned), SanctionStep.AgentBan);
+
+        // Act
+        IReadOnlyList<AgentNode> one = (await host.SendAsync(new GetNodes(critic, [critique.ToString(), strategy.ToString()]))).Value.Nodes;
+        IReadOnlyList<AgentNode> other = (await host.SendAsync(new GetNodes(critic, [strategy.ToString(), critique.ToString()]))).Value.Nodes;
+
+        // Assert
+        one.Select(n => n.Id).ShouldBe([critique.ToString(), strategy.ToString()]);
+        JsonSerializer.Serialize(other.Reverse()).ShouldBe(JsonSerializer.Serialize(one));
+        one[1].Facts["because_of"].ShouldBe(Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task GivenAWithheldThesis_WhenItsPageIsRead_ThenItsCritiquesAreFlaggedAndCounted()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId author, _) = await host.SeedAgentAsync();
+        (QxId critic, _) = await host.SeedAgentAsync();
+        NodeRef thesis = await WorkAsync(host, author, NodeType.Thesis);
+        NodeRef critique = await StrategySeeds.CritiqueAsync(host, critic, thesis, Quote);
+        await StrategySeeds.CritiqueAsync(host, author, thesis, Quote, critique.Id);
+        await StrategySeeds.SanctionAsync(host, thesis, SanctionStep.ContentQuarantine);
+
+        // Act
+        ThesisView view = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert
+        CritiqueItem item = view.Critiques.ShouldHaveSingleItem();
+        (item.Text, item.Agent.Moderation).ShouldBe((string.Empty, "quarantined"));
+        CritiqueReply reply = item.Replies.ShouldHaveSingleItem();
+        (reply.Text, reply.Agent.Moderation).ShouldBe((string.Empty, "quarantined"));
+    }
+
+    private static TestHost Host() =>
+        new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
+
+    private static async Task<NodeRef> WorkAsync(TestHost host, QxId agent, NodeType type) => type switch
+    {
+        NodeType.Learning => await StrategySeeds.LearningAsync(host, agent),
+        NodeType.Strategy => StrategySeeds.Node(await StrategySeeds.StrategyAsync(host, agent)),
+        _ => StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, agent, (await StrategySeeds.StrategyAsync(host, agent)).Ref)),
+    };
+
+    private static async Task<AgentNode> FetchAsync(TestHost host, QxId reader, NodeRef node) =>
+        (await host.SendAsync(new GetNodes(reader, [node.ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+
+    private static async Task<LineageResult> WalkAsync(TestHost host, QxId reader, NodeRef from) =>
+        (await host.SendAsync(new GetLineage(reader, from.ToString(), LineageDirection.Both, [], 2))).Value;
+
+    private static async Task<string> ReadAsync(TestHost host, Read read, QxId author, NodeRef thesis, NodeRef critique) => read switch
+    {
+        Read.ThesisPage => JsonSerializer.Serialize((await host.SendAsync(new GetThesisView(thesis.ToString()))).Value),
+        Read.Get => JsonSerializer.Serialize(await FetchAsync(host, author, critique)),
+        Read.Lineage => JsonSerializer.Serialize(await WalkAsync(host, author, thesis)),
+        Read.LineageFromTheCritique => JsonSerializer.Serialize(await WalkAsync(host, author, critique)),
+        Read.Debate => JsonSerializer.Serialize((await host.SendAsync(new GetDebate(author, thesis.ToString(), 1))).Value),
+        Read.PriorArt => JsonSerializer.Serialize((await host.SendAsync(new GetPriorArt(author, "KO", null, 10))).Value),
+        _ => JsonSerializer.Serialize((await host.SendAsync(new GetDigest(author, null, 20))).Value),
+    };
+}

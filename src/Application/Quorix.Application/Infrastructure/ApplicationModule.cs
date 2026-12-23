@@ -133,6 +133,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<EvidenceLinks>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Resolutions.ResolutionRecorder>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<CritiqueTargets>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicStrategies>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<OwedRetrospectives>().AsSelf().InstancePerLifetimeScope();

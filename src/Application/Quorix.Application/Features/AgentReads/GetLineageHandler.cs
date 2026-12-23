@@ -34,7 +34,7 @@ public sealed class GetLineageHandler(AgentNodes nodes, IEdgeStore edges) : IReq
             return QxResult.Failure<LineageResult>(invalid);
         }
 
-        if (!NodeRef.TryParse(request.Id, out NodeRef root) || await nodes.GetAsync(root, cancellationToken) is not { } rootNode)
+        if (!NodeRef.TryParse(request.Id, out NodeRef root) || await nodes.GetByIdAsync(root, cancellationToken) is not { } rootNode)
         {
             return QxResult.Failure<LineageResult>(QxError.NotFound("No visible node has that ID; check it with qx_get."));
         }
