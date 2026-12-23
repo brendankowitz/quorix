@@ -189,10 +189,14 @@ public sealed class QuotaRetryTests : IDisposable
         await AtNoonAsync(agent);
         using HttpResponseMessage failed = await StoppedAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.AfterCharge);
         using HttpResponseMessage published = await RetryAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.AfterCharge);
-        _factory.Clock.Advance(IdempotencyMiddleware.Retention + TimeSpan.FromSeconds(1));
+
+        // The token is taken before the answer expires, so its purge leaves the record there to be taken over.
+        _factory.Clock.Advance(IdempotencyMiddleware.Retention - TimeSpan.FromMinutes(1));
+        agent.AccessToken = await agent.TokenAsync(Scope);
+        _factory.Clock.Advance(TimeSpan.FromMinutes(2));
 
         // Act
-        using HttpResponseMessage again = await RetryAsync(agent, "/v1/strategies", Strategy("Value"), StopAt.AfterCharge);
+        using HttpResponseMessage again = await agent.SignedAsync(HttpMethod.Post, "/v1/strategies", Strategy("Value"), idempotencyKey: Key);
 
         // Assert
         published.StatusCode.ShouldBe(HttpStatusCode.Created);
