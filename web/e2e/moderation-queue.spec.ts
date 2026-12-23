@@ -146,3 +146,98 @@ test("cases whose record cannot be read are counted across pages, and none is sh
   await expect(queue.locator("[data-damaged-reports]")).toContainText("3 reports cannot be shown because their record is damaged.");
   await expect(queue.locator("[data-report-case]")).toHaveCount(1);
 });
+
+test("an empty page with more to read, and a failed read, do not say that nothing is waiting", async ({ page }) => {
+  let failing = true;
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    (route) =>
+      failing
+        ? json(route, 503, { code: "unavailable", detail: "Storage is not available." })
+        : json(route, 200, { cases: [], next_cursor: new URL(route.request().url()).searchParams.get("cursor") === null ? "p2" : null }),
+  );
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await expect(queue.getByRole("alert")).toBeVisible();
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  failing = false;
+  await queue.getByRole("button", { name: "Read the queue again" }).click();
+  await expect(queue.getByText(/there is more of the queue to read/)).toBeVisible();
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  await expect(queue.getByRole("alert")).toHaveCount(0);
+  await queue.getByRole("button", { name: "Show more" }).click();
+  await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
+});
+
+test("Show more asks for a page once, however often it is clicked", async ({ page }) => {
+  let asked = 0;
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    async (route) => {
+      if (new URL(route.request().url()).searchParams.get("cursor") === null) {
+        return json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2" });
+      }
+      asked += 1;
+      await held;
+      return json(route, 200, { cases: [reportCase("c2", "th_038N0SP93GCAF")], next_cursor: null, unreadable: 1 });
+    },
+  );
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await queue.getByRole("button", { name: "Show more" }).evaluate((button: HTMLButtonElement) => button.click());
+  const more = queue.getByRole("button", { name: "Show more" });
+  await expect(more).toBeDisabled();
+  await more.evaluate((button: HTMLButtonElement) => button.click());
+  // Nothing can be decided while the page is read, either.
+  await expect(queue.getByRole("button", { name: "Dismiss the reports" })).toBeDisabled();
+  release();
+  await expect(queue.locator("[data-report-case]")).toHaveCount(2);
+  expect(asked).toBe(1);
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("1 report cannot be shown");
+});
+
+for (const [status, heading] of [
+  [401, "Sign in"],
+  [403, "This account is not a moderator"],
+] as const) {
+  for (const click of ["Show more", "Dismiss the reports"]) {
+    test(`a ${status} to ${click} takes the reported text off the page and shows who is signed in now`, async ({ page }) => {
+      let lost = false;
+      const refused = { code: "refused", detail: "Not allowed." };
+      await page.route(`${api}/v1/moderation/network-sanctions`, (route) => (lost ? json(route, status, refused) : json(route, 200, [])));
+      await page.route(
+        (url) => url.pathname.startsWith("/v1/moderation/reports"),
+        (route) => (lost ? json(route, status, refused) : json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2" })),
+      );
+      await page.goto(`${site}/moderation`);
+      await expect(page.getByText(hostile)).toBeVisible();
+
+      lost = true;
+      await page.getByRole("button", { name: click }).click();
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await expect(page.getByText(hostile)).toHaveCount(0);
+      await expect(page.locator("[data-report-queue]")).toHaveCount(0);
+      await expect(page.getByRole("alert").filter({ hasText: /\S/ })).toHaveCount(1);
+    });
+  }
+}
+
+test("a queue that is refused although the account is a moderator is not asked for again and again", async ({ page }) => {
+  let asked = 0;
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(`${api}/v1/moderation/reports`, (route) => {
+    asked += 1;
+    return json(route, 403, { code: "refused", detail: "Not allowed." });
+  });
+  await page.goto(`${site}/moderation`);
+
+  await expect(page.locator("[data-report-queue]").getByRole("alert")).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(asked).toBe(1);
+});

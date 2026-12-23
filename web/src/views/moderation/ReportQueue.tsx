@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { describeFailure } from "@/lib/owner/ownerApi";
+import { accessLost, describeFailure } from "@/lib/owner/ownerApi";
 import { createModerationReportsApi, type ModerationText, type ReportAction, type ReportCase } from "@/lib/owner/moderationReportsApi";
 import styles from "../claim/ClaimView.module.css";
 import own from "./ReportQueue.module.css";
@@ -18,37 +18,83 @@ const done: Record<ReportAction, string> = {
 /**
  * The queue of reported content for a signed-in moderator: each open case with the reported text, the reports,
  * and Remove, Warn and Dismiss. The API decides who may see and decide each case; this only shows what it answers.
+ * When a call answers that the session or the role is gone, everything read leaves the page, and
+ * `onAccessLost` lets the panel show what is true now.
  */
-export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
+export function ReportQueue({ apiOrigin, onAccessLost }: { readonly apiOrigin: string; readonly onAccessLost: (error: unknown) => void }) {
   const api = useMemo(() => createModerationReportsApi(apiOrigin), [apiOrigin]);
   const [cases, setCases] = useState<readonly ReportCase[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  // True from the start: the first read runs on mount. One call at a time, so no page is added twice.
+  const [busy, setBusy] = useState(true);
+  const [unread, setUnread] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [damaged, setDamaged] = useState(0);
+  // Counts what was asked; an answer to anything but the latest read, or to a page already left, is dropped.
+  const reads = useRef(0);
 
+  const clear = useCallback(() => {
+    reads.current += 1;
+    setCases([]);
+    setCursor(null);
+    setDamaged(0);
+    setStatus(null);
+    setUnread(true);
+  }, []);
+
+  /** Reads a page, or the queue again from the start. Returns the refusal, or null. */
   const load = useCallback(
-    async (from: string | null): Promise<void> => {
+    async (from: string | null): Promise<unknown> => {
+      const asked = ++reads.current;
       try {
         const page = await api.cases(from);
+        if (asked !== reads.current) {
+          return null;
+        }
         // A case can move between pages while the queue changes; show each once.
         setCases((shown) => (from === null || shown === null ? page.cases : [...shown, ...page.cases.filter((next) => !shown.some((c) => c.case_id === next.case_id))]));
         setCursor(page.next_cursor);
         setDamaged((count) => (from === null ? 0 : count) + (page.unreadable ?? 0));
+        setUnread(false);
+        return null;
       } catch (error) {
+        if (asked !== reads.current) {
+          return null;
+        }
         setProblem(describeFailure(error));
-        setCases((shown) => shown ?? []);
+        if (accessLost(error)) {
+          clear();
+        } else {
+          setCases((shown) => shown ?? []);
+          setUnread(true);
+        }
+        return error;
       }
     },
-    [api],
+    [api, clear],
   );
 
   useEffect(() => {
     // Read once, on mount: the session is only in the browser.
+    // The panel has only just asked who is signed in, so a refusal here is shown and not passed on: asking again
+    // would mount this again, and could go on for ever.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(null);
+    void load(null).then(() => setBusy(false));
+    return () => {
+      reads.current += 1;
+    };
   }, [load]);
+
+  async function read(from: string | null): Promise<void> {
+    setBusy(true);
+    setProblem(null);
+    const refused = await load(from);
+    setBusy(false);
+    if (accessLost(refused)) {
+      onAccessLost(refused);
+    }
+  }
 
   async function decide(reportCase: ReportCase, action: ReportAction, reasonCode: string | null): Promise<void> {
     setBusy(true);
@@ -59,8 +105,20 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
       setCases((shown) => (shown ?? []).filter((c) => c.case_id !== reportCase.case_id));
       setStatus(done[action]);
     } catch (error) {
+      if (accessLost(error)) {
+        clear();
+        setProblem(describeFailure(error));
+        setBusy(false);
+        onAccessLost(error);
+        return;
+      }
       // Refused: another moderator may have decided it, or it may no longer be open. Show what is true now.
-      await load(null);
+      const refused = await load(null);
+      if (accessLost(refused)) {
+        setBusy(false);
+        onAccessLost(refused);
+        return;
+      }
       setProblem(describeFailure(error));
     }
     setBusy(false);
@@ -90,7 +148,7 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
           the record.
         </p>
       )}
-      {cases !== null && cases.length === 0 ? <p className={styles.note}>Nothing is waiting.</p> : null}
+      {cases !== null && cases.length === 0 && !unread ? <EmptyQueue more={cursor !== null} damaged={damaged > 0} /> : null}
       {cases === null || cases.length === 0 ? null : (
         <ul className={own.cases}>
           {cases.map((reportCase) => (
@@ -100,13 +158,28 @@ export function ReportQueue({ apiOrigin }: { readonly apiOrigin: string }) {
       )}
       {cursor === null ? null : (
         <p>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void load(cursor)}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void read(cursor)}>
             Show more
           </button>
         </p>
       )}
+      {unread && cursor === null ? (
+        <p>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void read(null)}>
+            Read the queue again
+          </button>
+        </p>
+      ) : null}
     </section>
   );
+}
+
+/** What an empty list means. "Nothing is waiting" is said only when the whole queue was read and holds nothing. */
+export function EmptyQueue({ more, damaged }: { readonly more: boolean; readonly damaged: boolean }) {
+  if (more) {
+    return <p className={styles.note}>No case is listed so far, but there is more of the queue to read. Choose Show more.</p>;
+  }
+  return damaged ? null : <p className={styles.note}>Nothing is waiting.</p>;
 }
 
 /** One case: what was reported, why, and the three decisions. Agent text is rendered as text, each piece under its label. */

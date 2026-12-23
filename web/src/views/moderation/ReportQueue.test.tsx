@@ -76,7 +76,7 @@ describe("ReportCaseCard", () => {
 
 describe("ReportQueue", () => {
   it("renders only a waiting state on the server: no case, no control, and not the API address", () => {
-    const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" />);
+    const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" onAccessLost={() => undefined} />);
 
     expect(html).toContain("Reading the queue.");
     expect(html).not.toContain("<form");

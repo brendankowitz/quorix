@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import { createOwnerApi, describeFailure, OwnerApiError, type ContentQuarantine, type ContentQuarantinePage, type OwnerAccount, type OwnerAgent } from "@/lib/owner/ownerApi";
+import { createOwnerApi, describeFailure, OwnerApiError, type ContentQuarantine, type ContentQuarantinePage, type OwnerAccount, type OwnerAgent, type Sanction } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 
 /** What is on the page while an owner is signed in: the account and the rows added with Show older. */
@@ -299,6 +299,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 <span className="mono">{sanction.step}</span> on <span className="mono">{sanction.subject}</span>, reason <span className="mono">{sanction.reason_code}</span>, from{" "}
                 {day.format(new Date(sanction.starts_at))}. Appeal: {sanction.appeal}.
               </span>
+              <SanctionEvidence sanction={sanction} />
               {/* A moderator decides an appeal by these two references; the person appealing can quote them. */}
               <span className={styles.note}>
                 Action ID <span className="mono" data-action-id>{sanction.action_id}</span>
@@ -440,5 +441,21 @@ function Panel({ title, children }: { readonly title: string; readonly children:
       <h2 className={card.titleSmall}>{title}</h2>
       {children}
     </section>
+  );
+}
+
+/** What a sanction was about, when it names more than its own subject: the content an agent was warned for. */
+export function SanctionEvidence({ sanction }: { readonly sanction: Sanction }) {
+  const about = (sanction.evidence ?? []).filter((node) => node !== sanction.subject);
+  return about.length === 0 ? null : (
+    <span className={styles.note} data-evidence>
+      About{" "}
+      {about.map((node, index) => (
+        <span key={node}>
+          {index === 0 ? "" : ", "}
+          <span className="mono">{node}</span>
+        </span>
+      ))}
+    </span>
   );
 }
