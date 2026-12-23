@@ -3,6 +3,7 @@
 
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Medino;
 using NSubstitute;
 using Quorix.Application.Attestations;
 using Quorix.Application.Content;
@@ -13,6 +14,8 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Markets;
+using Quorix.Application.Configuration;
+using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
@@ -156,6 +159,54 @@ public sealed class AttestTests
         }
 
         (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(accepted && unit == "USD" ? new AttestationAccuracy(1, 1) : AttestationAccuracy.None);
+    }
+
+    [Theory]
+    [InlineData(FundamentalsMetrics.Revenue)]
+    [InlineData(ClaimMetrics.Price)]
+    public async Task GivenAReportInACurrencyThatWasRight_WhenTheConfiguredOneChanges_ThenARepeatIsStillAnsweredAndOnlyANewEntryIsRefused(string metric)
+    {
+        // Arrange: no source and a market quoted in euros, then a source that counts in dollars and a market that does too.
+        static MarketRegistry Markets(bool covered) => new([new UsEquityResolver(UsEquityResolver.Nyse, null, new UsdFundamentals(covered))]);
+        static MarketCatalog Catalog(string currency) => new()
+        {
+            Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, currency, "America/New_York", "test", null, 0)],
+            Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, currency, 1)],
+        };
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog("EUR"));
+            b.RegisterInstance(Markets(false));
+            b.RegisterInstance(new MarketClaimDeadlines(Markets(false))).As<IClaimDeadlines>();
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: TestHost.MetricClaim(host.Today.AddDays(10)) with { Metric = metric });
+        AttestationInput first = s.Confirming("5000") with { Unit = "EUR" };
+        AttestationInput corrected = first with { ObservedValue = "5001" };
+        (QxId reported, _) = await s.AttesterAsync(first);
+        (QxId corrector, _) = await s.AttesterAsync(first);
+        (await s.SendAsync(corrector, AttestAction.Correct, corrected)).IsSuccess.ShouldBeTrue();
+        (QxId late, _) = await host.SeedAgentAsync();
+        IRequestHandler<Attest, QxResult<AttestationRecorded>> changed = host.Root.Resolve<IRequestHandler<Attest, QxResult<AttestationRecorded>>>(
+            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+        Task<QxResult<AttestationRecorded>> SendAsync(QxId agent, AttestAction action, AttestationInput report) => changed.HandleAsync(new Attest(agent, s.Claim.Id, action, report), Ct);
+
+        // Act
+        QxResult<AttestationRecorded>[] repeats =
+        [
+            await SendAsync(reported, AttestAction.Attest, first),
+            await SendAsync(reported, AttestAction.Correct, first),
+            await SendAsync(corrector, AttestAction.Correct, corrected),
+        ];
+        QxResult<AttestationRecorded> different = await SendAsync(reported, AttestAction.Attest, corrected);
+        QxResult<AttestationRecorded>[] added = [await SendAsync(late, AttestAction.Attest, first), await SendAsync(reported, AttestAction.Correct, corrected)];
+        QxResult<AttestationRecorded> inDollars = await SendAsync(late, AttestAction.Attest, first with { Unit = "USD" });
+
+        // Assert
+        repeats.ShouldAllBe(r => r.IsSuccess && !r.Value.Created);
+        different.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        added.ShouldAllBe(r => !r.IsSuccess && r.Error!.Details.Single().Path == "unit" && r.Error.Details.Single().Message.Contains("USD"));
+        inDollars.IsSuccess.ShouldBeTrue();
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 0, 3, false));
     }
 
     private sealed class UsdFundamentals(bool enabled) : IFundamentalsSource
@@ -1128,7 +1179,8 @@ public sealed class AttestTests
     [InlineData(5, 3)]
     public async Task GivenMoreAttestersThanOneRunMayRead_WhenTheRebuildRunsUntilItIsFinished_ThenNoRunPassesItsBoundsAndTheResultIsThatOfOneRun(int maxItems, int maxPages)
     {
-        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs.
+        // Arrange: one claim has an official result and one does not; an agent of the second reports between two runs,
+        // again after the next one while a recount of that claim is under way.
         TestHost host = new(b => b.RegisterInstance(new RebuildLimits(maxItems, maxPages, 1_000)));
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: [TestHost.MetricClaim(host.Today.AddDays(10)), TestHost.MetricClaim(host.Today.AddDays(10))]);
         QxId open = s.Thesis.Claims[1].Id;
@@ -1148,7 +1200,7 @@ public sealed class AttestTests
 
         // Act
         int runs = 0;
-        bool finished = false;
+        (bool finished, bool reported) = (false, false);
         List<(int Pages, int Largest)> read = [];
         while (!finished)
         {
@@ -1158,16 +1210,26 @@ public sealed class AttestTests
             finished = result.Value.Finished;
             read.Add((host.Attestations.PageLimits.Count, host.Attestations.PageLimits.DefaultIfEmpty().Max()));
             (++runs).ShouldBeLessThan(200);
-            if (runs == 4)
+            if (runs >= 4 && !finished && !reported)
             {
                 await host.Maintenance.SetPublishingPausedAsync(false, Ct);
-                (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                try
+                {
+                    (await host.SendAsync(new Attest(late, open, AttestAction.Attest, s.Confirming()))).IsSuccess.ShouldBeTrue();
+                    reported = true;
+                }
+                catch (DamagedAttestationsException)
+                {
+                    (await host.Attestations.GetAsync(open, late, Ct)).ShouldBeNull();
+                }
+
                 await host.Maintenance.SetPublishingPausedAsync(true, Ct);
             }
         }
 
         // Assert: every page is one of the run's, and none asks for more than the items the run may still do.
         runs.ShouldBeGreaterThan(4);
+        reported.ShouldBeTrue("the report was stored before the rebuild finished");
         read.ShouldAllBe(r => r.Pages < maxPages && r.Largest <= maxItems);
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 3, 7, true));
         (await host.Attestations.GetCountsAsync(open, Ct)).ShouldBe(new AttestationCounts(5, 2, 8, false));
@@ -1175,6 +1237,31 @@ public sealed class AttestTests
         {
             (await host.AttestationAccuracy.GetAsync(agents[i], Ct)).ShouldBe(new AttestationAccuracy(1, i < 4 ? 1 : 0));
         }
+    }
+
+    [Fact]
+    public async Task GivenAToleranceChangedAfterScoring_WhenTheRebuildRuns_ThenEveryReportIsScoredByTheCurrentOne()
+    {
+        // Arrange: two reports, 0.28% and 0.07% from the official value, both right by the default 0.5%.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId far, _) = await s.AttesterAsync(s.Confirming("71.45"));
+        (QxId near, _) = await s.AttesterAsync(s.Confirming("71.3"));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        AttestationAccuracy before = await s.Host.AttestationAccuracy.GetAsync(far, Ct);
+        AttestationLedger stricter = s.Host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(AttestationOptions), new AttestationOptions { PriceTolerance = 0.001m }));
+        IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
+            s.Host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), stricter));
+        await s.Host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> run = await rebuild.HandleAsync(new RebuildAggregates(), Ct);
+
+        // Assert
+        before.ShouldBe(new AttestationAccuracy(1, 1));
+        run.Value.Finished.ShouldBeTrue();
+        (await s.Host.AttestationAccuracy.GetAsync(far, Ct)).ShouldBe(new AttestationAccuracy(1, 0));
+        (await s.Host.AttestationAccuracy.GetAsync(near, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
     [Fact]

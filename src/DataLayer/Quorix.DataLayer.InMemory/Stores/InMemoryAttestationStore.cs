@@ -41,6 +41,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.Closed);
             }
 
+            ThrowIfUnfinished(attestation.ClaimId);
             if (_db.AttesterStates.GetValueOrDefault(key)?.Overrules(counted, generation) == true)
             {
                 return Task.FromResult(AttestationWrite.Outdated);
@@ -69,6 +70,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(refused);
             }
 
+            ThrowIfUnfinished(claimId);
             _db.Attestations[(claimId, agentId)] = stored with { Corrections = stored.Corrections.Add(correction) };
             return Task.FromResult(AttestationWrite.Written);
         }
@@ -89,6 +91,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.AlreadyExists);
             }
 
+            ThrowIfUnfinished(claimId);
             _db.Attestations[key] = stored with { Withdrawal = new AttestationWithdrawal(at, salt) };
             _db.AttesterStates[key] = _db.AttesterStates[key] with { Withdrawn = true };
             return Task.FromResult(AttestationWrite.Written);
@@ -100,6 +103,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         lock (_db.Gate)
         {
             (QxId, QxId) key = (claimId, agentId);
+            ThrowIfUnfinished(claimId);
             _db.AttesterStates[key] = Decided(key, counted, generation);
             return Task.FromResult<AttesterState?>(_db.AttesterStates[key]);
         }
@@ -156,10 +160,11 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         }
     }
 
-    // The counts are computed from the states on every read, so there is nothing to correct and no change to refuse: a
-    // step only walks the attesters, as the other store does.
+    // The counts are computed from the states on every read, so there is nothing to correct: a step only walks the
+    // attesters. Until the last, changes are refused as the interface says.
     public Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(standing);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         lock (_db.Gate)
         {
@@ -177,6 +182,14 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
 
             _db.RecountedTo.Remove(claimId);
             return Task.FromResult<AttestationRecount?>(new AttestationRecount(left.Length, Counts(claimId).Reports));
+        }
+    }
+
+    private void ThrowIfUnfinished(QxId claimId)
+    {
+        if (_db.RecountedTo.ContainsKey(claimId))
+        {
+            throw new DamagedAttestationsException(claimId);
         }
     }
 

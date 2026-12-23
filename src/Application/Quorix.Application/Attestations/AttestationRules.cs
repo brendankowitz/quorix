@@ -25,10 +25,8 @@ public static class AttestationRules
     /// </summary>
     /// <param name="thesis">The thesis version that asserts the claim.</param>
     /// <param name="claim">The claim.</param>
-    /// <param name="currency">The instrument's quote currency, or empty when unknown.</param>
-    /// <param name="officialCurrency">The currency of the source that will judge the claim's amount, or null when the platform knows none.</param>
     /// <param name="input">The report, its shape already validated (<see cref="Attest.Validate"/>).</param>
-    public static QxResult<AttestedReport> Read(Thesis thesis, Claim claim, string currency, string? officialCurrency, AttestationInput input)
+    public static QxResult<AttestedReport> Read(Thesis thesis, Claim claim, AttestationInput input)
     {
         ArgumentNullException.ThrowIfNull(thesis);
         ArgumentNullException.ThrowIfNull(claim);
@@ -38,8 +36,29 @@ public static class AttestationRules
         AttestedReport report = new(input.Stance, null, null, input.ObservedAt.ToUniversalTime(), input.Unit, null, input.SourceKind, input.SourceRef, input.RetrievedAt.ToUniversalTime());
         report = ClaimCondition.Of(claim) is not { } condition
             ? ReadEvent(errors, thesis, claim, input, report)
-            : ReadMetric(errors, thesis, claim, condition, currency, officialCurrency, input, report);
+            : ReadMetric(errors, thesis, claim, condition, input, report);
         return errors.Count == 0 ? QxResult.Success(report) : QxResult.Failure<AttestedReport>(QxError.Invalid(errors));
+    }
+
+    /// <summary>
+    /// The refusal of a report (as <see cref="Read"/> gave it) in another currency than the claim is counted in now, or null.
+    /// Which one that is follows from the platform's configuration, which can change after a report was stored: so this is
+    /// asked only of a report that would be stored, never of a repeat of one that is.
+    /// </summary>
+    /// <param name="claim">The claim.</param>
+    /// <param name="report">The report.</param>
+    /// <param name="quoteCurrency">The instrument's quote currency, or empty when unknown.</param>
+    /// <param name="officialCurrency">The currency of the source that will judge the claim's amount, or null when the platform knows none.</param>
+    public static QxError? CurrencyRefusal(Claim claim, AttestedReport report, string quoteCurrency, string? officialCurrency)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(quoteCurrency);
+        return claim.Metric == ClaimMetrics.Price && quoteCurrency.Length > 0 && report.Unit != quoteCurrency
+                ? QxError.Invalid([new ValidationError("unit", $"Send the price in {quoteCurrency}, the instrument's quote currency.")])
+            : IsFundamentals(claim) && officialCurrency is not null && report.Unit != officialCurrency
+                ? QxError.Invalid([new ValidationError("unit", $"Send the value in {officialCurrency}, the currency of the claim's official source, and the whole value, not thousands or millions.")])
+            : null;
     }
 
     /// <summary>
@@ -107,7 +126,7 @@ public static class AttestationRules
         return report with { Occurred = occurred };
     }
 
-    private static AttestedReport ReadMetric(List<ValidationError> errors, Thesis thesis, Claim claim, ClaimCondition condition, string currency, string? officialCurrency, AttestationInput input, AttestedReport report)
+    private static AttestedReport ReadMetric(List<ValidationError> errors, Thesis thesis, Claim claim, ClaimCondition condition, AttestationInput input, AttestedReport report)
     {
         bool price = claim.Metric == ClaimMetrics.Price;
         bool ratio = claim.Metric is ClaimMetrics.Return or ClaimMetrics.ExcessReturn;
@@ -115,7 +134,6 @@ public static class AttestationRules
         if (price)
         {
             Require(errors, input.Unit is not null, "unit", "Send the currency of the price.");
-            Require(errors, input.Unit is null || currency.Length == 0 || input.Unit == currency, "unit", $"Send the price in {currency}, the instrument's quote currency.");
         }
         else if (ratio)
         {
@@ -123,13 +141,7 @@ public static class AttestationRules
         }
         else if (IsFundamentals(claim))
         {
-            Require(
-                errors,
-                officialCurrency is null ? input.Unit is { } unit && IsCurrencyCode(unit) : input.Unit == officialCurrency,
-                "unit",
-                officialCurrency is null
-                    ? "Send the code of the currency the company reports in, such as USD, and the whole value, not thousands or millions."
-                    : $"Send the value in {officialCurrency}, the currency of the claim's official source, and the whole value, not thousands or millions.");
+            Require(errors, input.Unit is { } unit && IsCurrencyCode(unit), "unit", "Send the code of the currency the company reports in, such as USD, and the whole value, not thousands or millions.");
         }
 
         report = report with { Value = value };

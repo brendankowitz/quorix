@@ -30,7 +30,11 @@ public sealed record AttestationOptions
     /// </summary>
     public int WindowDays { get; init => field = Positive(value); } = 90;
 
-    /// <summary>How far, as a fraction of the official value, a reported price or return may be off and still be right (<c>Verification:Tolerance:PricePct</c>).</summary>
+    /// <summary>
+    /// How far, as a fraction of the official value, a reported price or return may be off and still be right
+    /// (<c>Verification:Tolerance:PricePct</c>). After changing this or another tolerance, run the aggregates rebuild: only
+    /// then are earlier reports scored by it too.
+    /// </summary>
     public decimal PriceTolerance { get; init => field = Fraction(value); } = 0.005m;
 
     /// <summary>The same for a fundamentals value (<c>Verification:Tolerance:FundamentalsPct</c>).</summary>
