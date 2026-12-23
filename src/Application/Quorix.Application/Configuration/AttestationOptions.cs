@@ -12,6 +12,9 @@ namespace Quorix.Application.Configuration;
 /// </summary>
 public sealed record AttestationOptions
 {
+    /// <summary>The longest window, ten years: far more than any use, and never past the last date there is.</summary>
+    public const int MaxWindowDays = 3_650;
+
     /// <summary>The defaults A1 section 14 gives.</summary>
     public static AttestationOptions Default { get; } = new();
 
@@ -26,9 +29,13 @@ public sealed record AttestationOptions
 
     /// <summary>
     /// How many days after a claim's deadline attestations stay open (<c>Verification:Attest:WindowDays</c>). When they
-    /// close, every report becomes public, so lengthening the window hides reports already shown.
+    /// close, every report becomes public, so lengthening the window hides reports already shown. At most <see cref="MaxWindowDays"/>.
     /// </summary>
-    public int WindowDays { get; init => field = Positive(value); } = 90;
+    public int WindowDays
+    {
+        get;
+        init => field = value <= MaxWindowDays ? Positive(value) : throw new ArgumentOutOfRangeException(nameof(value), value, $"The window is at most {MaxWindowDays} days.");
+    } = 90;
 
     /// <summary>
     /// How far, as a fraction of the official value, a reported price or return may be off and still be right

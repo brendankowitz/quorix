@@ -42,6 +42,12 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>The agents whose histories cannot be read, on any claim.</summary>
     public HashSet<QxId> Unreadable { get; } = [];
 
+    /// <summary>The agents whose reports are gone without a trace but in the claim's number of reports.</summary>
+    public HashSet<QxId> Lost { get; } = [];
+
+    /// <summary>A claim whose number of reports cannot be read.</summary>
+    public QxId? CountsUnreadable { get; set; }
+
     /// <summary>The agents whose reports have lost their value.</summary>
     public HashSet<QxId> WithoutValue { get; } = [];
 
@@ -132,7 +138,8 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         return inner.CloseAsync(claimId, cancellationToken);
     }
 
-    public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) => inner.GetCountsAsync(claimId, cancellationToken);
+    public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) =>
+        claimId == CountsUnreadable ? throw new InvalidDataException("The counts do not read.") : inner.GetCountsAsync(claimId, cancellationToken);
 
     public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) =>
         Unreadable.Contains(agentId) ? throw new InvalidDataException("The history does not read.") : inner.GetAsync(claimId, agentId, cancellationToken);
@@ -149,7 +156,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         }
 
         Page<StoredAttestation> page = await inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
-        return page with { Items = [.. page.Items.Select(Damaged)] };
+        return page with { Items = [.. page.Items.Where(i => !Lost.Contains(i.Record!.First.AgentId)).Select(Damaged)] };
 
         StoredAttestation Damaged(StoredAttestation stored)
         {

@@ -7,6 +7,7 @@ using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.DataLayer.Testing;
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -62,6 +63,28 @@ public sealed class TablePagingTests
             "words" => (object?)await new AzureSearchWordStore(tables).ListAsync("1:copper", null, 50, Ct),
             "handles" => await new AzureAgentStore(tables).ListClaimedHandlesAsync("fox", 50, Ct),
             _ => await new AzureThesisStore(tables).GetBoundedAsync(Samples.NewId(), null, Ct),
+        });
+
+        table.Read.ShouldBe(TablePaging.SearchPages);
+    }
+
+    [Theory]
+    [InlineData("history")]
+    [InlineData("list")]
+    [InlineData("recount")]
+    [InlineData("close")]
+    public async Task GivenAServiceThatOnlySendsEmptyPages_WhenAttestationsAreRead_ThenTheReadEndsAndFails(string read)
+    {
+        PartsTable table = new([.. Enumerable.Repeat(Array.Empty<string>(), 50)]) { Head = new TableEntity("p", "~x") { ["x"] = true } };
+        AzureAttestationStore store = new(new StorageTables(new PartsService(table), string.Empty));
+        QxId claim = Samples.NewId();
+
+        await Should.ThrowAsync<TimeoutException>(async () => _ = read switch
+        {
+            "history" => (object?)await store.GetAsync(claim, Samples.NewId(), Ct),
+            "list" => await store.ListAsync(claim, 25, null, Ct),
+            "recount" => await store.RecountAsync(claim, 25, (_, _, _) => Task.FromResult((true, 1L)), Ct),
+            _ => await store.CloseAsync(claim, Ct),
         });
 
         table.Read.ShouldBe(TablePaging.SearchPages);

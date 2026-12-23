@@ -43,6 +43,8 @@ public sealed class AttestationOptionsTests
     [InlineData("Verification:Attest:WindowDays", "0", typeof(ArgumentOutOfRangeException))]
     [InlineData("Verification:Attest:WindowDays", "-1", typeof(FormatException))]
     [InlineData("Verification:Attest:WindowDays", "99999999999", typeof(OverflowException))]
+    [InlineData("Verification:Attest:WindowDays", "3651", typeof(ArgumentOutOfRangeException))]
+    [InlineData("Verification:Attest:WindowDays", "3000000", typeof(ArgumentOutOfRangeException))]
     [InlineData("Verification:Tolerance:PricePct", "1", typeof(ArgumentOutOfRangeException))]
     [InlineData("Verification:Tolerance:FundamentalsPct", "x", typeof(FormatException))]
     [InlineData("Verification:Tolerance:FundamentalsMinUnits", "x", typeof(FormatException))]
