@@ -97,6 +97,9 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<QxId, SortedDictionary<int, (Thesis Thesis, ContentHash Hash)>> Theses { get; } = [];
 
+    /// <summary>The first version of its thesis each claim is in, so finding it reads no version.</summary>
+    internal Dictionary<(QxId Thesis, QxId Claim), int> ClaimVersions { get; } = [];
+
     internal Dictionary<VersionRef, StampedEntry> Entries { get; } = [];
 
     internal Dictionary<VersionRef, string> Issuers { get; } = [];
@@ -204,6 +207,21 @@ public sealed class InMemoryDatabase
     /// <summary>Each linked retrospective's evidence decision, by learning and retrospective.</summary>
     internal Dictionary<(QxId Learning, QxId Retrospective), EvidenceDecision> EvidenceDecisions { get; } = [];
 
+    /// <summary>Each attester's history on a claim (<see cref="IAttestationStore"/>).</summary>
+    internal Dictionary<(QxId Claim, QxId Agent), AttestationRecord> Attestations { get; } = [];
+
+    /// <summary>What is derived about each attester of a claim, the input of the counts.</summary>
+    internal Dictionary<(QxId Claim, QxId Agent), AttesterState> AttesterStates { get; } = [];
+
+    /// <summary>Claims an official result closed to attestations.</summary>
+    internal HashSet<QxId> ClosedClaims { get; } = [];
+
+    /// <summary>Claims listed under each agent, a report landed or not.</summary>
+    internal HashSet<(QxId Agent, DateTimeOffset At, QxId Claim)> AttestationsByAgent { get; } = [];
+
+    /// <summary>Each scored attestation: whether it was right.</summary>
+    internal Dictionary<(QxId Agent, QxId Claim), bool> AttestationScores { get; } = [];
+
     /// <summary>
     /// Each claim's contribution to the agent's tally (instrument null) or to the agent's tally on an instrument.
     /// </summary>
@@ -225,7 +243,7 @@ public sealed class InMemoryDatabase
 
     // Every aggregate row. Call under the gate.
     internal int AggregateRowCount =>
-        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count;
+        AgentTallies.Count + InstrumentAgentTallies.Count + InstrumentTallies.Count + Contributions.Count + Directions.Count + EvidenceDecisions.Count + AttestationScores.Count;
 
     internal int ClearAggregateRows(int max)
     {
@@ -236,6 +254,7 @@ public sealed class InMemoryDatabase
         deleted += Take(Contributions, max - deleted);
         deleted += Take(Directions, max - deleted);
         deleted += Take(EvidenceDecisions, max - deleted);
+        deleted += Take(AttestationScores, max - deleted);
         return deleted;
 
         static int Take<TKey, TValue>(Dictionary<TKey, TValue> rows, int wanted)

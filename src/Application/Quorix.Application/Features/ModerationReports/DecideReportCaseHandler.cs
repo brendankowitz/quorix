@@ -5,7 +5,7 @@ using Medino;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Results;
-using Quorix.Application.Writes;
+using Quorix.Application.Standing;
 using Quorix.Domain.Content;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -26,13 +26,23 @@ namespace Quorix.Application.Features.ModerationReports;
 public sealed class DecideReportCaseHandler(
     IReportCaseStore cases,
     IContentQuarantineStore pointers,
-    NodeReader nodes,
+    ReportCaseReader reader,
     ReportCases rules,
+    EnforcementHistoryReader histories,
     EnforcementService enforcement,
     IQxIdGenerator ids,
     RulesOptions rulesOptions,
     TimeProvider timeProvider) : IRequestHandler<DecideReportCase, QxResult<ReportDecision>>
 {
+    /// <summary>How long a report that was attached to a case may take to be stored before its filing counts as failed.</summary>
+    public static readonly TimeSpan ReportSettleTime = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// From this many actions in the author's enforcement history, a decision adds no notice to it. Below
+    /// <see cref="EnforcementHistory.MaxActions"/>, beyond which the history cannot be read at all.
+    /// </summary>
+    public const int MaxHistoryForNotice = 900;
+
     public async Task<QxResult<ReportDecision>> HandleAsync(DecideReportCase request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -41,29 +51,39 @@ public sealed class DecideReportCaseHandler(
             return QxResult.Failure<ReportDecision>(QxError.Invalid("action", "Set action to remove, warn or dismiss."));
         }
 
-        // A moderator's own case reads as missing, so the answer never says that their content was reported.
-        // Whose case it is must be known first: when the node or its author cannot be read it may be this
-        // moderator's own, so nobody decides it, a dismissal included.
-        if (await nodes.GetAsync(request.Target, cancellationToken) is not { } snapshot
-            || await rules.IsOwnAsync(request.ModeratorId, snapshot, cancellationToken) is not { } own)
-        {
-            return QxResult.Failure<ReportDecision>(QxError.Conflict("The reported node or its author cannot be read right now, so no moderator can decide this case. Try again later."));
-        }
+        ReportCase? open = await cases.GetOpenAsync(request.Target, cancellationToken);
+        ReportDecision? recorded = await cases.GetDecisionAsync(request.Target, request.CaseId, cancellationToken);
+        bool deciding = recorded is null && open?.Id == request.CaseId;
 
-        if (own)
+        // A moderator's own case reads as missing, so the answer never says that their content was reported; that is
+        // answered first. Then whose case it is and what it says must be readable, by the queue's own definition:
+        // when it is not, nobody decides it, a dismissal included, and nothing is recorded.
+        // A recorded decision is finished under the same ownership rule: the case's versions and the one it judged.
+        CaseReading reading = await reader.ReadAsync(request.ModeratorId, request.Target, open?.Id == request.CaseId ? open : null, recorded?.Version, cancellationToken);
+        if (reading.Access == CaseAccess.Own)
         {
             return Missing();
         }
 
-        ReportDecision? recorded = await cases.GetDecisionAsync(request.Target, request.CaseId, cancellationToken);
         if (recorded is null)
         {
-            if (await cases.GetOpenAsync(request.Target, cancellationToken) is not { } open || open.Id != request.CaseId)
+            if (reading.Access == CaseAccess.Unreadable)
+            {
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("The record of the reported node, its author or its reports cannot be read right now, so no moderator can decide this case. Try again later."));
+            }
+
+            if (!deciding)
             {
                 return Missing();
             }
 
-            QxResult<ReportDecision> proposed = await ProposeAsync(request, snapshot, cancellationToken);
+            if (!open!.Linked)
+            {
+                // Its reports are neither counted nor all shown, and a decision would cover the ones nobody saw.
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("The earlier reports of this case are not linked to it yet, so it cannot be decided. An operator must run the report case rebuild first."));
+            }
+
+            QxResult<ReportDecision> proposed = await ProposeAsync(request, open, reading.File!, cancellationToken);
             if (!proposed.IsSuccess)
             {
                 return proposed;
@@ -72,10 +92,17 @@ public sealed class DecideReportCaseHandler(
             recorded = await cases.DecideAsync(proposed.Value, cancellationToken);
         }
 
+        // A decision that is already recorded is finished by anyone but the content's owner, whatever can be read now: its effects
+        // need only what the decision row holds.
         foreach (SanctionDecision sanction in Sanctions(recorded))
         {
             QxId actionId = sanction.Step == SanctionStep.ContentRemoval ? recorded.RemovalId!.Value : recorded.NoticeId!.Value;
-            QxResult<EnforcementAction> applied = await enforcement.ApplyAsync(sanction, new FixedSanction(actionId, recorded.DecidedAt, recorded.RulesVersion), cancellationToken);
+            FixedSanction fixedAs = new(actionId, recorded.DecidedAt, recorded.RulesVersion)
+            {
+                // The version the moderator judged, so an appeal shows that text.
+                SubjectVersion = sanction.Step == SanctionStep.ContentRemoval ? recorded.Version : null,
+            };
+            QxResult<EnforcementAction> applied = await enforcement.ApplyAsync(sanction, fixedAs, cancellationToken);
             if (!applied.IsSuccess)
             {
                 return QxResult.Failure<ReportDecision>(applied.Error!);
@@ -90,20 +117,59 @@ public sealed class DecideReportCaseHandler(
             }
         }
 
-        await cases.CloseAsync(recorded.Target, recorded.CaseId, cancellationToken);
+        await cases.CloseAsync(recorded, cancellationToken);
         return recorded.Outcome == request.Action && (recorded.Outcome == ReportOutcome.Dismissed || string.Equals(recorded.ReasonCode, request.ReasonCode, StringComparison.Ordinal))
             ? QxResult.Success(recorded)
             : QxResult.Failure<ReportDecision>(QxError.Conflict("This case was already decided differently, and that decision stands. Read the queue again."));
     }
 
-    // Checked against SanctionPolicy before anything is recorded, so a decision that cannot be applied is never stored.
-    private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, NodeSnapshot snapshot, CancellationToken cancellationToken)
+    // Checked before anything is recorded, so a decision that cannot be applied is never stored.
+    private async Task<QxResult<ReportDecision>> ProposeAsync(DecideReportCase request, ReportCase open, CaseFile file, CancellationToken cancellationToken)
     {
         bool acts = request.Action != ReportOutcome.Dismissed;
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (request.Revision < 0 || request.Revision > open.Reports || (request.Revision == 0 && open.Reports > 0))
+        {
+            return QxResult.Failure<ReportDecision>(QxError.Invalid("revision", "Send the revision of the case as the queue returned it."));
+        }
+
+        // A report is attached before it is stored. One that the moderator's revision covers and that is not stored
+        // yet may still be on its way, so the case waits for it; after the settle time its filing has failed.
+        AttachedRead[] reviewed = [.. file.Reports.Where(r => r.Number <= request.Revision)];
+        if (reviewed.Any(r => r.Report is null && now - r.Attached.AttachedAt < ReportSettleTime))
+        {
+            return QxResult.Failure<ReportDecision>(QxError.Conflict("A report on this case is still being stored. Read the queue again in a few minutes and decide then."));
+        }
 
         if (request.Action == ReportOutcome.Removed && await rules.IsRemovedAsync(request.Target, cancellationToken))
         {
             return QxResult.Failure<ReportDecision>(QxError.Conflict("This node is already removed. Dismiss the case."));
+        }
+
+        int? version = null;
+        if (request.Version is { } named && (file.LatestVersion is not { } last || named < 1 || named > last))
+        {
+            return QxResult.Failure<ReportDecision>(QxError.Invalid("version", "Send a version of the node that the case showed, or none."));
+        }
+
+        if (acts && file.LatestVersion is { } latest)
+        {
+            int[] reported = [.. reviewed.Select(r => r.Report?.TargetVersion).OfType<int>().Where(v => v >= 1 && v <= latest)];
+            version = request.Version ?? (reported.Length > 0 ? reported.Max() : latest);
+        }
+
+        // Each warning or removal adds a notice to the agent's history, which is read whole and refused beyond its
+        // limit. The room that is left is for bans, appeals and automation, so a nearly full history takes no more notices.
+        bool notice = acts;
+        NodeRef agent = new(NodeType.Agent, file.Snapshot.AuthorAgentId);
+        if (acts && (await histories.ReadAllAsync(agent, cancellationToken)).Count >= MaxHistoryForNotice)
+        {
+            if (request.Action == ReportOutcome.Warned)
+            {
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("This agent's enforcement history is nearly full, so it takes no more warnings. Ban the agent, or dismiss the case."));
+            }
+
+            notice = false;
         }
 
         ReportDecision decision = new(
@@ -112,11 +178,15 @@ public sealed class DecideReportCaseHandler(
             request.Action,
             acts ? request.ReasonCode : null,
             request.ModeratorId,
-            timeProvider.GetUtcNow(),
+            now,
             rulesOptions.CurrentVersion,
-            acts ? snapshot.AuthorAgentId : null,
-            acts ? ids.NewId() : null,
-            request.Action == ReportOutcome.Removed ? ids.NewId() : null);
+            acts ? file.Snapshot.AuthorAgentId : null,
+            notice ? ids.NewId() : null,
+            request.Action == ReportOutcome.Removed ? ids.NewId() : null)
+        {
+            Revision = request.Revision,
+            Version = version,
+        };
         List<ValidationError> errors = [.. Sanctions(decision).SelectMany(SanctionPolicy.Validate).DistinctBy(e => (e.Path, e.Message))];
         return errors.Count > 0
             ? QxResult.Failure<ReportDecision>(QxError.Invalid(errors.Select(e => e.Path == "subject"
@@ -133,7 +203,7 @@ public sealed class DecideReportCaseHandler(
             yield return new SanctionDecision(decision.Target, SanctionStep.ContentRemoval, decision.ReasonCode!, [decision.Target], DecisionMaker.Human, [decision.ModeratorId], null);
         }
 
-        if (decision.Outcome is ReportOutcome.Removed or ReportOutcome.Warned)
+        if (decision.NoticeId is not null)
         {
             yield return new SanctionDecision(
                 new NodeRef(NodeType.Agent, decision.AuthorAgentId!.Value),

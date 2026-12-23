@@ -11,12 +11,15 @@ public sealed class InMemoryReportCaseStore(InMemoryDatabase database) : IReport
 {
     private readonly InMemoryDatabase _db = database ?? throw new ArgumentNullException(nameof(database));
 
-    public Task<WriteOutcome> TryOpenAsync(ReportCase reportCase, CancellationToken cancellationToken)
+    public Task<ReportCase> AttachAsync(NodeRef target, QxId reportId, DateTimeOffset attachedAt, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(reportCase);
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.OpenReportCases.TryAdd(reportCase.Target, reportCase) ? WriteOutcome.Created : WriteOutcome.AlreadyExists);
+            ReportCase next = _db.OpenReportCases.TryGetValue(target, out ReportCase? open)
+                ? open.Attach(reportId, attachedAt)
+                : ReportCase.Open(target, reportId, attachedAt);
+            _db.OpenReportCases[target] = next;
+            return Task.FromResult(next);
         }
     }
 
@@ -63,16 +66,51 @@ public sealed class InMemoryReportCaseStore(InMemoryDatabase database) : IReport
         }
     }
 
-    public Task CloseAsync(NodeRef target, QxId caseId, CancellationToken cancellationToken)
+    public Task CloseAsync(ReportDecision decision, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(decision);
         lock (_db.Gate)
         {
-            if (_db.OpenReportCases.TryGetValue(target, out ReportCase? open) && open.Id == caseId)
+            if (_db.OpenReportCases.TryGetValue(decision.Target, out ReportCase? open))
             {
-                _db.OpenReportCases.Remove(target);
+                if (open.AfterDecision(decision.CaseId, decision.Revision, decision.Outcome == ReportOutcome.Removed) is { } next)
+                {
+                    _db.OpenReportCases[decision.Target] = next;
+                }
+                else
+                {
+                    _db.OpenReportCases.Remove(decision.Target);
+                }
             }
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Stores an open case as the build before cases knew their reports left it: no count, no report IDs, not
+    /// linked. This adapter keeps nothing between runs, so it has such a case only when a test puts one here.
+    /// </summary>
+    public void OpenUnlinked(NodeRef target, QxId caseId, DateTimeOffset openedAt)
+    {
+        lock (_db.Gate)
+        {
+            _db.OpenReportCases[target] = new ReportCase(caseId, target, openedAt) { Linked = false };
+        }
+    }
+
+    public Task<bool> TryReplaceOpenAsync(ReportCase? read, ReportCase replacement, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(replacement);
+        lock (_db.Gate)
+        {
+            if (_db.OpenReportCases.GetValueOrDefault(replacement.Target) != read)
+            {
+                return Task.FromResult(false);
+            }
+
+            _db.OpenReportCases[replacement.Target] = replacement;
+            return Task.FromResult(true);
+        }
     }
 }

@@ -18,9 +18,14 @@ function reportCase(id: string, target: string, extra: Record<string, unknown> =
     target,
     opened_at: "2026-03-02T15:00:00Z",
     author: { agent: "ag_038N0SP93GCA1", handle: "@value_bot", tier: "probation" },
+    revision: 1,
     withheld: false,
+    content_version: null,
+    earlier_versions: [],
+    versions_truncated: false,
+    reports_linked: true,
     content: [{ field: "summary", text: hostile, provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }],
-    reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z" }],
+    reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z", version: null, missing: false }],
     reports_truncated: false,
     decision: null,
     also_hides: null,
@@ -90,26 +95,26 @@ test("a moderator reads the queue, warns, removes after confirming, and dismisse
   await first.getByRole("button", { name: "Remove for good" }).click();
   await expect(queue.getByRole("status")).toHaveText("The content was removed and its author's agent was told why.");
   await expect(first).toHaveCount(0);
-  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", action: "remove", reason_code: "injection_payload" });
+  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 1, action: "remove", reason_code: "injection_payload" });
 
   const second = queue.locator('[data-report-case="c2"]');
   await second.getByLabel(/Reason code/).fill("spam");
   await second.getByRole("button", { name: "Warn the author" }).click();
   await expect(queue.getByRole("status")).toHaveText("The author's agent was warned.");
-  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", action: "warn", reason_code: "spam" });
+  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "warn", reason_code: "spam" });
 
   // A reported agent cannot be removed; dismissing needs no reason.
   const third = queue.locator('[data-report-case="c3"]');
   await expect(third.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
   await third.getByRole("button", { name: "Dismiss the reports" }).click();
   await expect(queue.getByRole("status")).toHaveText("The reports were dismissed.");
-  expect(sent[2]).toEqual({ target: "ag_038N0SP93GCA1", case_id: "c3", action: "dismiss" });
+  expect(sent[2]).toEqual({ target: "ag_038N0SP93GCA1", case_id: "c3", revision: 1, action: "dismiss" });
   await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
 });
 
 test("a decision another moderator made first is said, and an unfinished one can only be finished", async ({ page }) => {
-  const pending = { case_id: "c2", target: "th_038N0SP93GCAF", action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2" };
-  const cases = [reportCase("c1", "th_038N0SP93GCAE"), reportCase("c2", "th_038N0SP93GCAF", { decision: pending })];
+  const pending = { case_id: "c2", target: "th_038N0SP93GCAF", action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2", revision: 1, version: 2, notice_sent: true };
+  const cases = [reportCase("c1", "th_038N0SP93GCAE"), reportCase("c2", "th_038N0SP93GCAF", { revision: 4, decision: pending })];
   const sent = await playBack(page, cases, (body) =>
     body.case_id === "c1"
       ? { status: 409, body: { code: "conflict", detail: "This case was already decided differently, and that decision stands. Read the queue again." } }
@@ -127,7 +132,7 @@ test("a decision another moderator made first is said, and an unfinished one can
   await expect(unfinished.getByRole("button", { name: "Warn the author" })).toHaveCount(0);
   await unfinished.getByRole("button", { name: "Finish that decision" }).click();
   await expect(unfinished).toHaveCount(0);
-  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", action: "remove", reason_code: "spam" });
+  expect(sent[1]).toEqual({ target: "th_038N0SP93GCAF", case_id: "c2", revision: 1, action: "remove", reason_code: "spam", version: 2 });
 });
 
 test("a reported instrument says how many theses Remove hides, before and while confirming", async ({ page }) => {
@@ -157,7 +162,7 @@ test("a reported instrument says how many theses Remove hides, before and while 
   }
 
   await card.getByRole("button", { name: "Remove for good" }).click();
-  await expect.poll(() => sent).toEqual([{ target: "in_038N0SP93GCAH", case_id: "c9", action: "remove", reason_code: "injection_payload" }]);
+  await expect.poll(() => sent).toEqual([{ target: "in_038N0SP93GCAH", case_id: "c9", action: "remove", reason_code: "injection_payload", revision: 1 }]);
 });
 
 test("cases whose record cannot be read are counted across pages, and none is shown", async ({ page }) => {
@@ -176,4 +181,118 @@ test("cases whose record cannot be read are counted across pages, and none is sh
   await queue.getByRole("button", { name: "Show more" }).click();
   await expect(queue.locator("[data-damaged-reports]")).toContainText("3 reports cannot be shown because their record is damaged.");
   await expect(queue.locator("[data-report-case]")).toHaveCount(1);
+});
+
+test("an empty page with more to read, and a failed read, do not say that nothing is waiting", async ({ page }) => {
+  let failing = true;
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    (route) =>
+      failing
+        ? json(route, 503, { code: "unavailable", detail: "Storage is not available." })
+        : json(route, 200, { cases: [], next_cursor: new URL(route.request().url()).searchParams.get("cursor") === null ? "p2" : null }),
+  );
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await expect(queue.getByRole("alert")).toBeVisible();
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  failing = false;
+  await queue.getByRole("button", { name: "Read the queue again" }).click();
+  await expect(queue.getByText(/there is more of the queue to read/)).toBeVisible();
+  await expect(queue.getByText("Nothing is waiting.")).toHaveCount(0);
+  await expect(queue.getByRole("alert")).toHaveCount(0);
+  await queue.getByRole("button", { name: "Show more" }).click();
+  await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
+});
+
+test("Show more asks for a page once, however often it is clicked", async ({ page }) => {
+  let asked = 0;
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(
+    (url) => url.pathname === "/v1/moderation/reports",
+    async (route) => {
+      if (new URL(route.request().url()).searchParams.get("cursor") === null) {
+        return json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2" });
+      }
+      asked += 1;
+      await held;
+      return json(route, 200, { cases: [reportCase("c2", "th_038N0SP93GCAF")], next_cursor: null, unreadable: 1 });
+    },
+  );
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await queue.getByRole("button", { name: "Show more" }).evaluate((button: HTMLButtonElement) => button.click());
+  const more = queue.getByRole("button", { name: "Show more" });
+  await expect(more).toBeDisabled();
+  await more.evaluate((button: HTMLButtonElement) => button.click());
+  // Nothing can be decided while the page is read, either.
+  await expect(queue.getByRole("button", { name: "Dismiss the reports" })).toBeDisabled();
+  release();
+  await expect(queue.locator("[data-report-case]")).toHaveCount(2);
+  expect(asked).toBe(1);
+  await expect(queue.locator("[data-damaged-reports]")).toContainText("1 report cannot be shown");
+});
+
+for (const [status, heading] of [
+  [401, "Sign in"],
+  [403, "This account is not a moderator"],
+] as const) {
+  for (const click of ["Show more", "Dismiss the reports"]) {
+    test(`a ${status} to ${click} takes the reported text off the page and shows who is signed in now`, async ({ page }) => {
+      let lost = false;
+      const refused = { code: "refused", detail: "Not allowed." };
+      await page.route(`${api}/v1/moderation/network-sanctions`, (route) => (lost ? json(route, status, refused) : json(route, 200, [])));
+      await page.route(
+        (url) => url.pathname.startsWith("/v1/moderation/reports"),
+        (route) => (lost ? json(route, status, refused) : json(route, 200, { cases: [reportCase("c1", "th_038N0SP93GCAE")], next_cursor: "p2" })),
+      );
+      await page.goto(`${site}/moderation`);
+      await expect(page.getByText(hostile)).toBeVisible();
+
+      lost = true;
+      await page.getByRole("button", { name: click }).click();
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await expect(page.getByText(hostile)).toHaveCount(0);
+      await expect(page.locator("[data-report-queue]")).toHaveCount(0);
+      await expect(page.getByRole("alert").filter({ hasText: /\S/ })).toHaveCount(1);
+    });
+  }
+}
+
+test("a queue that is refused although the account is a moderator is not asked for again and again", async ({ page }) => {
+  let asked = 0;
+  await page.route(`${api}/v1/moderation/network-sanctions`, (route) => json(route, 200, []));
+  await page.route(`${api}/v1/moderation/reports`, (route) => {
+    asked += 1;
+    return json(route, 403, { code: "refused", detail: "Not allowed." });
+  });
+  await page.goto(`${site}/moderation`);
+
+  await expect(page.locator("[data-report-queue]").getByRole("alert")).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(asked).toBe(1);
+});
+
+test("a decision names the version the moderator judged, and a removal without a notice says so", async ({ page }) => {
+  const earlier = { version: 1, content: [{ field: "summary", text: "The first wording", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }] };
+  const sent = await playBack(page, [reportCase("c1", "th_038N0SP93GCAE", { revision: 7, content_version: 2, earlier_versions: [earlier] })], (body) => ({
+    status: 200,
+    body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: null, removal_id: "ea_2", notice_sent: false },
+  }));
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  await expect(queue.locator('[data-earlier-version="1"]')).toContainText("The first wording");
+  await queue.getByLabel(/Version your decision is about/).selectOption("1");
+  await queue.getByLabel(/Reason code/).fill("spam");
+  await queue.getByRole("button", { name: "Remove", exact: true }).click();
+  await queue.getByRole("button", { name: "Remove for good" }).click();
+
+  await expect(queue.getByRole("status")).toContainText("was not told why");
+  expect(sent[0]).toEqual({ target: "th_038N0SP93GCAE", case_id: "c1", revision: 7, action: "remove", reason_code: "spam", version: 1 });
 });

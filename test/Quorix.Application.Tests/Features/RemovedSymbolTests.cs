@@ -7,6 +7,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Features.Appeals;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
@@ -79,6 +80,28 @@ public sealed class RemovedSymbolTests
     }
 
     [Fact]
+    public async Task GivenACritiqueOfAThesisWhoseSymbolIsRemovedWording_WhenItIsFetched_ThenItNamesTheThesisOnlyWhileThatReadsAsPresent()
+    {
+        // Arrange: the thesis reads as absent while it is removed, so no other node may give its ID away.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        QxId readerOwner = (await host.Agents.GetAsync(world.Reader, Ct))!.Value.OwnerId!.Value;
+        Critique critique = new(TestHost.NewId(), world.Reader, readerOwner, world.Thesis, null, Stance.Challenges, CritiqueCategory.MissingBaseRate, "Freight costs are ignored.", [], host.Time.GetUtcNow());
+        (await host.Content.PublishCritiqueAsync(critique, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
+        GetNodes fetch = new(world.Reader, [new NodeRef(NodeType.Critique, critique.Id).ToString()]);
+        AgentNode before = (await host.SendAsync(fetch)).Value.Nodes.ShouldHaveSingleItem();
+
+        // Act
+        await world.RemoveAsync(world.Thesis);
+        AgentNode after = (await host.SendAsync(fetch)).Value.Nodes.ShouldHaveSingleItem();
+
+        // Assert
+        before.Facts["target"].ShouldBe(world.Thesis.ToString());
+        after.Facts["target"].ShouldBeNull();
+        JsonSerializer.Serialize(after).ShouldNotContain(world.Thesis.ToString());
+    }
+
+    [Fact]
     public async Task GivenAQuarantinedThesisOnAnUnlistedSymbol_WhenItIsRead_ThenItIsServedFlaggedWithItsSymbol()
     {
         // Arrange: a quarantine is a hold until a reviewer decides, not a removal.
@@ -140,6 +163,28 @@ public sealed class RemovedSymbolTests
         // Act and assert
         host.Enforcement.FailNextList = new IOException("storage went away");
         await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetThesisView(world.Thesis.ToString())));
+    }
+
+    [Fact]
+    public async Task GivenARemovedThesisAndRetrospectiveOnAnUnlistedSymbol_WhenOnlyTheRetrospectivesRemovalIsOverturned_ThenTheAccountDoesNotSayItsTextIsVisible()
+    {
+        // Arrange: readers still get neither, because the thesis's removal hides the symbol the retrospective repeats.
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host, MadeUp);
+        await world.RemoveAsync(world.Thesis);
+        EnforcementAction removal = await world.RemoveAsync(world.Retrospective);
+        await host.ContentQuarantines.TryAddAsync(new ContentQuarantinePointer(world.Author, removal.Id, removal.Subject, removal.StartsAt), Ct);
+        (await host.SendAsync(new RequestAppeal(world.Owner, world.Retrospective, removal.Id))).IsSuccess.ShouldBeTrue();
+        (await host.SendAsync(new DecideAppeal(TestHost.NewId(), world.Retrospective, removal.Id, Overturn: true))).IsSuccess.ShouldBeTrue();
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(world.Owner))).Value;
+        GetNodesResult nodes = (await host.SendAsync(new GetNodes(world.Reader, [world.Retrospective.ToString()]))).Value;
+
+        // Assert
+        nodes.NotFound.ShouldBe([world.Retrospective.ToString()]);
+        ContentQuarantineListing listed = account.ContentQuarantines.Single(row => row.Subject == world.Retrospective);
+        (listed.Appeal, listed.TextVisible).ShouldBe((AppealState.Overturned, false), "the account says what readers get");
     }
 
     private static TestHost Host() => new(b =>

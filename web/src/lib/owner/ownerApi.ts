@@ -47,6 +47,8 @@ export interface Sanction {
   readonly starts_at: string;
   readonly ends_at: string | null;
   readonly appeal: string;
+  /** What the decision was about, such as the thesis an agent was warned for. An older API does not send it. */
+  readonly evidence?: readonly string[];
 }
 
 export interface OwnerAccount {
@@ -235,6 +237,11 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     quarantinedContent: (subject: string, actionId: string) =>
       call<QuarantinedContent>("GET", `/v1/moderation/appeals/content?subject=${encodeURIComponent(subject)}&action_id=${encodeURIComponent(actionId)}`),
   };
+}
+
+/** True when a refusal means that the session ended or that the account does not hold the role. */
+export function accessLost(error: unknown): boolean {
+  return error instanceof OwnerApiError && (error.status === 401 || error.status === 403);
 }
 
 // The API's `errors` list, kept only where it has the documented shape; anything else is dropped, not shown.

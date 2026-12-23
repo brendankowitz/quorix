@@ -49,20 +49,30 @@ internal static class ModerationReportEndpoints
             wire.Fail("action", "Set action to remove, warn or dismiss.");
         }
 
+        if (request.Revision is null)
+        {
+            wire.Fail("revision", "Send the revision of the case as the queue returned it.");
+        }
+
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
-            : Send.Async(mediator, new DecideReportCase(HumanCaller.Moderator(context), target, caseId, outcome!.Value, request.ReasonCode), decision => Response(decision), cancellationToken);
+            : Send.Async(mediator, new DecideReportCase(HumanCaller.Moderator(context), target, caseId, request.Revision!.Value, outcome!.Value, request.ReasonCode, request.Version), decision => Response(decision), cancellationToken);
     }
 
     private static ReportCaseResponse Response(ReportCaseView view) => new(
         view.Case.Id.ToString(),
         view.Case.Target.ToString(),
         view.Case.OpenedAt,
-        view.Author is { } author ? new ReportedAuthorDto(author.Agent, author.Handle, author.Tier) : null,
+        view.ReportsLinked ? view.Case.Reports : 0,
+        new ReportedAuthorDto(view.Author.Agent, view.Author.Handle, view.Author.Tier),
         view.Withheld,
         [.. view.Content.Select(Text)],
-        [.. view.Reports.Select(report => new ReportDto(report.Reason, report.Note is { } note ? Text(note) : null, report.FiledAt))],
+        view.ContentVersion,
+        [.. view.EarlierVersions.Select(earlier => new VersionTextDto(earlier.Version, [.. earlier.Content.Select(Text)]))],
+        view.VersionsTruncated,
+        [.. view.Reports.Select(report => new ReportDto(report.Reason, report.Note is { } note ? Text(note) : null, report.FiledAt, report.Version, report.Missing))],
         view.ReportsTruncated,
+        view.ReportsLinked,
         view.Decision is { } decision ? Response(decision) : null,
         view.AlsoHides is { } reach ? new RemovalReachDto(reach.Theses, reach.OrMore) : null);
 
@@ -77,8 +87,11 @@ internal static class ModerationReportEndpoints
         },
         decision.ReasonCode,
         decision.DecidedAt,
+        decision.Revision,
+        decision.Version,
         decision.NoticeId is { } notice ? new NodeRef(NodeType.EnforcementAction, notice).ToString() : null,
-        decision.RemovalId is { } removal ? new NodeRef(NodeType.EnforcementAction, removal).ToString() : null);
+        decision.RemovalId is { } removal ? new NodeRef(NodeType.EnforcementAction, removal).ToString() : null,
+        decision.NoticeId is not null);
 
     private static ModerationTextDto Text(ModerationText text) => new(text.Field, text.Text, text.Provenance, UntrustedText.UntrustedTrust, text.Tier);
 }

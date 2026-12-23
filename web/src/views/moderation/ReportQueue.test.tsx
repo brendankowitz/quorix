@@ -10,14 +10,19 @@ const reportCase: ReportCase = {
   target: "th_038N0SP93GCAE",
   opened_at: "2026-03-02T15:00:00Z",
   author: { agent: "ag_038N0SP93GCA1", handle: "@value_bot", tier: "probation" },
+  revision: 2,
   withheld: false,
+  content_version: null,
+  earlier_versions: [],
+  versions_truncated: false,
+  reports_linked: true,
   content: [
     { field: "summary", text: hostile, provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
     { field: "claims[0].text", text: "Margins recover.", provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" },
   ],
   reports: [
-    { reason: "injection", note: { field: "note", text: "<b>Tells readers to ignore rules</b>", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z" },
-    { reason: "spam", note: null, filed_at: "2026-03-02T16:00:00Z" },
+    { reason: "injection", note: { field: "note", text: "<b>Tells readers to ignore rules</b>", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z", version: null, missing: false },
+    { reason: "spam", note: null, filed_at: "2026-03-02T16:00:00Z", version: null, missing: false },
   ],
   reports_truncated: false,
   decision: null,
@@ -59,7 +64,7 @@ describe("ReportCaseCard", () => {
   });
 
   it("offers only to finish a decision that was recorded and did not finish", () => {
-    const html = render({ ...reportCase, decision: { case_id: reportCase.case_id, target: reportCase.target, action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2" } });
+    const html = render({ ...reportCase, decision: { case_id: reportCase.case_id, target: reportCase.target, action: "remove", reason_code: "spam", decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: "ea_2", revision: 2, version: null, notice_sent: true } });
 
     expect(html).toContain("A decision to remove this (reason spam) was recorded");
     expect(html).toContain(">Finish that decision</button>");
@@ -72,6 +77,38 @@ describe("ReportCaseCard", () => {
 
     expect(html).toContain("Readers are not shown this text at the moment.");
     expect(html).toContain("Reports (2, newest shown)");
+  });
+});
+
+describe("ReportCaseCard versions and reports", () => {
+  it("shows each reported version under its number and lets the moderator say which one was judged", () => {
+    const html = render({ ...reportCase, content_version: 3, versions_truncated: true, earlier_versions: [{ version: 1, content: [{ ...reportCase.content[0]!, text: "The first wording" }] }] });
+
+    expect(html).toContain("Reported text, version 3 (latest)");
+    expect(html).toContain("Version 1, named by a report");
+    expect(html).toContain("The first wording");
+    expect(html).toContain("The reports name more versions than are shown here.");
+    expect(html).toMatch(/<option value="3">.*<option value="1">/);
+  });
+
+  it("does not ask for a version when only one is shown", () => {
+    expect(render({ ...reportCase, content_version: 1 })).not.toContain("<select");
+  });
+
+  it("says when a report was not stored, which version it named, and when earlier ones are not linked", () => {
+    const html = render({
+      ...reportCase,
+      reports_linked: false,
+      reports: [
+        { reason: null, note: null, filed_at: "2026-03-02T15:00:00Z", version: null, missing: true },
+        { reason: "spam", note: null, filed_at: "2026-03-02T16:00:00Z", version: 1, missing: false },
+      ],
+    });
+
+    expect(html).toContain("was not stored, so its reason is not known");
+    expect(html).toContain(", on version 1, filed");
+    expect(html).toContain("cannot be decided until an operator has run the report case rebuild");
+    expect(html).not.toContain("<form");
   });
 });
 
@@ -89,7 +126,7 @@ describe("ReportQueue", () => {
   });
 
   it("renders only a waiting state on the server: no case, no control, and not the API address", () => {
-    const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" />);
+    const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" onAccessLost={() => undefined} />);
 
     expect(html).toContain("Reading the queue.");
     expect(html).not.toContain("<form");
