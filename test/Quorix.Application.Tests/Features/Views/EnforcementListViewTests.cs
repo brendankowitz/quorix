@@ -445,6 +445,63 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
+    public async Task GivenAWeekShownWithDetails_WhenARebuildAddsAnOverturnedAction_ThenItsAppealsAreNoLongerCountedAndTheOldRowsStay()
+    {
+        // Arrange: a fourth action, automated so that it can be told apart here, was recorded and overturned in time but not listed.
+        using TestHost host = new();
+        await SuspendAsync(host, 3);
+        EnforcementAction missing = Action(host, new NodeRef(NodeType.Agent, (await host.SeedAgentAsync()).AgentId), SanctionStep.Suspension, TimeSpan.FromDays(3), host.Time.GetUtcNow());
+        await host.Enforcement.AppendAsync(missing, Ct);
+        await host.OverturnAsync(missing);
+        NextWeek(host);
+
+        // Act
+        EnforcementView before = await ReadAsync(host);
+        (await host.SendAsync(new RebuildEnforcementList())).Value.Finished.ShouldBeTrue();
+        EnforcementView waiting = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView added = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView later = await ReadAsync(host);
+
+        // Assert: a count of one overturned action would be the new row's.
+        before.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
+        JsonSerializer.Serialize(waiting).ShouldBe(JsonSerializer.Serialize(before));
+        added.Items.Count.ShouldBe(4);
+        added.Items.Where(i => i.DecidedBy == "human").ShouldBe(before.Items);
+        added.Items.Single(i => i.DecidedBy == "automated").ShouldBe(before.Items[0] with { DecidedBy = "automated" });
+        added.Appeals.ShouldBe([new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        JsonSerializer.Serialize(later).ShouldBe(JsonSerializer.Serialize(added));
+    }
+
+    [Fact]
+    public async Task GivenActionsWithoutRows_WhenABackfillListsThemAllInOneLaterWeek_ThenTheirAppealsAreCounted()
+    {
+        // Arrange
+        using TestHost host = new();
+        List<EnforcementAction> actions = [];
+        for (int i = 0; i < 3; i++)
+        {
+            actions.Add(Action(host, new NodeRef(NodeType.Agent, (await host.SeedAgentAsync()).AgentId), SanctionStep.Suspension, TimeSpan.FromDays(3), host.Time.GetUtcNow()));
+            await host.Enforcement.AppendAsync(actions[i], Ct);
+        }
+
+        await host.OverturnAsync(actions[0]);
+        NextWeek(host);
+
+        // Act
+        (await host.SendAsync(new RebuildEnforcementList())).Value.Finished.ShouldBeTrue();
+        EnforcementView waiting = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView shown = await ReadAsync(host);
+
+        // Assert
+        waiting.Items.ShouldBeEmpty();
+        shown.Items.Count.ShouldBe(3);
+        shown.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 2, overturned: 1)]);
+    }
+
+    [Fact]
     public async Task GivenAnAppealDecisionBegunLastWeek_WhenARetryRecordsItThisWeek_ThenItShowsOnlyOnceThisWeekHasClosed()
     {
         // Arrange: a crash left the decision reserved, under an ID of its week, but not in the history.
