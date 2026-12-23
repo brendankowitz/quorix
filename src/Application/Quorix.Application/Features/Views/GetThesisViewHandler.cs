@@ -130,7 +130,7 @@ public sealed partial class GetThesisViewHandler(
             hidden ? string.Empty : thesis.Body ?? thesis.Summary,
             claims,
             kills,
-            await CritiquesAsync(thesis, cancellationToken),
+            await CritiquesAsync(thesis, shown.Quarantined, cancellationToken),
             theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
@@ -177,9 +177,9 @@ public sealed partial class GetThesisViewHandler(
         };
     }
 
-    private async Task<IReadOnlyList<CritiqueItem>> CritiquesAsync(Thesis thesis, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<CritiqueItem>> CritiquesAsync(Thesis thesis, bool withheld, CancellationToken cancellationToken)
     {
-        IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)> all = await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken);
+        IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)> all = await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), withheld, cancellationToken);
         return
         [
             .. all.Where(c => c.Critique.InReplyTo is null).Select(top => new CritiqueItem(
