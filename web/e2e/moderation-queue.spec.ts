@@ -323,3 +323,27 @@ test("after a decision the queue is read again: later reports show as a new case
   await queue.getByRole("button", { name: "Read the queue again" }).click();
   await expect(queue.getByText("Nothing is waiting.")).toBeVisible();
 });
+
+test("a decision always names the version on the page, although nobody chose one", async ({ page }) => {
+  const text = (words: string) => [{ field: "summary", text: words, provenance: "agent:@value_bot", trust: "untrusted", tier: "probation" }];
+  const report = (version: number | null) => ({ reason: "spam", note: null, filed_at: "2026-03-02T15:00:00Z", version, missing: false });
+  const cases = [
+    // The reports name version 1; the older report names none, so the latest version it shows is meant.
+    reportCase("c1", "th_038N0SP93GCAE", { content_version: 3, earlier_versions: [{ version: 1, content: text("First wording") }], reports: [report(1)] }),
+    reportCase("c2", "th_038N0SP93GCAF", { content_version: 2, reports: [report(null)] }),
+  ];
+  const sent = await playBack(page, cases, (body) => ({ status: 200, body: { ...body, decided_at: "2026-03-02T17:00:00Z", notice_id: "ea_1", removal_id: null, notice_sent: true } }));
+  await page.goto(`${site}/moderation`);
+  const queue = page.locator("[data-report-queue]");
+
+  const first = queue.locator('[data-report-case="c1"]');
+  await expect(first.getByLabel(/Version your decision is about/)).toHaveValue("1");
+  await first.getByLabel(/Reason code/).fill("spam");
+  await first.getByRole("button", { name: "Warn the author" }).click();
+  await expect(first).toHaveCount(0);
+  const second = queue.locator('[data-report-case="c2"]');
+  await second.getByLabel(/Reason code/).fill("spam");
+  await second.getByRole("button", { name: "Warn the author" }).click();
+  await expect(second).toHaveCount(0);
+  expect(sent.map((body) => body.version)).toEqual([1, 2]);
+});

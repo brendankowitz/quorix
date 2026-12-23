@@ -205,8 +205,12 @@ export function ReportCaseCard({
   const [reason, setReason] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [missing, setMissing] = useState(false);
-  // Empty: the API takes the newest version the reports name.
-  const [version, setVersion] = useState("");
+  const [chosen, setChosen] = useState<number | null>(null);
+  // What is on the page, newest first. The decision always names one of these: left to the API, it could be about a
+  // version the author published since, which the moderator never read.
+  const shownVersions = reportCase.content_version === null ? [] : [reportCase.content_version, ...reportCase.earlier_versions.map((earlier) => earlier.version)];
+  const reported = reportCase.reports.map((report) => report.version).filter((named) => named !== null && shownVersions.includes(named)) as number[];
+  const version = chosen !== null && shownVersions.includes(chosen) ? chosen : reported.length > 0 ? Math.max(...reported) : reportCase.content_version;
   const pending = reportCase.decision;
   // Only content can be removed; an agent is warned or the reports dismissed.
   const removable = !reportCase.target.startsWith("ag_");
@@ -222,7 +226,7 @@ export function ReportCaseCard({
     }
     setMissing(false);
     setConfirming(false);
-    void onDecide(action, action === "dismiss" ? null : code, version === "" ? null : Number(version));
+    void onDecide(action, action === "dismiss" ? null : code, action === "dismiss" ? null : version);
   }
 
   return (
@@ -298,15 +302,12 @@ export function ReportCaseCard({
           {reportCase.earlier_versions.length === 0 ? null : (
             <label className={styles.field}>
               <span>Version your decision is about</span>
-              <select name={`version-${reportCase.case_id}`} value={version} onChange={(event) => setVersion(event.target.value)}>
-                <option value="">The newest version a report names</option>
-                {[reportCase.content_version, ...reportCase.earlier_versions.map((earlier) => earlier.version)]
-                  .filter((shown) => shown !== null)
-                  .map((shown) => (
-                    <option key={shown} value={shown}>
-                      Version {shown}
-                    </option>
-                  ))}
+              <select name={`version-${reportCase.case_id}`} value={version ?? ""} onChange={(event) => setChosen(Number(event.target.value))}>
+                {shownVersions.map((shown) => (
+                  <option key={shown} value={shown}>
+                    Version {shown}
+                  </option>
+                ))}
               </select>
               <small>An appeal shows this version to the moderator who decides it. Removing withholds every version.</small>
             </label>
