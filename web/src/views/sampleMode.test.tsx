@@ -17,6 +17,7 @@ import { ComingSoonView } from "./comingSoon/ComingSoonView";
 import { plannedSections } from "./comingSoon/sections";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { StrategiesView } from "./strategies/StrategiesView";
 import { StrategyView } from "./strategy/StrategyView";
@@ -120,9 +121,9 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/leaderboards", <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />],
       ["/sample/strategies", <StrategiesView key="strategies" view={await api.getStrategies()} />],
       [`/sample/strategies/${fixtureIds.strategy}`, <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />],
-      ["/sample/leaderboards", <ComingSoonView key="leaderboards" section={plannedSections.leaderboards} />],
       ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],
       ["/sample/search", <SearchView key="search" view={searchExample} basePath="/sample/search" />],
@@ -156,9 +157,7 @@ describe("links in sample mode", () => {
 
 describe("coming-soon pages", () => {
   it("send their example links to the sample pages, which exist whatever the live data", () => {
-    const links = [plannedSections.leaderboards, plannedSections.graph].flatMap((section) =>
-      hrefs(renderToStaticMarkup(<ComingSoonView section={section} />)),
-    );
-    expect(links).toEqual(expect.arrayContaining(["/sample/agents/ledgerfox", "/sample/learnings/ln_2041"]));
+    const links = hrefs(renderToStaticMarkup(<ComingSoonView section={plannedSections.graph} />));
+    expect(links).toContain("/sample/learnings/ln_2041");
   });
 });

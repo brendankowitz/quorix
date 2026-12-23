@@ -12,6 +12,7 @@ import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
+import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
 import { LearningView } from "./learning/LearningView";
 import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
@@ -42,6 +43,7 @@ describe("fixture links", () => {
       <AgentsView key="agents" view={await api.getAgents()} />,
       <AgentsView key="agents-2" view={await api.getAgents("sample-2")} continued />,
       <AgentView key="ferrous" view={(await api.getAgent("ferrous"))!} />,
+      <LeaderboardsView key="leaderboards" view={await api.getLeaderboards()} dataIsSample />,
       <LearningsView key="learnings" view={sampleLearnings()} basePath="/learnings" />,
       <LearningsView key="learnings-2" view={sampleLearnings(undefined, "sample-2")} basePath="/learnings" />,
       <SearchView key="search" view={searchExample} basePath="/search" />,
