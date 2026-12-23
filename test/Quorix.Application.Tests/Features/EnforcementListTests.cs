@@ -214,7 +214,7 @@ public sealed class EnforcementListTests
     }
 
     [Fact]
-    public async Task GivenActionsRecordedBeforeTheLedgerExisted_WhenTheRebuildRunsTwice_ThenEachOriginalIsListedOnceAsOfItsStart()
+    public async Task GivenActionsRecordedBeforeTheLedgerExisted_WhenTheRebuildRunsTwice_ThenEachOriginalIsListedOnceAsOfTheRebuild()
     {
         // Arrange: an overturned ban, and a quarantine whose author is found through the stored thesis.
         CapturingLogger<RebuildEnforcementListHandler> logger = new();
@@ -237,7 +237,7 @@ public sealed class EnforcementListTests
         IReadOnlyList<EnforcementListEntry> rows = await ListedAsync(host);
         rows.Select(r => r.ActionId).ShouldBe(host.Enforcement.All.Where(a => a.Supersedes is null).Select(a => a.Id), ignoreOrder: true);
         EnforcementListEntry banRow = rows.Single(r => r.ActionId == ban.Id);
-        (banRow.OwnerId, banRow.ListedAt).ShouldBe(((QxId?)ownerId, ban.StartsAt));
+        (banRow.OwnerId, banRow.ListedAt).ShouldBe(((QxId?)ownerId, host.Time.GetUtcNow()));
         rows.Single(r => r.ActionId == quarantine.Id).OwnerId.ShouldBe(author);
         logger.Entries.ShouldBeEmpty();
     }

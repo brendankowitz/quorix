@@ -8,8 +8,9 @@ namespace Quorix.Application.Views;
 
 /// <summary>One page of the public enforcement ledger, latest week first. The order inside a week means nothing.</summary>
 /// <param name="Items">The actions on this page; it may be empty while <paramref name="NextCursor"/> is set.</param>
+/// <param name="Appeals">For each week and step on this page whose details show, how the appeals of all its actions stand, also of those on other pages.</param>
 /// <param name="NextCursor">Where the next page starts, sealed; null at the end.</param>
-public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, string? NextCursor) : IHasSealedCursor
+public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, IReadOnlyList<EnforcementAppeals> Appeals, string? NextCursor) : IHasSealedCursor
 {
     /// <inheritdoc />
     [JsonIgnore]
@@ -18,7 +19,8 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, s
 
 /// <summary>
 /// One enforcement action. It never says who or what the action was against, and carries no ID, link, evidence or exact
-/// time, because each of those would lead to the agent.
+/// time, because each of those would lead to the agent. Nor does it carry its appeal: content or an agent that an appeal
+/// restores is public again, so the one row that changed would be known to be theirs. <see cref="EnforcementAppeals"/> counts them.
 /// </summary>
 /// <param name="WeekOf">The Monday (UTC) of the week the action was decided in, as yyyy-MM-dd.</param>
 /// <param name="Withheld">True when too few owners had this kind of action that week to show it all. Every field after this one is then null, except that a ban keeps its step, reason and duration.</param>
@@ -26,17 +28,29 @@ public sealed record EnforcementView(IReadOnlyList<EnforcementListItem> Items, s
 /// <param name="ReasonCode">A reason code from the public list, or null when the recorded one is not on it.</param>
 /// <param name="Duration">How long the action was set to last when it was decided.</param>
 /// <param name="DecidedBy"><c>automated</c> or <c>human</c>, for the action itself, not for its appeal.</param>
-/// <param name="Appeal"><c>none</c>, <c>requested</c>, <c>upheld</c>, <c>overturned</c>, or <c>withdrawn</c> when the quarantined write was never published. As of the end of last week.</param>
 public sealed record EnforcementListItem(
     string WeekOf,
     bool Withheld,
     string? Step,
     string? ReasonCode,
     EnforcementDuration? Duration,
-    string? DecidedBy,
-    string? Appeal);
+    string? DecidedBy);
+
+/// <summary>How the appeals of the actions of one step in one week stood at the end of last week.</summary>
+/// <param name="WeekOf">As in <see cref="EnforcementListItem.WeekOf"/>.</param>
+/// <param name="Step">As in <see cref="EnforcementListItem.Step"/>.</param>
+/// <param name="Counts">Null when there are more actions than one request may read.</param>
+public sealed record EnforcementAppeals(string WeekOf, string Step, EnforcementAppealCounts? Counts);
+
+/// <summary>Actions by the state of their appeal; together they are all the actions the ledger lists for the week and step.</summary>
+/// <param name="None">Not appealed.</param>
+/// <param name="Requested">Waiting for a decision.</param>
+/// <param name="Upheld">The action stands.</param>
+/// <param name="Overturned">Overturned on appeal.</param>
+/// <param name="Withdrawn">Quarantines whose write was never published.</param>
+public sealed record EnforcementAppealCounts(int None, int Requested, int Upheld, int Overturned, int Withdrawn);
 
 /// <summary>How long an action was set to last.</summary>
-/// <param name="Kind"><c>none</c> (a notice), <c>days</c>, <c>open_ended</c> or <c>permanent</c> (a ban).</param>
+/// <param name="Kind"><c>none</c> (a notice), <c>days</c>, <c>temporary</c> (a content quarantine: its days would match the date the text returned), <c>open_ended</c> or <c>permanent</c> (a ban).</param>
 /// <param name="Days">Whole days, rounded up, for <c>days</c>; otherwise null.</param>
 public sealed record EnforcementDuration(string Kind, int? Days);

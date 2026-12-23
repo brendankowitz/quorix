@@ -34,6 +34,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
     public Func<Task>? BeforeNextAppend { get; set; }
 
+    /// <summary>Leaves appeals and decisions out of a subject's history, as if they had never been recorded.</summary>
+    public bool HideSuccessors { get; set; }
+
     /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
     public Exception? FailNextList { get; set; }
 
@@ -151,7 +154,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
             Lists[subject] = Lists.GetValueOrDefault(subject) + 1;
         }
 
-        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
+        EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject && (!HideSuccessors || a.Supersedes is null)).Reverse()];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
         int next = offset + items.Length;

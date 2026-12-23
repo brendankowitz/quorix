@@ -27,7 +27,7 @@ public sealed partial class EnforcementLister(
     {
         try
         {
-            await list.TryAddAsync(await EntryAsync(action, authorId, listedAt: null, cancellationToken), cancellationToken);
+            await list.TryAddAsync(await EntryAsync(action, authorId, cancellationToken), cancellationToken);
         }
         catch (EnforcementListKeyDamagedException exception)
         {
@@ -35,12 +35,11 @@ public sealed partial class EnforcementLister(
         }
     }
 
-    /// <summary>The row that lists <paramref name="action"/>, for the caller to write. A storage fault or a damaged order key is thrown.</summary>
+    /// <summary>The row that lists <paramref name="action"/>, for the caller to write; storage dates it when it does. A storage fault or a damaged order key is thrown.</summary>
     /// <param name="action">The action; one that supersedes another is never listed.</param>
     /// <param name="authorId">The agent that wrote the content, when the caller knows it: a quarantine is applied before its content is stored.</param>
-    /// <param name="listedAt">See <see cref="EnforcementListEntry.ListedAt"/>; null for a row written as the action happens.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task<EnforcementListEntry> EntryAsync(EnforcementAction action, QxId? authorId, DateTimeOffset? listedAt, CancellationToken cancellationToken)
+    public async Task<EnforcementListEntry> EntryAsync(EnforcementAction action, QxId? authorId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(action);
         if (action.Supersedes is not null)
@@ -50,7 +49,7 @@ public sealed partial class EnforcementLister(
 
         EnforcementListPlace place = await order.PlaceAsync(action.Id, action.StartsAt, cancellationToken);
         QxId? ownerId = await OwnerAsync(action, authorId, cancellationToken);
-        return new EnforcementListEntry(place.ListingId, place.Tiebreak, action.Id, action.Subject, action.Step, ownerId, listedAt);
+        return new EnforcementListEntry(place.ListingId, place.Tiebreak, action.Id, action.Subject, action.Step, ownerId, ListedAt: null);
     }
 
     // An owner that cannot be told is recorded as null, which can only make the ledger show less. A damaged profile

@@ -39,7 +39,8 @@ public sealed class EnforcementListEndpointTests
         JsonNode view = JsonNode.Parse(body)!;
         ViewContractTests.Check(view, typeof(EnforcementView)).ShouldBeEmpty();
         JsonObject item = view["items"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
-        item.Select(p => p.Key).ShouldBe(["weekOf", "withheld", "step", "reasonCode", "duration", "decidedBy", "appeal"]);
+        item.Select(p => p.Key).ShouldBe(["weekOf", "withheld", "step", "reasonCode", "duration", "decidedBy"]);
+        view["appeals"]!.AsArray().ShouldBeEmpty("one owner is too few");
         ((string)item["step"]!).ShouldBe("agent_ban");
         EnforcementListEntry row = rows.Single();
         foreach (QxId id in new[] { row.ListingId, row.ActionId, row.Subject.Id, row.OwnerId!.Value })

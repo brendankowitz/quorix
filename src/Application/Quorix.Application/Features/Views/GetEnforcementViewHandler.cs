@@ -27,7 +27,9 @@ namespace Quorix.Application.Features.Views;
 /// begun earlier) waits until the week has closed, so watching the page does not date it.</item>
 /// <item>An action's details show only when at least <see cref="MinOwners"/> different owners had an action of that
 /// step that week. A ban always shows its step and reason, because the spec makes a ban's reason code public; who
-/// decided it and its appeal are withheld like the rest.</item>
+/// decided it is withheld like the rest.</item>
+/// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
+/// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
 /// items shown. So the cursor names the last of those, not a storage position, which a hidden row would shift. Only a page
 /// that shows nothing goes on from a row it read or, when it read none, from a storage position.</item>
@@ -66,7 +68,10 @@ public sealed partial class GetEnforcementViewHandler(
     /// <summary>The most listing reads made to find those rows of one week.</summary>
     public const int MaxWeekReads = 4;
 
-    /// <summary>The most histories one page reads only to count owners. Past it, details are withheld.</summary>
+    /// <summary>
+    /// The most histories one page reads only to count: first owners, and past it details are withheld; then, with what is
+    /// left, appeals, and past it their counts are null.
+    /// </summary>
     public const int MaxCountingReads = 50;
 
     /// <summary>
@@ -89,19 +94,19 @@ public sealed partial class GetEnforcementViewHandler(
             return ExpiredCursor();
         }
 
-        if (await WalkAsync(start, thisWeek, cancellationToken) is not var (items, position))
+        if (await WalkAsync(start, thisWeek, cancellationToken) is not var (items, appeals, position))
         {
             return ExpiredCursor();
         }
 
         if (position is not { } next)
         {
-            return QxResult.Success(new EnforcementView(items, null));
+            return QxResult.Success(new EnforcementView(items, appeals, null));
         }
 
-        return QxResult.Success(new EnforcementView(items, next.Seal(cursors, filter))
+        return QxResult.Success(new EnforcementView(items, appeals, next.Seal(cursors, filter))
         {
-            ValidatorForm = new EnforcementView(items, next.Validator(cursors, filter)),
+            ValidatorForm = new EnforcementView(items, appeals, next.Validator(cursors, filter)),
         });
     }
 
@@ -109,9 +114,20 @@ public sealed partial class GetEnforcementViewHandler(
     // shown, also when a limit ends the page early. A page without items has to name a row that is not shown or, when no
     // row it read had a place, the storage page to read next, with the range that page belongs to. Null when storage no
     // longer accepts the page the cursor names.
-    private async Task<(IReadOnlyList<EnforcementListItem> Items, EnforcementCursor? Position)?> WalkAsync(EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<EnforcementListItem> Items, IReadOnlyList<EnforcementAppeals> Appeals, EnforcementCursor? Position)?> WalkAsync(EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
     {
         PageRead read = new(list, enforcement, logger, thisWeek, cancellationToken);
+        if (await WalkAsync(read, start, thisWeek, cancellationToken) is not var (items, position))
+        {
+            return null;
+        }
+
+        // Last, so that counting appeals never takes a read that a row's own details need.
+        return (items, await read.AppealsAsync(), position);
+    }
+
+    private async Task<(IReadOnlyList<EnforcementListItem> Items, EnforcementCursor? Position)?> WalkAsync(PageRead read, EnforcementCursor start, DateTimeOffset thisWeek, CancellationToken cancellationToken)
+    {
         DateTimeOffset before = start.After is { } passed ? passed.ListingId.Timestamp.AddMilliseconds(1) : thisWeek;
         List<EnforcementListItem> items = [];
         EnforcementListPlace? lastShown = null;
@@ -164,6 +180,11 @@ public sealed partial class GetEnforcementViewHandler(
                         }
 
                         items.Add(item);
+                        if (!item.Withheld)
+                        {
+                            read.CountAppealsOf(row.Entry);
+                        }
+
                         lastShown = place;
                     }
                 }
@@ -198,8 +219,9 @@ public sealed partial class GetEnforcementViewHandler(
         CancellationToken cancellationToken)
     {
         private readonly Dictionary<NodeRef, IReadOnlyList<EnforcementAction>?> _histories = [];
-        private readonly Dictionary<DateTimeOffset, IReadOnlyList<EnforcementListEntry>> _weeks = [];
+        private readonly Dictionary<DateTimeOffset, (IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> _weeks = [];
         private readonly Dictionary<(DateTimeOffset Week, SanctionStep Step), bool> _enoughOwners = [];
+        private readonly List<(DateTimeOffset Week, SanctionStep Step)> _shown = [];
         private readonly HashSet<string> _reported = [];
         private readonly HashSet<QxId> _mismatched = [];
         private int _countingReads;
@@ -226,18 +248,63 @@ public sealed partial class GetEnforcementViewHandler(
             bool withheld = !await EnoughOwnersAsync(week, original.Step);
             if (withheld && !IsBan(original.Step))
             {
-                return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null, null);
+                return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null);
             }
 
             return new EnforcementListItem(
                 weekOf,
                 withheld,
-                Enum.IsDefined(original.Step) ? ViewNames.Snake(original.Step) : "other",
+                NameOf(original.Step),
                 PublicReasonCodes.For(original.ReasonCode),
                 DurationOf(original),
-                withheld ? null : original.DecidedBy == DecisionMaker.Human ? "human" : "automated",
-                withheld ? null : AppealOf(original, Settled(_histories[entry.Subject]!, original)));
+                withheld ? null : original.DecidedBy == DecisionMaker.Human ? "human" : "automated");
         }
+
+        /// <summary>Asks <see cref="AppealsAsync"/> for the week and step of <paramref name="entry"/>, whose details show.</summary>
+        public void CountAppealsOf(EnforcementListEntry entry) => _shown.Add((EnforcementListOrder.WeekOf(entry.ListingId.Timestamp), entry.Step));
+
+        /// <summary>The appeals of each week and step asked for, in the order the page first shows them.</summary>
+        public async Task<IReadOnlyList<EnforcementAppeals>> AppealsAsync()
+        {
+            List<EnforcementAppeals> appeals = [];
+            foreach ((DateTimeOffset week, SanctionStep step) in _shown.Distinct())
+            {
+                appeals.Add(new EnforcementAppeals(Day(week), NameOf(step), await CountAppealsAsync(week, step)));
+            }
+
+            return appeals;
+        }
+
+        // Null rather than a part: a count that leaves actions out would be read as one of all of them.
+        private async Task<EnforcementAppealCounts?> CountAppealsAsync(DateTimeOffset week, SanctionStep step)
+        {
+            (IReadOnlyList<EnforcementListEntry> rows, bool complete) = await WeekAsync(week);
+            if (!complete)
+            {
+                return null;
+            }
+
+            List<string> states = [];
+            foreach (EnforcementListEntry entry in rows.Where(r => r.Step == step))
+            {
+                if (!MayCount(entry.Subject))
+                {
+                    return null;
+                }
+
+                if (await OriginalAsync(entry) is { } original)
+                {
+                    states.Add(AppealOf(original, Settled(_histories[entry.Subject]!, original)));
+                }
+            }
+
+            return new EnforcementAppealCounts(Count("none"), Count("requested"), Count("upheld"), Count("overturned"), Count("withdrawn"));
+
+            int Count(string state) => states.Count(s => s == state);
+        }
+
+        // False once the reads made only to count are used up.
+        private bool MayCount(NodeRef subject) => _histories.ContainsKey(subject) || _countingReads++ < MaxCountingReads;
 
         // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
         // its owner count for a step the owner had no action of.
@@ -299,14 +366,14 @@ public sealed partial class GetEnforcementViewHandler(
         private async Task<bool> CountOwnersAsync(DateTimeOffset week, SanctionStep step)
         {
             HashSet<QxId> owners = [];
-            foreach (EnforcementListEntry entry in await WeekAsync(week))
+            foreach (EnforcementListEntry entry in (await WeekAsync(week)).Rows)
             {
                 if (entry.Step != step || entry.OwnerId is not { } owner || owners.Contains(owner))
                 {
                     continue;
                 }
 
-                if (!_histories.ContainsKey(entry.Subject) && _countingReads++ >= MaxCountingReads)
+                if (!MayCount(entry.Subject))
                 {
                     return false;
                 }
@@ -321,15 +388,16 @@ public sealed partial class GetEnforcementViewHandler(
             return false;
         }
 
-        // The week's first rows, without the ones that wait for this week to end.
-        private async Task<IReadOnlyList<EnforcementListEntry>> WeekAsync(DateTimeOffset week)
+        // The week's first rows, without the ones that wait for this week to end, and whether they are all of them.
+        private async Task<(IReadOnlyList<EnforcementListEntry> Rows, bool Complete)> WeekAsync(DateTimeOffset week)
         {
-            if (_weeks.TryGetValue(week, out IReadOnlyList<EnforcementListEntry>? known))
+            if (_weeks.TryGetValue(week, out (IReadOnlyList<EnforcementListEntry> Rows, bool Complete) known))
             {
                 return known;
             }
 
             List<EnforcementListEntry> rows = [];
+            bool full = false;
             string? token = null;
             for (int reads = 0; reads < MaxWeekReads; reads++)
             {
@@ -340,21 +408,28 @@ public sealed partial class GetEnforcementViewHandler(
                     {
                         ReportUnreadable(row);
                     }
-                    else if (row.Entry.ListedAt < thisWeek && rows.Count < MaxWeekRows)
+                    else if (row.Entry.ListedAt < thisWeek)
                     {
+                        if (rows.Count == MaxWeekRows)
+                        {
+                            full = true;
+                            break;
+                        }
+
                         rows.Add(row.Entry);
                     }
                 }
 
                 token = page.ContinuationToken;
-                if (token is null || rows.Count == MaxWeekRows)
+                if (token is null || full)
                 {
                     break;
                 }
             }
 
-            _weeks.Add(week, rows);
-            return rows;
+            (IReadOnlyList<EnforcementListEntry>, bool) read = (rows, token is null && !full);
+            _weeks.Add(week, read);
+            return read;
         }
 
         // The latest link of the chain, in a history that holds nothing of this week. The count ends a damaged chain that loops.
@@ -374,8 +449,12 @@ public sealed partial class GetEnforcementViewHandler(
             return current;
         }
 
+        private static string NameOf(SanctionStep step) => Enum.IsDefined(step) ? ViewNames.Snake(step) : "other";
+
+        // A quarantine that ends on its own puts its text back on a date everyone can see, so its days would tell whose it was.
         private static EnforcementDuration DurationOf(EnforcementAction original) => original switch
         {
+            { Step: SanctionStep.ContentQuarantine } => new("temporary", null),
             { EndsAt: { } end } => new("days", Math.Max(1, (int)Math.Ceiling((end - original.StartsAt).TotalDays))),
             { Step: SanctionStep.Notice } => new("none", null),
             _ when IsBan(original.Step) || original.Step == SanctionStep.ContentRemoval => new("permanent", null),
