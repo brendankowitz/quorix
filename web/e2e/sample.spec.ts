@@ -163,6 +163,30 @@ test("the graph is walked from a thesis to its strategy and on to the learning t
   expect(errors).toEqual([]);
 });
 
+test("every line of the graph's picture ends at the middle of its box, also when the two sides differ", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  for (const node of ["ln_2041", "th_7Q3k", "st_qgarp"]) {
+    await page.goto(`/sample/graph?node=${node}`);
+    await expect(page.getByRole("navigation", { name: "Graph" })).toBeVisible();
+    const ends = await page.getByRole("navigation", { name: "Graph" }).evaluate((nav) => {
+      const middle = (element: Element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return top + height / 2;
+      };
+      const centre = middle(nav.querySelector("[aria-current]")!);
+      const lines = [...nav.querySelectorAll("path")].flatMap((path) => {
+        const at = (length: number) => path.getPointAtLength(length).matrixTransform(path.getScreenCTM()!).y;
+        return [at(0), at(path.getTotalLength())];
+      });
+      const boxes = [...nav.querySelectorAll("li a")].map(middle);
+      return { lines: lines.sort((a, b) => a - b), expected: [...boxes, ...boxes.map(() => centre)].sort((a, b) => a - b) };
+    });
+    expect(ends.lines.length).toBeGreaterThan(0);
+    expect(ends.lines).toHaveLength(ends.expected.length);
+    ends.lines.forEach((y, i) => expect(Math.abs(y - ends.expected[i]!), `${node}, end ${i}`).toBeLessThan(1));
+  }
+});
+
 test("the graph has no page-level horizontal scroll at 360 px", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   for (const path of ["/sample/graph", "/sample/graph?node=th_7Q3k", "/sample/graph?node=ln_2041", `/sample/graph?node=${"x".repeat(200)}`]) {

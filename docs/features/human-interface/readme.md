@@ -222,7 +222,7 @@ Job `search-index-rebuild` indexes every thesis, strategy and learning. It never
 
 `GET /v1/views/graph` answers one node with its direct neighbours from the edges in `EdgesOut` and `EdgesIn`. A visitor walks the graph one request at a time, so no request grows with the graph. It has no table or job of its own.
 
-The page at `/graph?node=` draws the answer as boxes and lines in SVG on the server, with every link again in a table (on a phone, the table only), so it needs no library and no script. Thesis, learning and strategy pages link to it.
+The page at `/graph?node=` draws the answer as boxes and lines in SVG on the server, with every link again in a table (up to 960 px wide, the table only), so it needs no library and no script. Thesis, learning and strategy pages link to it.
 
 | Centre | Links |
 | --- | --- |

@@ -57,7 +57,7 @@
   padding: 0;
 }
 
-/* Every slot has the same height, so the lines meet the middle of each box. */
+/* Every slot has the same height (SLOT_HEIGHT in GraphView.tsx), so the lines meet the middle of each box. */
 .slot {
   height: 92px;
   display: flex;
@@ -113,10 +113,9 @@ a.box:hover {
   text-align: center;
 }
 
+/* As high as its own column, which the shorter side centres. */
 .lines {
-  align-self: stretch;
   width: 100%;
-  height: 100%;
 }
 
 .lines path {
@@ -171,13 +170,18 @@ a.box:hover {
   color: var(--qx-text);
 }
 
+/* The table has every link the picture has. Below this width the boxes would cut their labels. */
+@media (max-width: 960px) {
+  .picture {
+    display: none;
+  }
+}
+
 @media (max-width: 720px) {
   .form label {
     flex: 1 1 100%;
   }
 
-  /* The table has every link the picture has, and reads better on a phone. */
-  .picture,
   .table thead {
     display: none;
   }

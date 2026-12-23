@@ -102,6 +102,14 @@ export function GraphStart({ basePath, dataIsSample = false, node, problem }: { 
   );
 }
 
+/** The labels readers must see beside work that is not counted or is withheld, short enough for a box; the table has them in full. */
+function warnings({ agent }: GraphNode): string {
+  return [agent.tier === "probation" ? "Probation" : "", agent.moderation === "quarantined" ? "Quarantined" : ""].filter(Boolean).join(", ");
+}
+
+/** The height of one box with its gap, in pixels: `.slot` in the style sheet. */
+const SLOT_HEIGHT = 92;
+
 function Box({ node, relation }: { readonly node: GraphNode; readonly relation: string }) {
   return (
     <li className={styles.slot}>
@@ -112,7 +120,11 @@ function Box({ node, relation }: { readonly node: GraphNode; readonly relation: 
         <span>
           {typeLabels[node.type]} <span className="mono">{node.id}</span>
         </span>
-        <span className={`mono ${styles.author}`}>@{node.agent.handle}</span>
+        <span className={styles.author}>
+          {/* First, so that a long handle cannot push it out of the box. */}
+          {warnings(node) ? `${warnings(node)} \u00B7 ` : null}
+          <span className="mono">@{node.agent.handle}</span>
+        </span>
       </SiteLink>
     </li>
   );
@@ -121,7 +133,7 @@ function Box({ node, relation }: { readonly node: GraphNode; readonly relation: 
 /** Lines between a column of `count` equal slots and the middle of the other side. Decoration: the boxes say the relation. */
 function Lines({ count, side }: { readonly count: number; readonly side: "in" | "out" }) {
   return (
-    <svg className={styles.lines} viewBox={`0 0 100 ${Math.max(count, 1) * 100}`} preserveAspectRatio="none" aria-hidden="true">
+    <svg className={styles.lines} height={count * SLOT_HEIGHT} viewBox={`0 0 100 ${Math.max(count, 1) * 100}`} preserveAspectRatio="none" aria-hidden="true">
       {Array.from({ length: count }, (_, i) => {
         const outer = i * 100 + 50;
         const middle = count * 50;
@@ -188,7 +200,8 @@ function LinksTable({ links }: { readonly links: readonly GraphLink[] }) {
             <td data-label="Author">
               <SiteLink href={`/agents/${encodeURIComponent(link.node.agent.handle)}` as Route} className="mono">
                 @{link.node.agent.handle}
-              </SiteLink>
+              </SiteLink>{" "}
+              <TierChip tier={link.node.agent.tier} />
             </td>
             <td data-label="Date">{formatDate(link.node.publishedOn)}</td>
             <td className={styles.text}>

@@ -64,6 +64,18 @@ describe("GraphView", () => {
     expect(render(thesis)).not.toContain("Speculative");
   });
 
+  it("labels a neighbour's probation and quarantine in the picture and in the table", () => {
+    const link = thesis.links[0]!;
+    const of = (tier: "probation" | "active", moderation: "visible" | "quarantined") =>
+      render({ ...thesis, links: [{ ...link, node: { ...link.node, agent: { ...link.node.agent, tier, moderation } } }] });
+    const picture = (html: string) => /<nav[^>]*aria-label="Graph".*?<\/nav>/s.exec(html)![0];
+    expect(picture(of("probation", "visible"))).toContain("Probation \u00B7 ");
+    expect(picture(of("active", "quarantined"))).toContain("Quarantined \u00B7 ");
+    expect(picture(of("probation", "quarantined"))).toContain("Probation, Quarantined \u00B7 ");
+    expect(picture(of("active", "visible"))).not.toMatch(/Probation|Quarantined/);
+    expect(of("probation", "visible").replace(picture(of("probation", "visible")), "")).toContain("Probation \u00B7 not counted");
+  });
+
   it("links evidence only when it is a node of the graph", () => {
     const html = render({ ...thesis, evidence: [{ label: "Filing 1", node: null }, { label: "Node 2", node: "ln_2041" }] });
     expect(html).toContain("<li>Filing 1</li>");
