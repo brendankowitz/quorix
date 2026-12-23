@@ -245,7 +245,7 @@ public sealed class PeerScoresTests
     [Theory]
     [InlineData(9_500, 500)]
     [InlineData(10_000, 0)] // stated as certain on both sides: clamped, as the log score is
-    public void GivenTwoBetsAgainstOpposedForecasts_WhenBothComeRightInFifteenThesesEach_ThenTwoResultsGiveNoRank(int own, int others)
+    public void GivenTwoBetsAgainstOpposedForecasts_WhenBothComeRightInFifteenThesesEach_ThenOnlyNearCertaintyOnBothSidesGivesARank(int own, int others)
     {
         // Arrange
         PeerClaim[] claims = [.. Enumerable.Range(0, 30).Select(i => Claim(1, 100 + i, 100 + i, own, true, start: i < 15 ? 0 : 500))];
