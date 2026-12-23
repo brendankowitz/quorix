@@ -98,8 +98,16 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
     public Func<QxId, bool>? HeadLost { get; set; }
 
+    /// <summary>When set, every read of a thesis fails with this exception.</summary>
+    public Exception? FailReadingWith { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
+        if (FailReadingWith is { } failure)
+        {
+            throw failure;
+        }
+
         if (FailReadingThesis?.Invoke(thesisId) == true || (version is null && FailReadingHead?.Invoke(thesisId) == true))
         {
             throw new InvalidDataException($"Thesis {thesisId} does not read.");
@@ -123,15 +131,15 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    /// <summary>How many home reads were the bounded one of an anonymous search; <see cref="HomeReads"/> counts them too.</summary>
+    /// <summary>How many home reads were the bounded one of an anonymous read; <see cref="HomeReads"/> counts them too.</summary>
     public int BoundedReads => Volatile.Read(ref _boundedReads);
 
     private int _boundedReads;
 
-    public Task<Thesis?> GetLatestBoundedAsync(QxId thesisId, CancellationToken cancellationToken)
+    public Task<Thesis?> GetBoundedAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _boundedReads);
-        return GetAsync(thesisId, null, cancellationToken);
+        return GetAsync(thesisId, version, cancellationToken);
     }
 
     public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)

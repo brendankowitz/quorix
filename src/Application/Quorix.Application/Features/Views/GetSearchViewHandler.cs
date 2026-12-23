@@ -473,7 +473,7 @@ public sealed partial class GetSearchViewHandler(
 
     private async Task<Found?> LoadAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
     {
-        NodeType.Thesis => await theses.GetLatestBoundedAsync(node.Id, cancellationToken) is { } t
+        NodeType.Thesis => await theses.GetBoundedAsync(node.Id, null, cancellationToken) is { } t
             ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Thesis = t }
             : null,
         NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s

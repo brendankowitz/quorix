@@ -22,13 +22,14 @@ public sealed partial class PublicEvidence(CritiqueTargets critiqueTargets, Read
     {
         ArgumentNullException.ThrowIfNull(cited);
         List<(Evidence, NodeRef?)> shown = [];
+        ParentLimit limit = new();
         foreach (Evidence evidence in cited)
         {
             if (evidence.Kind != EvidenceKind.Node)
             {
                 shown.Add((evidence, null));
             }
-            else if (NodeRef.TryParse(evidence.Ref, out NodeRef node) && await IsShownAsync(node, cancellationToken))
+            else if (NodeRef.TryParse(evidence.Ref, out NodeRef node) && await IsShownAsync(node, limit, cancellationToken))
             {
                 shown.Add((evidence, node));
             }
@@ -38,12 +39,12 @@ public sealed partial class PublicEvidence(CritiqueTargets critiqueTargets, Read
     }
 
     // A storage fault goes on to the caller.
-    private async Task<bool> IsShownAsync(NodeRef node, CancellationToken cancellationToken)
+    private async Task<bool> IsShownAsync(NodeRef node, ParentLimit limit, CancellationToken cancellationToken)
     {
         try
         {
             if (await critiqueTargets.GetVisibleAsync(node, cancellationToken) is not { } snapshot
-                || (snapshot.Node is Critique critique && await critiqueTargets.OfAsync(critique, null, cancellationToken) == CritiqueTarget.Hidden))
+                || (snapshot.Node is Critique critique && await critiqueTargets.OfAsync(critique, null, limit, cancellationToken) == CritiqueTarget.Hidden))
             {
                 return false;
             }

@@ -45,6 +45,11 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     /// </summary>
     public const int MaxParentReads = 50;
 
+    /// <summary>
+    /// The most critiques checked above the ones that the replies of one list answer directly (<see cref="ParentLimit"/>).
+    /// </summary>
+    public const int MaxParentsPerList = 16;
+
     // Null for a critique that does not exist.
     private readonly Dictionary<QxId, Critique?> _read = [];
     private readonly HashSet<QxId> _unreadable = [];
@@ -102,19 +107,32 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     /// its author is looked up (<paramref name="mayReadAuthor"/>), and gets null when it refuses. A parent that is
     /// missing or damaged fails as damaged data.
     /// </summary>
-    public async Task<CritiqueTarget?> OfParentsAsync(Critique critique, CancellationToken cancellationToken, Func<bool>? mayRead = null, Func<QxId, bool>? mayReadAuthor = null)
+    public Task<CritiqueTarget?> OfParentsAsync(Critique critique, CancellationToken cancellationToken, Func<bool>? mayRead = null, Func<QxId, bool>? mayReadAuthor = null)
     {
         ArgumentNullException.ThrowIfNull(critique);
+        return WalkParentsAsync(critique, null, mayRead, mayReadAuthor, cancellationToken);
+    }
+
+    // With a limit, a reply that was not checked to the top is hidden; without one, its text is withheld.
+    private async Task<CritiqueTarget?> WalkParentsAsync(Critique critique, ParentLimit? limit, Func<bool>? mayRead, Func<QxId, bool>? mayReadAuthor, CancellationToken cancellationToken)
+    {
         CritiqueTarget found = CritiqueTarget.Shown;
         QxId? next = critique.InReplyTo;
         for (int above = 0; next is { } id; above++)
         {
             if (above == MaxParents)
             {
-                return CritiqueTarget.Withheld;
+                return limit is null ? CritiqueTarget.Withheld : CritiqueTarget.Hidden;
             }
 
-            if (!IsLookedUp(id))
+            if (limit is not null)
+            {
+                if (above > 0 && !limit.TryTake())
+                {
+                    return CritiqueTarget.Hidden;
+                }
+            }
+            else if (!IsLookedUp(id))
             {
                 if (mayRead?.Invoke() == false)
                 {
@@ -151,13 +169,13 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
 
     /// <summary>
     /// <see cref="NodeReader.GetVisibleAsync(NodeRef, CancellationToken)"/> for a caller that follows links, with each
-    /// critique read once a request, as <see cref="GetAsync"/> does; null for one that is absent.
+    /// critique read once a request, as <see cref="GetAsync"/> does, and a thesis by the bounded read; null for one that is absent.
     /// </summary>
     public async Task<NodeSnapshot?> GetVisibleAsync(NodeRef node, CancellationToken cancellationToken)
     {
         if (node.Type != NodeType.Critique)
         {
-            return await reader.GetVisibleAsync(node, cancellationToken);
+            return await reader.GetVisibleAsync(node, null, cancellationToken, bounded: true);
         }
 
         if (await FindAsync(node.Id, cancellationToken) is not { } critique)
@@ -170,21 +188,23 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     }
 
     /// <summary>
-    /// Both rules for <paramref name="critique"/>, the stricter one: what it is about and the critiques it answers. A
-    /// caller that has already read its target passes it as <paramref name="known"/>.
+    /// Both rules for <paramref name="critique"/>, the stricter one: what it is about and the critiques it answers, for a
+    /// caller that follows links. A reply with critiques above it that <see cref="MaxParents"/> or the
+    /// <paramref name="limit"/> of its list leaves unchecked is hidden: served flagged, it would tell that something above
+    /// it may be hidden. A caller that has already read its target passes it as <paramref name="known"/>.
     /// </summary>
-    public async Task<CritiqueTarget> OfAsync(Critique critique, NodeSnapshot? known, CancellationToken cancellationToken)
+    public async Task<CritiqueTarget> OfAsync(Critique critique, NodeSnapshot? known, ParentLimit limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(critique);
-        CritiqueTarget target = known is not null && known.Ref == critique.Target
-            ? await OfAsync(known, cancellationToken)
-            : await OfAsync(critique.Target, cancellationToken);
+        ArgumentNullException.ThrowIfNull(limit);
+        NodeSnapshot? about = known is not null && known.Ref == critique.Target ? known : await reader.GetAsync(critique.Target, cancellationToken, bounded: true);
+        CritiqueTarget target = about is null ? CritiqueTarget.Hidden : await OfAsync(about, cancellationToken);
         if (target == CritiqueTarget.Hidden)
         {
             return target;
         }
 
-        CritiqueTarget parents = await OfParentsAsync(critique, cancellationToken) ?? CritiqueTarget.Hidden;
+        CritiqueTarget parents = await WalkParentsAsync(critique, limit, null, null, cancellationToken) ?? CritiqueTarget.Hidden;
         return parents > target ? parents : target;
     }
 
@@ -205,7 +225,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     }
 
     /// <summary>
-    /// Whether the text of a critique, or of what one is about, is withheld. Unlike
+    /// Whether the text of a critique, of what one is about, or of a node in the graph is withheld. Unlike
     /// <see cref="ReadVisibility.IsWithheldAsync"/>, it reads the node's own history even when its author's quarantine
     /// already withholds the text, so a history that does not read always fails as damaged data. Every read of a
     /// critique uses this one, and combines it with the target's state only afterwards.
@@ -216,4 +236,17 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
         bool quarantined = await visibility.IsQuarantinedAsync(node, cancellationToken);
         return quarantined || author.Quarantined;
     }
+}
+
+/// <summary>
+/// Counts the critiques checked above the replies of one list: the links of one kind, or the evidence of one item. It
+/// counts one whether or not the request has read it before, so what a list shows never depends on what else the page
+/// read, and every page that shows the list shows the same.
+/// </summary>
+public sealed class ParentLimit
+{
+    private int _checked;
+
+    /// <summary>Counts one more critique; false when the list has used up its places.</summary>
+    public bool TryTake() => _checked++ < CritiqueTargets.MaxParentsPerList;
 }

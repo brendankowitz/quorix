@@ -35,7 +35,7 @@ describe("GraphView", () => {
 
   it("always says there may be more links, whether it shows any or not", () => {
     for (const view of [thesis, { ...thesis, links: [] }]) {
-      expect(render(view)).toContain("There may be more links than shown.");
+      expect(render(view)).toContain("Only the first few links of each kind are shown, so there may be more.");
     }
     expect(render({ ...thesis, links: [] })).toContain("No links to show.");
   });

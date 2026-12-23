@@ -3,7 +3,6 @@
 
 using Medino;
 using Microsoft.Extensions.Logging;
-using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
@@ -18,8 +17,8 @@ namespace Quorix.Application.Features.Views;
 /// <summary>
 /// One step of the graph: a node and the nodes its recorded links lead to, in the order the store lists them: by
 /// the neighbour's type and ID. Every neighbour is loaded
-/// and its moderation read now, one at a time, because <see cref="ReadVisibility"/> is not thread-safe. The kinds of link
-/// take turns, so many links of one kind cannot use up the reads of the others.
+/// and its moderation read now, one at a time, because <see cref="ReadVisibility"/> is not thread-safe. Each kind of link
+/// has its own limits, so nothing about the links of one kind, hidden ones included, changes what another shows.
 /// </summary>
 public sealed partial class GetGraphViewHandler(
     NodeReader reader,
@@ -32,17 +31,17 @@ public sealed partial class GetGraphViewHandler(
     PublicEvidence evidence,
     ILogger<GetGraphViewHandler> logger) : IRequestHandler<GetGraphView, QxResult<GraphView>>
 {
-    /// <summary>The links read of one kind.</summary>
-    public const int LinksRead = 25;
+    /// <summary>The links of one kind that are read, and whose nodes are loaded until the kind has all it shows.</summary>
+    public const int LinksRead = 8;
 
-    /// <summary>The most neighbours one request loads.</summary>
-    public const int MaxExamined = 30;
-
-    /// <summary>The most links returned.</summary>
-    public const int MaxLinks = 24;
+    /// <summary>
+    /// The most storage pages read for the links of one kind. A page can be short while more follow, so a kind that needs
+    /// more is a storage fault: a part is never served as if it were all.
+    /// </summary>
+    public const int MaxPages = 3;
 
     /// <summary>The most links of one kind returned.</summary>
-    public const int MaxPerKind = 6;
+    public const int MaxPerKind = 4;
 
     /// <summary>The most links of one kind returned to nodes of one author.</summary>
     public const int MaxPerAuthor = 3;
@@ -61,7 +60,7 @@ public sealed partial class GetGraphViewHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!NodeRef.TryParse(request.Node, out NodeRef node)
-            || await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
+            || await reader.GetVisibleAsync(node, null, cancellationToken, bounded: true) is not { } snapshot)
         {
             // Absent and hidden answer alike.
             return NotFound();
@@ -85,13 +84,14 @@ public sealed partial class GetGraphViewHandler(
 
     /// <summary>
     /// What the centre's sources allow. A critique whose target, or a critique above it, is hidden keeps no text, links
-    /// or evidence, because each could tell what it is about; one that cannot be read counts as hidden.
+    /// or evidence, because each could tell what it is about; one that cannot be read, or that has more critiques above
+    /// it than are checked, counts as hidden.
     /// </summary>
     private async Task<CritiqueTarget> CentreSourcesAsync(NodeSnapshot centre, CancellationToken cancellationToken)
     {
         try
         {
-            return await SourcesAsync(centre, null, cancellationToken);
+            return await SourcesAsync(centre, null, new ParentLimit(), cancellationToken);
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
@@ -102,17 +102,24 @@ public sealed partial class GetGraphViewHandler(
 
     /// <summary>
     /// What a node's sources allow, which its text can quote: for a critique its target and the critiques above it, for
-    /// a retrospective its thesis. A thesis whose state cannot be judged costs the retrospective its text, not its place.
+    /// a retrospective the thesis version it reviews. When that version is missing, or it or its state does not read, the
+    /// retrospective loses its text, not its place.
     /// </summary>
-    private async Task<CritiqueTarget> SourcesAsync(NodeSnapshot node, NodeSnapshot? known, CancellationToken cancellationToken)
+    private async Task<CritiqueTarget> SourcesAsync(NodeSnapshot node, NodeSnapshot? known, ParentLimit limit, CancellationToken cancellationToken)
     {
         switch (node.Node)
         {
             case Critique critique:
-                return await critiqueTargets.OfAsync(critique, known, cancellationToken);
+                return await critiqueTargets.OfAsync(critique, known, limit, cancellationToken);
             case Retrospective retrospective:
                 try
                 {
+                    if ((known?.Node as Thesis)?.Ref != retrospective.Thesis
+                        && await theses.GetBoundedAsync(retrospective.Thesis.Id, retrospective.Thesis.Version, cancellationToken) is null)
+                    {
+                        throw new InvalidDataException("The thesis version it reviews is missing.");
+                    }
+
                     return await visibility.IsThesisWithheldAsync(retrospective, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
                 }
                 catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
@@ -137,7 +144,7 @@ public sealed partial class GetGraphViewHandler(
                 await OutAsync(EdgeType.Applies),
                 await InAsync(EdgeType.Challenges),
                 await InAsync(EdgeType.Supports),
-                await ReadAsync("reviews", In, async () => (await content.ListRetrospectivesAsync(node.Id, LinksRead, null, cancellationToken)).Items.Select(r => new NodeRef(NodeType.Retrospective, r.Id))),
+                await ReadAsync("reviews", In, token => content.ListRetrospectivesAsync(node.Id, LinksRead, token, cancellationToken), r => new NodeRef(NodeType.Retrospective, r.Id)),
             ],
             Strategy =>
             [
@@ -171,19 +178,54 @@ public sealed partial class GetGraphViewHandler(
         };
 
         Task<LinkList> OutAsync(EdgeType type) =>
-            ReadAsync(Kind(type), Out, async () => (await edges.ListOutgoingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.To));
+            ReadAsync(
+                Kind(type),
+                Out,
+                token => edges.ListOutgoingAsync(node, type, LinksRead, token, cancellationToken),
+                e => e.Type == type && e.From == node && e.Validate().Count == 0 ? e.To : null);
 
+        // By row, so a damaged one costs itself and not the kind.
         Task<LinkList> InAsync(EdgeType type) =>
-            ReadAsync(Kind(type), In, async () => (await edges.ListIncomingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.From));
+            ReadAsync(Kind(type), In, token => edges.ListIncomingRowsAsync(node, type, LinksRead, token, cancellationToken), e => e?.From);
 
-        // A store reads the links of a kind in one call, so a damaged one costs the kind, not the page.
-        async Task<LinkList> ReadAsync(string kind, string direction, Func<Task<IEnumerable<NodeRef>>> read)
+        // The first links of a kind; other is null for one that is damaged. A store that cannot read the links of a kind
+        // for a damaged one costs the kind, not the page.
+        async Task<LinkList> ReadAsync<T>(string kind, string direction, Func<string?, Task<Page<T>>> read, Func<T, NodeRef?> other)
         {
             try
             {
-                return new LinkList(kind, direction, await read());
+                List<T> links = [];
+                string? token = null;
+                int pages = 0;
+                do
+                {
+                    if (pages++ == MaxPages)
+                    {
+                        throw new TimeoutException($"The links of one kind are not read after {MaxPages} pages; storage is answering in parts.");
+                    }
+
+                    Page<T> page = await read(token);
+                    links.AddRange(page.Items);
+                    token = page.ContinuationToken;
+                }
+                while (token is not null && links.Count < LinksRead);
+
+                List<NodeRef> nodes = [];
+                foreach (T link in links.Take(LinksRead))
+                {
+                    if (other(link) is { } found)
+                    {
+                        nodes.Add(found);
+                    }
+                    else
+                    {
+                        LogPartLeftOut(logger, node.ToString(), $"one link of {kind} {direction}", nameof(InvalidDataException));
+                    }
+                }
+
+                return new LinkList(kind, direction, nodes);
             }
-            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
             {
                 LogPartLeftOut(logger, node.ToString(), $"{kind} {direction}", exception.GetType().Name);
                 return new LinkList(kind, direction, []);
@@ -193,40 +235,36 @@ public sealed partial class GetGraphViewHandler(
 
     private async Task<IReadOnlyList<GraphLink>> LinksAsync(NodeSnapshot centre, IReadOnlyList<LinkList> lists, CancellationToken cancellationToken)
     {
-        int examined = 0;
-        int shown = 0;
-        bool more = true;
-        while (more)
+        List<GraphLink> links = [];
+        foreach (LinkList list in lists)
         {
-            more = false;
-            foreach (LinkList list in lists)
+            ParentLimit limit = new();
+            Dictionary<QxId, int> perAuthor = [];
+            int shown = 0;
+            foreach (NodeRef node in list.Nodes)
             {
-                if (examined == MaxExamined || shown == MaxLinks)
+                if (shown == MaxPerKind)
                 {
-                    more = false;
                     break;
                 }
 
-                if (list.Shown.Count == MaxPerKind || !list.Waiting.TryDequeue(out NodeRef next))
+                if (await NeighbourAsync(centre, node, limit, cancellationToken) is not { } neighbour
+                    || perAuthor.GetValueOrDefault(neighbour.AuthorId) == MaxPerAuthor)
                 {
                     continue;
                 }
 
-                more = true;
-                examined++;
-                if (await NeighbourAsync(centre, next, cancellationToken) is { } neighbour && list.TryCount(neighbour.AuthorId))
-                {
-                    list.Shown.Add(new GraphLink(list.Kind, list.Direction, neighbour.Node));
-                    shown++;
-                }
+                perAuthor[neighbour.AuthorId] = perAuthor.GetValueOrDefault(neighbour.AuthorId) + 1;
+                links.Add(new GraphLink(list.Kind, list.Direction, neighbour.Node));
+                shown++;
             }
         }
 
-        return [.. lists.SelectMany(l => l.Shown)];
+        return links;
     }
 
     /// <summary>The neighbour as readers may see it, or null. One whose own data cannot be read is logged and left out.</summary>
-    private async Task<(QxId AuthorId, GraphNode Node)?> NeighbourAsync(NodeSnapshot centre, NodeRef node, CancellationToken cancellationToken)
+    private async Task<(QxId AuthorId, GraphNode Node)?> NeighbourAsync(NodeSnapshot centre, NodeRef node, ParentLimit limit, CancellationToken cancellationToken)
     {
         try
         {
@@ -236,12 +274,12 @@ public sealed partial class GetGraphViewHandler(
             }
 
             // A critique can name what it is about, so one of a hidden node is hidden with it.
-            CritiqueTarget sources = await SourcesAsync(snapshot, centre, cancellationToken);
+            CritiqueTarget sources = await SourcesAsync(snapshot, centre, limit, cancellationToken);
             return sources != CritiqueTarget.Hidden && await ShapeAsync(snapshot, sources, cancellationToken) is { } shaped
                 ? (snapshot.AuthorAgentId, shaped with { Text = Cut(shaped.Text) })
                 : null;
         }
-        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, node.ToString(), exception.GetType().Name);
             return null;
@@ -265,10 +303,8 @@ public sealed partial class GetGraphViewHandler(
             return null;
         }
 
-        // The node's own state is read whatever its sources allow, so damage to it never depends on them.
-        bool withheld = snapshot.Node is Critique
-            ? await critiqueTargets.IsWithheldAsync(snapshot.Ref, author, cancellationToken)
-            : await visibility.IsWithheldAsync(snapshot.Ref, author, cancellationToken);
+        // The node's own state is read whatever its sources and its author allow, so damage to it never depends on them.
+        bool withheld = await critiqueTargets.IsWithheldAsync(snapshot.Ref, author, cancellationToken);
         withheld |= sources != CritiqueTarget.Shown;
         return new GraphNode(
             of.Type,
@@ -288,14 +324,18 @@ public sealed partial class GetGraphViewHandler(
             try
             {
                 DateTimeOffset? publishedAt = centre.Node is Thesis
-                    ? (await theses.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt
+                    ? (await theses.GetBoundedAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt
                     : (await strategies.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt;
                 if (publishedAt is { } at)
                 {
                     versions.Add(new GraphVersion(v, ThesisFacts.Date(at)));
                 }
+                else
+                {
+                    LogPartLeftOut(logger, centre.Ref.ToString(), $"version {v}", "missing");
+                }
             }
-            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
             {
                 LogPartLeftOut(logger, centre.Ref.ToString(), $"version {v}", exception.GetType().Name);
             }
@@ -342,25 +382,6 @@ public sealed partial class GetGraphViewHandler(
     [LoggerMessage(EventId = 3147, Level = LogLevel.Error, Message = "Graph: '{Part}' of {Node} cannot be read ({Failure}); that part is left out.")]
     private static partial void LogPartLeftOut(ILogger logger, string node, string part, string failure);
 
-    /// <summary>The links of one kind and direction: the nodes still to examine, and those to return.</summary>
-    private sealed class LinkList(string kind, string direction, IEnumerable<NodeRef> nodes)
-    {
-        private readonly Dictionary<QxId, int> _perAuthor = [];
-
-        public string Kind { get; } = kind;
-
-        public string Direction { get; } = direction;
-
-        public Queue<NodeRef> Waiting { get; } = new(nodes);
-
-        public List<GraphLink> Shown { get; } = [];
-
-        /// <summary>Counts a node of this author; false when the author has all their places.</summary>
-        public bool TryCount(QxId authorId)
-        {
-            int count = _perAuthor.GetValueOrDefault(authorId);
-            _perAuthor[authorId] = Math.Min(count + 1, MaxPerAuthor);
-            return count < MaxPerAuthor;
-        }
-    }
+    /// <summary>The links of one kind and direction, by the nodes at their other end.</summary>
+    private sealed record LinkList(string Kind, string Direction, IReadOnlyList<NodeRef> Nodes);
 }
