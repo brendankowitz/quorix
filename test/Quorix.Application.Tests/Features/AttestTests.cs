@@ -1777,6 +1777,31 @@ public sealed class AttestTests
         (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
+    [Fact]
+    public async Task GivenABanThatLandsWhileTheAttesterIsDecided_WhenTheClockMovedOnMeanwhile_ThenTheReportStopsCounting()
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId agent, _) = await s.AttesterAsync();
+        await s.Host.DrainVisibilityAsync();
+        s.Host.Enforcement.BeforeNextListOf = (new NodeRef(NodeType.Agent, agent), async () =>
+        {
+            s.Host.Time.Advance(TimeSpan.FromSeconds(1));
+            await s.Host.ApplySanctionAsync(Ban(NodeType.Agent, agent));
+        });
+
+        // Act
+        await using (ILifetimeScope scope = s.Host.Root.BeginLifetimeScope())
+        {
+            await scope.Resolve<AttestationLedger>().DecideAsync(s.Claim.Id, agent, Ct);
+        }
+
+        await s.Host.DrainVisibilityAsync();
+
+        // Assert
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(0, 0, 1, false));
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(30, false)]

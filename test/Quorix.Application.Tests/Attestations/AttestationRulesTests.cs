@@ -288,9 +288,19 @@ public sealed class AttestationRulesTests
         string metric, string? unit, int? reported, int? official, int? officialTicksLater, AttestationStance stance) =>
         Should.Throw<InvalidDataException>(() => IsRight(metric, ClaimTest.At, Verdict.Supported, stance, official, reported, officialTicksLater, unit));
 
-    [Fact]
-    public void GivenAnEvent_WhenScored_ThenItsReportNeedsNoValue() =>
-        IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 1, null).ShouldBe(true);
+    [Theory]
+    [InlineData(AttestationStance.Confirm, true, true)]
+    [InlineData(AttestationStance.Dispute, false, false)]
+    public void GivenAnEvent_WhenScored_ThenItsReportNeedsNoValue(AttestationStance stance, bool occurred, bool right) =>
+        IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, stance, 1, null, occurred: occurred).ShouldBe(right);
+
+    [Theory]
+    [InlineData(AttestationStance.Confirm, null)]
+    [InlineData(AttestationStance.Dispute, null)]
+    [InlineData(AttestationStance.Confirm, false)]
+    [InlineData(AttestationStance.Dispute, true)]
+    public void GivenAnEventReportWithoutItsAnswerOrWithTheOppositeOne_WhenScored_ThenItFails(AttestationStance stance, bool? occurred) =>
+        Should.Throw<InvalidDataException>(() => IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, stance, 1, null, occurred: occurred));
 
     [Fact]
     public void GivenAReturn_WhenTheInstrumentHasAQuoteCurrency_ThenItIsStillCompared() =>
@@ -324,10 +334,10 @@ public sealed class AttestationRulesTests
 
     private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = "USD", string source = "test", string quoteCurrency = "", AttestedRange? range = null)
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal? official, decimal? reported, int? officialTicksLater = 0, string? unit = "USD", string source = "test", string quoteCurrency = "", AttestedRange? range = null, bool? occurred = null)
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
-        AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, null, By, unit, range, AttestationSourceKind.Other, "source", By);
+        AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, occurred, By, unit, range, AttestationSourceKind.Other, "source", By);
         ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, official is { } observed ? MetricValue.FromDecimal(observed) : null, ClaimVerification.ByResolver(source, "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
         return AttestationRules.IsRight(report, claim, resolution, quoteCurrency, AttestationOptions.Default);
     }
