@@ -56,6 +56,19 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
+    /// Closes the claim to new reports before <paramref name="verdict"/>, if official, is stored. So a report that is on its way
+    /// is stored before the verdict or refused, also when nothing follows the verdict; <see cref="CloseAsync"/> then has them scored.
+    /// </summary>
+    public async Task RefuseNewAsync(ClaimResolution verdict, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(verdict);
+        if (IsOfficial(verdict))
+        {
+            await attestations.CloseAsync(verdict.ClaimId, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// Closes the claim of an official verdict to new reports and, when it has any, marks and queues a walk that scores
     /// them (<see cref="ScoreAsync"/>). A report stored before the close is scored by that walk, and one after it is
     /// refused. The mark is what is owed: a walk that could not be queued is logged and left to the outbox sweep.

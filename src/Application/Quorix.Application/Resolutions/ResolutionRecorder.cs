@@ -16,7 +16,7 @@ namespace Quorix.Application.Resolutions;
 /// <summary>
 /// Records a claim's final verdict and brings the projections that count it in line: the author's track record, the
 /// author's record on the instrument (and the instrument's, while the author is shown), and the thesis's direction
-/// entry (a supported kill criterion closes the thesis). An official verdict also closes the claim to attestations and has
+/// entry (a supported kill criterion closes the thesis). An official verdict closes the claim to attestations before it is stored, and then has
 /// them scored (<see cref="AttestationLedger.CloseAsync"/>). Every step is idempotent, so the resolver's at-least-once
 /// delivery, a replay after a crash part way, or the rebuild job (<see cref="ApplyAsync"/>) counts each verdict exactly
 /// once: the stores keep one contribution row per claim in the same transaction as the counts, and apply only the
@@ -32,6 +32,10 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
     public async Task<bool> RecordAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(resolution);
+
+        // First, so that no report is accepted once the verdict is stored. A crash in between leaves the claim closed without
+        // a verdict until the resolver, which still has it on its schedule, runs again.
+        await attestations.RefuseNewAsync(resolution, cancellationToken);
         bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
 
         // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.
