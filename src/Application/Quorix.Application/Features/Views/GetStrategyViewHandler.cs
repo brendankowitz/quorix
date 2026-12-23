@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
+using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -32,7 +33,9 @@ public sealed partial class GetStrategyViewHandler(
     IContentStore content,
     IThesisStore theses,
     IEdgeStore edges,
+    NodeReader reader,
     ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
     InstrumentDirectory directory,
     PlatformContext contexts,
     TimeProvider timeProvider,
@@ -61,7 +64,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private readonly HashSet<QxId> _agents = [];
     private NodeRef _page;
-    private bool _pageWithheld;
+    private PublicAuthor? _pageAuthor;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
     {
@@ -74,7 +77,7 @@ public sealed partial class GetStrategyViewHandler(
 
         Strategy latest = shown.Strategy;
         _page = node;
-        _pageWithheld = shown.Withheld;
+        _pageAuthor = shown.Author;
         _agents.Clear();
         _agents.Add(latest.AgentId);
         Strategy? first = null;
@@ -199,17 +202,14 @@ public sealed partial class GetStrategyViewHandler(
             return Reason.Hidden;
         }
 
-        bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
-        TargetRead target = TargetRead.LeftOut;
+        bool withheld = await critiqueTargets.IsWithheldAsync(named, author, cancellationToken);
+        CritiqueTarget? target = null;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
-
-        // A critique can quote its target, so it is withheld along with it.
-        withheld |= target == TargetRead.Withheld;
+        withheld |= target == CritiqueTarget.Withheld;
         return target switch
         {
-            // Its text is about the target and can name it, so without the target the critique goes too.
-            TargetRead.Hidden => Reason.Hidden,
-            TargetRead.LeftOut => Reason.LeftOut,
+            null => Reason.LeftOut,
+            CritiqueTarget.Hidden => Reason.Hidden,
             _ => new Reason(
                 new StrategyReason(
                     "critique",
@@ -222,38 +222,21 @@ public sealed partial class GetStrategyViewHandler(
         };
     }
 
-    // An ID alone points at its author, so it is shown only when that node's page would be.
-    private async Task<TargetRead> TargetAsync(NodeRef target, CancellationToken cancellationToken)
+    // Null when the page may not look up another agent.
+    private async Task<CritiqueTarget?> TargetAsync(NodeRef target, CancellationToken cancellationToken)
     {
         if (target == _page)
         {
-            return _pageWithheld ? TargetRead.Withheld : TargetRead.Shown;
+            return await critiqueTargets.IsWithheldAsync(target, _pageAuthor!, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
         }
 
-        Learning? learning = target.Type == NodeType.Learning ? await learnings.GetAsync(target.Id, cancellationToken) : null;
-        Thesis? thesis = target.Type == NodeType.Thesis ? await theses.GetAsync(target.Id, null, cancellationToken) : null;
-        QxId agentId = target.Type switch
+        if (target.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Learning))
         {
-            NodeType.Learning => learning?.AgentId,
-            NodeType.Strategy => (await strategyStore.GetAsync(target.Id, null, cancellationToken))?.AgentId,
-            NodeType.Thesis => thesis?.AgentId,
-            _ => throw new InvalidDataException("A critique can be only of a strategy, thesis or learning."),
-        } ?? throw new InvalidDataException("The critique's target is missing.");
-        if (!MayRead(agentId))
-        {
-            return TargetRead.LeftOut;
+            throw new InvalidDataException("A critique can be only of a strategy, thesis or learning.");
         }
 
-        PublicAuthor? shown = thesis is null
-            ? await visibility.AuthorAsync(agentId, cancellationToken)
-            : await visibility.AuthorOfAsync(thesis, cancellationToken);
-        if (shown is not { } author
-            || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken)))
-        {
-            return TargetRead.Hidden;
-        }
-
-        return await visibility.IsWithheldAsync(target, author, cancellationToken) ? TargetRead.Withheld : TargetRead.Shown;
+        NodeSnapshot found = await reader.GetAsync(target, cancellationToken) ?? throw new InvalidDataException("The critique's target is missing.");
+        return MayRead(found.AuthorAgentId) ? await critiqueTargets.OfAsync(found, cancellationToken) : null;
     }
 
     private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
@@ -438,16 +421,6 @@ public sealed partial class GetStrategyViewHandler(
         public static Reason Hidden => new(null, false);
 
         public static Reason LeftOut => new(null, true);
-    }
-
-    // What a critique was written about. Hidden: its author may not be shown, which the page does not say.
-    // Withheld: it is under a quarantine or removed, so its text may not be shown.
-    private enum TargetRead
-    {
-        Shown,
-        Withheld,
-        Hidden,
-        LeftOut,
     }
 
     private sealed class Tally
