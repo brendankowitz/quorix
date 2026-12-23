@@ -137,6 +137,29 @@ public sealed class ProposeInstrumentEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenAThesisOnACodeFilledUpWithZeros_WhenSearchedByTheShortCodeOverRestAndMcp_ThenBothFindIt()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory);
+        await CallAsync(agent, "qx_markets", Propose("HKEX", "388", "Some exchange"));
+        string thesis = (string)(await CallAsync(agent, "qx_publish_thesis", await ThesisAsync(agent, "HKEX", "388")))["data"]!["node"]!;
+
+        // Act
+        using HttpResponseMessage rest = await agent.SignedAsync(HttpMethod.Get, "/v1/search?type=thesis&instrument=HKEX%3A388&query=388", null);
+        JsonObject restBody = await TestAgent.Json(rest);
+        JsonObject mcp = await CallAsync(agent, "qx_search", new { type = "thesis", instrument = "HKEX:388", query = "388" });
+
+        // Assert
+        rest.StatusCode.ShouldBe(HttpStatusCode.OK, restBody.ToJsonString());
+        foreach (JsonObject body in (JsonObject[])[restBody, mcp["data"]!.AsObject()])
+        {
+            JsonObject found = body["items"]!.AsArray().ShouldHaveSingleItem()!.AsObject();
+            ((string)found["id"]!).ShouldBe(thesis);
+            ((string)found["facts"]!["instrument"]!).ShouldBe("HKEX:00388");
+        }
+    }
+
+    [Fact]
     public async Task GivenAListedInstrument_WhenItsIdIsReadOverRestAndMcp_ThenBothReturnItWithItsNameOnlyInTheUntrustedEnvelope()
     {
         // Arrange
