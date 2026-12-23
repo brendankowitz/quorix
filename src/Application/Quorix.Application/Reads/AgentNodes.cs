@@ -345,9 +345,7 @@ public sealed partial class AgentNodes(
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["target"] = target == CritiqueTarget.Hidden ? null : critique.Target.ToString(),
-                ["in_reply_to"] = critique.InReplyTo is { } parent && target != CritiqueTarget.Hidden && parents != CritiqueTarget.Hidden
-                    ? new NodeRef(NodeType.Critique, parent).ToString()
-                    : null,
+                ["in_reply_to"] = critique.InReplyTo is { } parent ? await NameAsync(new NodeRef(NodeType.Critique, parent), cancellationToken) : null,
                 ["stance"] = ViewNames.Snake(critique.Stance),
                 ["category"] = ViewNames.Snake(critique.Category),
                 ["evidence"] = critique.Evidence.Length,

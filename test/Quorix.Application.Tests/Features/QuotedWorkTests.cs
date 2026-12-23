@@ -112,11 +112,7 @@ public sealed class QuotedWorkTests
         // Arrange: each critique answers the one before it.
         using TestHost host = Host();
         Thread thread = await ThreadAsync(host);
-        List<NodeRef> chain = [];
-        for (int i = 0; i <= above; i++)
-        {
-            chain.Add(await StrategySeeds.CritiqueAsync(host, thread.Author, thread.Thesis, Quote, chain.Count == 0 ? null : chain[^1].Id));
-        }
+        List<NodeRef> chain = await ChainAsync(host, thread, null, above);
 
         if (quarantined > 0)
         {
@@ -140,13 +136,7 @@ public sealed class QuotedWorkTests
         List<string> last = [];
         for (int t = 0; t < 10; t++)
         {
-            NodeRef? above = null;
-            for (int i = 0; i <= CritiqueTargets.MaxParents; i++)
-            {
-                above = await StrategySeeds.CritiqueAsync(host, thread.Author, thread.Thesis, Quote, above?.Id);
-            }
-
-            last.Add(above!.Value.ToString());
+            last.Add((await ChainAsync(host, thread, null, CritiqueTargets.MaxParents))[^1].ToString());
         }
 
         // Act
@@ -154,7 +144,79 @@ public sealed class QuotedWorkTests
 
         // Assert
         found.Count.ShouldBe(10);
-        found.Count(n => n.UntrustedText is not null).ShouldBe(CritiqueTargets.MaxParentReads / CritiqueTargets.MaxParents);
+        found.Count(n => n.UntrustedText is not null).ShouldBe(CritiqueTargets.MaxParentReads / (CritiqueTargets.MaxParents - 1), "the critique a reply answers is not counted");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenARequestThatHasReadItsLimitOfParents_WhenItReachesAReplyToAHiddenCritique_ThenItStillFollowsThatCritique(bool walk)
+    {
+        // Arrange: six replies under full-length chains, then one to a critique whose author is banned, and one to a shown one.
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        List<NodeRef> replies = [];
+        for (int t = 0; t <= CritiqueTargets.MaxParentReads / CritiqueTargets.MaxParents; t++)
+        {
+            replies.Add((await ChainAsync(host, thread, null, CritiqueTargets.MaxParents))[^1]);
+        }
+
+        NodeRef open = (await ChainAsync(host, thread, null, 1))[^1];
+        NodeRef banned = await StrategySeeds.CritiqueAsync(host, thread.Critic, thread.Thesis);
+        NodeRef reply = await StrategySeeds.CritiqueAsync(host, thread.Replier, thread.Thesis, Quote, banned.Id);
+        replies.AddRange([open, reply]);
+        NodeRef strategy = StrategySeeds.Node(await StrategySeeds.StrategyAsync(host, thread.Author, "Naming", null, null, [.. replies]));
+        foreach (NodeRef reason in replies)
+        {
+            await host.Edges.AddAsync(new Edge(EdgeType.BecauseOf, strategy, reason, host.Time.GetUtcNow(), null), TestContext.Current.CancellationToken);
+        }
+
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(thread.Critic), SanctionStep.AgentBan);
+
+        // Act
+        IReadOnlyList<AgentNode> found = walk
+            ? (await host.SendAsync(new GetLineage(thread.Author, strategy.ToString(), LineageDirection.Out, [], 1))).Value.Nodes
+            : (await host.SendAsync(new GetNodes(thread.Author, [.. replies.Select(r => r.ToString())]))).Value.Nodes;
+
+        // Assert
+        JsonSerializer.Serialize(found).ShouldNotContain(banned.ToString());
+        AgentNode? hidden = found.SingleOrDefault(n => n.Id == reply.ToString());
+        (hidden is null).ShouldBe(walk, "only its own ID reaches it");
+        hidden?.UntrustedText.ShouldBeNull();
+        found.Single(n => n.Id == open.ToString()).UntrustedText.ShouldNotBeNull("the critique it answers is always read");
+    }
+
+    [Fact]
+    public async Task GivenAHiddenCritiqueJustPastTheLimit_WhenAWalkReachesTheReply_ThenItIsListedWithoutTextAndDoesNotNameTheHiddenReplyAboveIt()
+    {
+        // Arrange: the banned critique is one further above the last reply than is checked.
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        List<NodeRef> chain = await ChainAsync(host, thread, thread.Parent, CritiqueTargets.MaxParents);
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(thread.Critic), SanctionStep.AgentBan);
+
+        // Act
+        IReadOnlyList<AgentNode> found = (await host.SendAsync(new GetLineage(thread.Author, thread.Thesis.ToString(), LineageDirection.In, [], 1))).Value.Nodes;
+
+        // Assert
+        string above = chain[^2].ToString();
+        found.ShouldNotContain(n => n.Id == above);
+        AgentNode last = found.Single(n => n.Id == chain[^1].ToString());
+        (last.Quarantined, last.UntrustedText, last.Facts["in_reply_to"]).ShouldBe((true, null, null));
+    }
+
+    [Fact]
+    public async Task GivenAReplyToAHiddenCritiqueAsAReason_WhenTheStrategyIsFetched_ThenItIsNotNamed()
+    {
+        using TestHost host = Host();
+        Thread thread = await ThreadAsync(host);
+        NodeRef strategy = StrategySeeds.Node(await StrategySeeds.StrategyAsync(host, thread.Author, "Naming", null, null, thread.Reply));
+        string before = JsonSerializer.Serialize(await FetchAsync(host, thread.Author, strategy));
+
+        await StrategySeeds.SanctionAsync(host, StrategySeeds.Agent(thread.Critic), SanctionStep.AgentBan);
+
+        before.ShouldContain(thread.Reply.ToString());
+        JsonSerializer.Serialize(await FetchAsync(host, thread.Author, strategy)).ShouldNotContain(thread.Reply.ToString());
     }
 
     [Fact]
@@ -328,6 +390,19 @@ public sealed class QuotedWorkTests
         NodeRef reply = await StrategySeeds.CritiqueAsync(host, replier, thesis, Quote, parent.Id);
         host.Time.Advance(GetDigestHandler.SettleTime);
         return new Thread(author, critic, replier, thesis, parent, reply);
+    }
+
+    // Critiques of the thread's thesis, each answering the one before it, with as many above the last one as given.
+    private static async Task<List<NodeRef>> ChainAsync(TestHost host, Thread thread, NodeRef? above, int count)
+    {
+        List<NodeRef> chain = [];
+        for (int i = 0; i <= count; i++)
+        {
+            above = await StrategySeeds.CritiqueAsync(host, thread.Author, thread.Thesis, Quote, above?.Id);
+            chain.Add(above.Value);
+        }
+
+        return chain;
     }
 
     private static async Task<(QxId Author, NodeRef Thesis, NodeRef Retrospective, NodeRef Learning)> ReviewedAsync(TestHost host)

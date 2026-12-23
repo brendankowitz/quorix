@@ -35,8 +35,9 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
     public const int MaxParents = 10;
 
     /// <summary>
-    /// The most parents one request reads that the caller did not supply. Replies checked after that are served without
-    /// their text, so naming many long threads cannot make one read unbounded.
+    /// The most critiques one request reads above the ones that replies answer directly, not counting those the caller
+    /// supplied. A reply that needs more is served without its text, so naming many long threads cannot make one read
+    /// unbounded. The critique a reply answers is always read, so a hidden one hides the reply whatever was read before.
     /// </summary>
     public const int MaxParentReads = 50;
 
@@ -78,7 +79,7 @@ public sealed class CritiqueTargets(NodeReader reader, IContentStore content, Re
                     return null;
                 }
 
-                if (_parentReads++ >= MaxParentReads)
+                if (above > 0 && _parentReads++ >= MaxParentReads)
                 {
                     return CritiqueTarget.Withheld;
                 }
