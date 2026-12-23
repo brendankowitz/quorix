@@ -65,15 +65,13 @@ public sealed partial class AttestationLedger(
 
     /// <summary>
     /// Closes the claim to new reports before <paramref name="verdict"/>, if official, is stored. So a report that is on its way
-    /// is stored before the verdict or refused, also when nothing follows the verdict; <see cref="CloseAsync"/> then has them scored.
+    /// is stored before the verdict or refused, also when nothing follows the verdict.
     /// </summary>
-    public async Task RefuseNewAsync(ClaimResolution verdict, CancellationToken cancellationToken)
+    /// <returns>True when the claim has reports to score (<see cref="OweScoresAsync"/>). No later report changes it.</returns>
+    public async Task<bool> RefuseNewAsync(ClaimResolution verdict, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verdict);
-        if (IsOfficial(verdict))
-        {
-            await attestations.CloseAsync(verdict.ClaimId, cancellationToken);
-        }
+        return IsOfficial(verdict) && await attestations.CloseAsync(verdict.ClaimId, cancellationToken);
     }
 
     /// <summary>
@@ -84,17 +82,23 @@ public sealed partial class AttestationLedger(
     public async Task CloseAsync(ClaimResolution verdict, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verdict);
-        if (IsOfficial(verdict) && await attestations.CloseAsync(verdict.ClaimId, cancellationToken))
+        if (await RefuseNewAsync(verdict, cancellationToken))
         {
-            VisibilityMark mark = await outbox.MarkAsync(new NodeRef(NodeType.Claim, verdict.ClaimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
-            try
-            {
-                await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
-            }
-            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                LogScoringNotQueued(logger, verdict.ClaimId, exception);
-            }
+            await OweScoresAsync(verdict.ClaimId, cancellationToken);
+        }
+    }
+
+    /// <summary>The second half of <see cref="CloseAsync"/>, for a claim already closed that has reports: marks and queues the walk that scores them.</summary>
+    public async Task OweScoresAsync(QxId claimId, CancellationToken cancellationToken)
+    {
+        VisibilityMark mark = await outbox.MarkAsync(new NodeRef(NodeType.Claim, claimId), null, true, timeProvider.GetUtcNow(), cancellationToken);
+        try
+        {
+            await queue.EnqueueAsync(new VisibilityWork(mark, true, null), null, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogScoringNotQueued(logger, claimId, exception);
         }
     }
 

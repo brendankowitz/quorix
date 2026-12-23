@@ -21,9 +21,6 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just before the next decision on an attester is stored.</summary>
     public Func<Task>? BeforeNextDecision { get; set; }
 
-    /// <summary>Runs once just before the next claim is closed.</summary>
-    public Func<Task>? BeforeNextClose { get; set; }
-
     /// <summary>Runs once just before the next correction is stored.</summary>
     public Func<Task>? BeforeNextCorrection { get; set; }
 
@@ -118,11 +115,13 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         return claimId == Undecidable ? null : await inner.DecideAsync(claimId, agentId, counted, generation, cancellationToken);
     }
 
-    public async Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)
+    /// <summary>How often a claim was closed.</summary>
+    public int Closes { get; private set; }
+
+    public Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken)
     {
-        (Func<Task>? before, BeforeNextClose) = (BeforeNextClose, null);
-        await (before?.Invoke() ?? Task.CompletedTask);
-        return await inner.CloseAsync(claimId, cancellationToken);
+        Closes++;
+        return inner.CloseAsync(claimId, cancellationToken);
     }
 
     public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) => inner.GetCountsAsync(claimId, cancellationToken);

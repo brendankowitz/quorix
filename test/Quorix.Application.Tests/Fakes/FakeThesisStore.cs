@@ -486,6 +486,9 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and returning an exception for a verdict, recording it throws that, as a storage fault would.</summary>
     public Func<ClaimResolution, Exception?>? RecordingFault { get; set; }
 
+    /// <summary>When set, the next verdict is stored and its caller then stopped, as by a crash.</summary>
+    public bool StopsAfterRecording { get; set; }
+
     private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> _chosen = [];
 
     public Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
@@ -531,6 +534,12 @@ internal sealed class FakeThesisStore : IThesisStore
                 && !Triggers.Any(t => t.Thesis == kept.Thesis && t.Trigger == RetroTrigger.KillCriterionMet))
             {
                 Triggers.Add(new RetrospectiveTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt, Clock.GetUtcNow()));
+            }
+
+            if (StopsAfterRecording)
+            {
+                StopsAfterRecording = false;
+                throw new TimeoutException();
             }
 
             return Task.FromResult(recorded);

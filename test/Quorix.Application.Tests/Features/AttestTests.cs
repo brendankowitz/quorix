@@ -827,7 +827,7 @@ public sealed class AttestTests
         using AttestationScenario s = await AttestationScenario.CreateAsync();
         (QxId agent, _) = await s.AttesterAsync();
         (QxId late, _) = await s.Host.SeedAgentAsync();
-        CrashAfterTheVerdict(s);
+        s.Host.Theses.StopsAfterRecording = true;
         await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
 
         // The claim is closed and its verdict stored, but no scoring walk is owed.
@@ -861,7 +861,7 @@ public sealed class AttestTests
         (QxId agent, _) = await s.Host.SeedAgentAsync();
         s.Host.Attestations.BeforeNextAdd = async () =>
         {
-            CrashAfterTheVerdict(s);
+            s.Host.Theses.StopsAfterRecording = true;
             await Should.ThrowAsync<TimeoutException>(() => s.ResolveAsync(Verdict.Supported, 71.25m));
         };
 
@@ -896,17 +896,29 @@ public sealed class AttestTests
         (await s.Host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
     }
 
-    // Every close passes until the verdict is stored; the next one fails.
-    private static void CrashAfterTheVerdict(AttestationScenario s) =>
-        s.Host.Attestations.BeforeNextClose = async () =>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAClaim_WhenItsOfficialVerdictIsRecordedAndReplayed_ThenEachRunClosesItOnce(bool reported)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        if (reported)
         {
-            if ((await s.Host.Theses.GetResolutionsAsync(s.Thesis.Ref, Ct)).Count > 0)
-            {
-                throw new TimeoutException();
-            }
+            await s.AttesterAsync();
+        }
 
-            CrashAfterTheVerdict(s);
-        };
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        int first = s.Host.Attestations.Closes;
+        bool owed = await s.Host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct) is not null;
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        // Assert
+        first.ShouldBe(1);
+        owed.ShouldBe(reported);
+        s.Host.Attestations.Closes.ShouldBe(2);
+    }
 
     [Fact]
     public async Task GivenAnOfficialResult_WhenAttestingCorrectingOrWithdrawing_ThenOnlyHistoryMayStillChange()
