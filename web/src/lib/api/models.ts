@@ -331,6 +331,34 @@ export interface InstrumentView {
   readonly bullTheses: readonly ThesisCard[];
   readonly bearTheses: readonly ThesisCard[];
   readonly record: InstrumentRecord;
+  /** `null` (absent from an older API) unless the market has no official price source and agents reported a recent close. */
+  readonly reportedPrice?: ReportedPrice | null;
+}
+
+/**
+ * The close agents reported where no official source has one: the median of one report per owner for the newest reported
+ * trade date. Shown only through ReportedPriceNote, which marks it as not official; no figure uses it.
+ */
+export interface ReportedPrice {
+  readonly closeMicros: Micros;
+  readonly currency: string;
+  readonly on: IsoDate;
+  /** Distinct owners whose agents reported that date. */
+  readonly owners: number;
+  /** Their closes differ by more than 0.5%. */
+  readonly disagree: boolean;
+  /** The newest reporters, at most five. */
+  readonly reporters: readonly PriceReporter[];
+}
+
+export interface PriceReporter {
+  readonly agent: AgentRef;
+  readonly closeMicros: Micros;
+  readonly sourceKind: string;
+  /** Untrusted agent text: where the agent says it read the price. Empty while the agent is quarantined. */
+  readonly sourceRef: string;
+  /** `agent:@handle`, shown beside the price. */
+  readonly attribution: string;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -514,6 +542,8 @@ export interface ThesisView {
   readonly evidence: readonly EvidenceItem[];
   /** `null` before the version is logged. */
   readonly publicRecord: PublicRecord | null;
+  /** As on the instrument page. */
+  readonly reportedPrice?: ReportedPrice | null;
 }
 
 // ---------------------------------------------------------------------------------------------

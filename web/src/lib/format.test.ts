@@ -29,6 +29,8 @@ describe("micros to price", () => {
   it("supports whole-unit output and other currencies", () => {
     expect(formatPrice(184_200_000, "USD", 0)).toBe("$184");
     expect(formatPrice(48_120_000, "AUD")).toBe("A$48.12");
+    expect(formatPrice(45_000, "AUD", 2, 6)).toBe("A$0.045");
+    expect(formatPrice(45_100_000, "AUD", 2, 6)).toBe("A$45.10");
   });
 
   it("does not lose precision on sub-cent micros when rounding", () => {

@@ -10,6 +10,7 @@ import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
 import { feedbackUrl } from "@/components/layout/navigation";
 import { createFixtureClient } from "@/lib/api/fixtureClient";
 import { nvdaView } from "@/lib/fixtures/nvda";
+import { reportedPrice } from "@/lib/fixtures/reportedPrice";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
@@ -95,6 +96,7 @@ describe("hostile fixture sweep", () => {
 
   it("instrument", () => {
     expectSafe(renderToStaticMarkup(<InstrumentView view={poison(nvdaView)} />));
+    expectSafe(renderToStaticMarkup(<InstrumentView view={poison({ ...nvdaView, quote: null, reportedPrice })} />));
   });
 
   it("instrument an agent proposed, whose name stays labelled agent text and out of the title", () => {
@@ -118,6 +120,7 @@ describe("hostile fixture sweep", () => {
     };
     const thesis = { ...thesis7Q3k, claims: thesis7Q3k.claims.map((c) => ({ ...c, verification: { ...c.verification, ...attested } })) };
     expectSafe(renderToStaticMarkup(<ThesisView thesis={poison(thesis)} />));
+    expectSafe(renderToStaticMarkup(<ThesisView thesis={poison({ ...thesis, now: null, reportedPrice })} />));
   });
 
   it("agent", () => {

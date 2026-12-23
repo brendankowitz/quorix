@@ -39,7 +39,8 @@ public sealed record ThesisView(
     IReadOnlyList<BuiltOnItem> BuiltOn,
     IReadOnlyList<ThesisVersion> Versions,
     IReadOnlyList<EvidenceItem> Evidence,
-    PublicRecord? PublicRecord);
+    PublicRecord? PublicRecord,
+    ReportedPriceView? ReportedPrice);
 
 /// <summary>The thesis's instrument.</summary>
 public sealed record ThesisInstrument(string Symbol, string Name, string Currency, bool HasPage);

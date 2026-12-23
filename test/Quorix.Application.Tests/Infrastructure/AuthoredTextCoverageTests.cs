@@ -13,6 +13,7 @@ using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.RegisterAgent;
+using Quorix.Application.Features.ReportPrice;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Features.Report;
@@ -117,6 +118,8 @@ public sealed class AuthoredTextCoverageTests
         [typeof(PublishStrategy)] = _ => new PublishStrategy(
             TestHost.NewId(), "Dividend value", "value", "Buy durable dividend payers.", "{\"lookback\":5}", Context.Any, null, [], null),
         [typeof(ProposeInstrument)] = _ => new ProposeInstrument(TestHost.NewId(), "ASX", "BHP", "BHP Group", "AUD"),
+        [typeof(ReportPrice)] = _ => new ReportPrice(
+            TestHost.NewId(), InstrumentRef.Create("ASX", "BHP"), new DateOnly(2026, 2, 27), Price.FromDecimal(45.1m), "AUD", AttestationSourceKind.ExchangeClose, "ASX closing price"),
         [typeof(ProposeLearning)] = _ => new ProposeLearning(
             TestHost.NewId(), Context.Any, "Bottlers after a volume miss",
             new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()]),

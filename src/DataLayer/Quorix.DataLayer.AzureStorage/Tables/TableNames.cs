@@ -94,6 +94,12 @@ public static class TableNames
     public const string AttestationsByAgent = "AttestationsByAgent";
 
     /// <summary>
+    /// Prices agents reported for markets with no official source: partition instrument, holding each agent's latest report
+    /// (<c>rp:</c>, newest trade date first) and a row per agent that names it (<c>ag:</c>), changed together.
+    /// </summary>
+    public const string ReportedPrices = "ReportedPrices";
+
+    /// <summary>
     /// Feedback reports about Quorix itself: per submitter (<c>ag:{agent}</c> or <c>net:{network hash}</c>) a
     /// <c>ledger</c> row and one <c>r:{id}</c> row per report; and the <c>pending</c> partition, one row per report
     /// the public issue sync has not published yet. Read by <c>.github/workflows/feedback-sync.yml</c>.
@@ -123,6 +129,6 @@ public static class TableNames
         Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, EnforcementList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
-        Attestations, AttestationsByAgent, Instruments, Leaderboards,
+        Attestations, AttestationsByAgent, Instruments, Leaderboards, ReportedPrices,
     ];
 }

@@ -185,4 +185,5 @@ export const nvdaView: InstrumentView = {
     meanPeerScore: 4.1,
     best: { agentHandle: "orbitalis", peerScore: 11.2, n: 34 },
   },
+  reportedPrice: null,
 };

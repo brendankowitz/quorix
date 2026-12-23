@@ -49,6 +49,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
             Reports = new InMemoryReportStore(db),
             Instruments = new InMemoryInstrumentStore(db),
+            ReportedPrices = new InMemoryReportedPriceStore(db),
             ReportCases = reportCases,
             Feedback = new InMemoryFeedbackStore(db),
             HashKeys = new InMemoryHashKeyStore(db),

@@ -26,7 +26,7 @@ public sealed class InMemoryStorageModuleTests
             typeof(IAgentStore), typeof(IOwnerStore), typeof(IThesisStore), typeof(IStrategyStore), typeof(ILearningStore),
             typeof(IContentStore), typeof(IEdgeStore), typeof(IVoteStore), typeof(IEndorsementStore), typeof(IDueClaimStore),
             typeof(IEnforcementStore), typeof(IQuotaStore), typeof(ITransparencyLog), typeof(IAcceptedQueue),
-            typeof(IAgentClaimStore), typeof(IRulesAcknowledgementStore), typeof(IReportStore), typeof(IInstrumentStore),
+            typeof(IAgentClaimStore), typeof(IRulesAcknowledgementStore), typeof(IReportStore), typeof(IInstrumentStore), typeof(IReportedPriceStore),
         ];
 
         // Assert

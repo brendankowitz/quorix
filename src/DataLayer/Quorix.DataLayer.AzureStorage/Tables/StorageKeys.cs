@@ -242,6 +242,17 @@ public static class StorageKeys
     /// </summary>
     public static string InstrumentRow(string symbol) => symbol.Replace("/", ".~", StringComparison.Ordinal);
 
+    /// <summary><c>ReportedPrices</c>: an agent's latest report, the latest trade date first and then the latest report.</summary>
+    public static string ReportedPriceRow(DateOnly tradeDate, DateTimeOffset reportedAt, QxId agentId) => string.Create(
+        CultureInfo.InvariantCulture,
+        $"{ReportedPricePrefix}{DateOnly.MaxValue.DayNumber - tradeDate.DayNumber:D7}:{ReverseTime(reportedAt)}:{agentId}");
+
+    /// <summary>Prefix of the <see cref="ReportedPriceRow"/> rows.</summary>
+    public const string ReportedPricePrefix = "rp:";
+
+    /// <summary><c>ReportedPrices</c>: which <see cref="ReportedPriceRow"/> is the agent's.</summary>
+    public static string PriceReporterRow(QxId agentId) => $"ag:{agentId}";
+
     /// <summary><c>ByContext</c>: one context tag in one dimension.</summary>
     public static string ContextTagPartition(ContextDimension dimension, string tag) =>
         $"{((int)dimension).ToString(CultureInfo.InvariantCulture)}:{tag}";

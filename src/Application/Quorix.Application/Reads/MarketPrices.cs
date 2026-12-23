@@ -17,6 +17,25 @@ public sealed class MarketPrices(MarketRegistry markets)
     /// <summary>True when the market has a price source whose licence allows prices to be shown.</summary>
     public bool CanDisplay(string market) => Source(market) is not null;
 
+    /// <summary>The oldest trade date, in days before the market's today, that a price report may be for and that is shown.</summary>
+    public const int MaxReportAgeDays = 7;
+
+    /// <summary>
+    /// True when the market has an official price source, whether or not its prices may be shown: agents then report none
+    /// for it, and those they reported before are not shown.
+    /// </summary>
+    public bool HasSource(string market) => markets.TryGet(market, out IMarketResolver? resolver) && resolver.PriceSource is not null;
+
+    /// <summary>
+    /// True for a trade date that is over and at most <see cref="MaxReportAgeDays"/> old, by the market's own time zone, or
+    /// by UTC for a market Quorix has no calendar for. Whether the market traded that day is not checked.
+    /// </summary>
+    public bool TakesReportsFor(string market, DateOnly tradeDate, DateTimeOffset now)
+    {
+        DateOnly today = markets.TryGet(market, out IMarketResolver? resolver) ? resolver.Calendar.LocalDate(now) : DateOnly.FromDateTime(now.UtcDateTime);
+        return tradeDate < today && tradeDate.DayNumber >= today.DayNumber - MaxReportAgeDays;
+    }
+
     /// <summary>
     /// The stamped entry's close, when the market's price source may show prices and is the source that supplied it
     /// (<see cref="DataSource.Supplied"/>, the rule claim values follow too); otherwise null, so a replacement source's

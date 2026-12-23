@@ -105,6 +105,8 @@ public sealed class StorageTables
 
     public TableClient Leaderboards => Get(TableNames.Leaderboards);
 
+    public TableClient ReportedPrices => Get(TableNames.ReportedPrices);
+
     /// <summary>The client for <paramref name="name"/> (one of <see cref="TableNames"/>) with the prefix applied.</summary>
     public TableClient Get(string name) => _service.GetTableClient(Prefix + name);
 

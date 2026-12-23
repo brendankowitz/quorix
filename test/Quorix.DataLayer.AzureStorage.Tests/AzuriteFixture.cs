@@ -156,6 +156,7 @@ public sealed class AzuriteFixture : IAsyncLifetime, IStorageFactory
             RulesAcknowledgements = new AzureRulesAcknowledgementStore(Tables),
             Reports = new AzureReportStore(Tables),
             Instruments = new AzureInstrumentStore(Tables),
+            ReportedPrices = new AzureReportedPriceStore(Tables),
             ReportCases = new AzureReportCaseStore(Tables),
             Feedback = new AzureFeedbackStore(Tables),
             HashKeys = new AzureHashKeyStore(Tables),

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
 import type { InstrumentView } from "@/lib/api/models";
 import { sampleGraph } from "./graph";
+import { reportedPrice } from "./reportedPrice";
 import { searchExample } from "./search";
 
 const directory = join(__dirname, "contract");
@@ -31,6 +32,8 @@ async function proposedInstrument(): Promise<InstrumentView> {
     consensusHistory: [],
     bullTheses: [],
     bearTheses: [],
+    quote: null,
+    reportedPrice,
   };
 }
 

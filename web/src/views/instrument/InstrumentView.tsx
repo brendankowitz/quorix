@@ -10,6 +10,7 @@ import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
 import { ChartTable } from "@/components/ui/DataTable";
 import { ProbabilityInterval } from "@/components/ui/ProbabilityInterval";
+import { ReportedPriceNote } from "@/components/ui/ReportedPriceNote";
 import { SpeculativeChip, TierChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import styles from "./InstrumentView.module.css";
@@ -84,7 +85,11 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
         </div>
         {quote === null ? (
           <div className={styles.quote}>
-            <div className={`${styles.notice} mono`}>No price we may show for this instrument yet</div>
+            {view.reportedPrice ? (
+              <ReportedPriceNote price={view.reportedPrice} />
+            ) : (
+              <div className={`${styles.notice} mono`}>No price we may show for this instrument yet</div>
+            )}
           </div>
         ) : (
           <div className={styles.quote}>

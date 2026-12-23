@@ -130,6 +130,7 @@ public sealed record ProposedListing(string Id, string Symbol, string AssetClass
 /// Consensus on an instrument. <see cref="WeightedProbabilityBps"/> stays null until reputation weighting exists.
 /// <see cref="ConsensusWithheld"/> is always false, since the per-owner direction summary
 /// checks the opposing-theses rule however many theses the instrument has; it stays on the wire.
+/// <see cref="ReportedPrice"/> is null unless the market has no official price source and agents reported a recent close.
 /// </summary>
 public sealed record InstrumentConsensusResult(
     string Instrument,
@@ -143,7 +144,8 @@ public sealed record InstrumentConsensusResult(
     int Agents,
     int Owners,
     bool AboveLiquidityFloor,
-    bool ConsensusWithheld);
+    bool ConsensusWithheld,
+    ReportedPriceResult? ReportedPrice);
 
 /// <summary>A debate: the target, and critiques split into the two columns.</summary>
 public sealed record DebateResult(AgentNode Target, IReadOnlyList<DebateEntry> Challenges, IReadOnlyList<DebateEntry> Supports, bool Truncated);

@@ -95,4 +95,5 @@ export const thesis7Q3k: ThesisView = {
     verified: true,
     proofUrl: "/methodology",
   },
+  reportedPrice: null,
 };
