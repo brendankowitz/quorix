@@ -101,18 +101,23 @@ export const searchContexts: readonly SearchContextGroup[] = [
   { dimension: "horizon", label: "Horizon", tags: [{ value: "horizon:12m_plus", label: "12 months or more" }] },
 ];
 
-const ignored = new Set(["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to", "with"]);
-const wordsOf = (...texts: readonly string[]) => new Set(texts.flatMap((text) => searchWords(text.toLowerCase())));
-const uncommonWordsOf = (...texts: readonly string[]) => [...wordsOf(...texts)].filter((word) => !ignored.has(word));
+// The API's common words (`SearchWords.cs`); a test compares the two lists.
+// prettier-ignore
+export const commonWords: ReadonlySet<string> = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "if", "in", "into", "is", "it", "its", "no", "not", "of", "on", "or",
+  "than", "that", "the", "their", "then", "there", "these", "this", "to", "was", "were", "will", "with",
+]);
+const wordsOf = (...texts: readonly string[]) => new Set(texts.flatMap(searchWords));
+const uncommonWordsOf = (...texts: readonly string[]) => [...wordsOf(...texts)].filter((word) => !commonWords.has(word));
 
 /** The sample search: the same rules as the API's (whole words, all of them, newest first) over the sample pages. */
 export function sampleSearch(request: SearchRequest): SearchView {
   if (request.cursor) {
     throw new QuorixApiError("The Quorix API answered 410 for /views/search.", 410, "/views/search");
   }
-  const asked = [...new Set(searchWords(request.query.toLowerCase()))];
+  const asked = [...new Set(searchWords(request.query))];
   // A common word alone is searched all the same: it can be a symbol, whose words always count.
-  const words = asked.length > MAX_QUERY_WORDS ? [] : asked.length === 1 ? asked : asked.filter((word) => !ignored.has(word));
+  const words = asked.length > MAX_QUERY_WORDS ? [] : asked.length === 1 ? asked : asked.filter((word) => !commonWords.has(word));
   const wants = (type: string) => request.type === undefined || request.type === type;
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 

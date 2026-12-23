@@ -10,7 +10,7 @@ export async function renderSearchPage(source: DataSource, basePath: SearchBaseP
     return <SearchStart basePath={basePath} />;
   }
   if (parsed.kind === "problem") {
-    return <SearchStart basePath={basePath} request={{ query: parsed.query }} problem={parsed.problem} />;
+    return <SearchStart basePath={basePath} request={parsed.request} problem={parsed.problem} />;
   }
 
   const { request } = parsed;
