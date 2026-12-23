@@ -134,13 +134,13 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         }
     }
 
-    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
                 $"attestations:{claimId}",
-                _db.Attestations.Where(a => a.Key.Claim == claimId).Select(a => (a.Key.Agent.ToString(), a.Value)),
+                _db.Attestations.Where(a => a.Key.Claim == claimId).Select(a => (a.Key.Agent.ToString(), new StoredAttestation(a.Key.Agent.ToString(), a.Value))),
                 limit,
                 continuationToken));
         }

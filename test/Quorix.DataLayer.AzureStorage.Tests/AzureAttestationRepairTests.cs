@@ -792,6 +792,166 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (await store.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(2, 2));
     }
 
+    [Theory]
+    [InlineData("source of the report")]
+    [InlineData("source of a correction")]
+    [InlineData("type of a value")]
+    [InlineData("report lost")]
+    [InlineData("keys")]
+    public async Task GivenAHistoryThatDoesNotRead_WhenTheClaimIsListed_ThenItIsNamedInItsPlaceAndThePagesGoOnPastIt(string damage)
+    {
+        // Arrange: three attesters in ID order; the second's history is damaged, or is joined by rows whose keys name no agent.
+        AzureAttestationStore store = new(fixture.Tables);
+        QxId[] agents = [.. Enumerable.Range(0, 3).Select(_ => Samples.NewId()).Order()];
+        Attestation report = await ReportedAsync(store);
+        QxId claim = Samples.NewId();
+        foreach (QxId agent in agents)
+        {
+            await AlsoReportedAsync(store, report with { ClaimId = claim, AgentId = agent });
+            (await store.TryCorrectAsync(claim, agent, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s"), Ct)).ShouldBe(AttestationWrite.Written);
+        }
+
+        TableClient table = fixture.Tables.Attestations;
+        string partition = claim.ToString();
+        string damaged = agents[1].ToString();
+        string[] unread = [damaged];
+        switch (damage)
+        {
+            case "source of the report":
+                await SpoilAsync(table, partition, damaged, "sr", null);
+                break;
+            case "source of a correction":
+                await SpoilAsync(table, partition, $"{damaged}:c:1", "sr", null);
+                break;
+            case "type of a value":
+                await SpoilAsync(table, partition, damaged, "ov", "one");
+                break;
+            case "report lost":
+                await table.DeleteEntityAsync(partition, damaged, ETag.All, Ct);
+                break;
+            default:
+                unread = ["0", $"{damaged}x"];
+                foreach (string key in unread)
+                {
+                    await table.AddEntityAsync(new TableEntity(partition, key), Ct);
+                }
+
+                break;
+        }
+
+        // Act: a page for each, and a bound on them.
+        List<StoredAttestation> read = [];
+        string? token = null;
+        do
+        {
+            (IReadOnlyList<StoredAttestation> page, token) = await store.ListAsync(claim, 1, token, Ct);
+            read.AddRange(page);
+        }
+        while (token is not null && read.Count < 10);
+
+        // Assert
+        token.ShouldBeNull();
+        read.Select(a => a.Agent).ShouldBe(damage == "keys" ? ["0", agents[0].ToString(), damaged, $"{damaged}x", agents[2].ToString()] : agents.Select(a => a.ToString()));
+        read.Where(a => a.Record is null).Select(a => a.Agent).ShouldBe(unread);
+        read.ShouldAllBe(a => a.Record == null ? a.Error!.EndsWith("Exception") : a.Error == null && a.Record.First.AgentId.ToString() == a.Agent && a.Record.Corrections.Length == 1);
+    }
+
+    [Theory]
+    [InlineData("stance", 1)]
+    [InlineData("stance", 50)]
+    [InlineData("owner", 1)]
+    [InlineData("report lost", 1)]
+    [InlineData("report lost", 50)]
+    public async Task GivenAHistoryThatDoesNotRead_WhenTheClaimIsRecounted_ThenItCountsByItsStateAndTheOthersAreRepaired(string damage, int limit)
+    {
+        // Arrange: three confirm and one withdrew; the history of the second does not read, and the counts are wrong.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        QxId damaged = Samples.NewId();
+        foreach (QxId agent in new[] { damaged, Samples.NewId(), Samples.NewId() })
+        {
+            await AlsoReportedAsync(store, report with { AgentId = agent, OwnerId = Samples.NewId() });
+            (await store.TryCorrectAsync(report.ClaimId, agent, 1, new AttestationCorrection(report.Report, report.AttestedAt, "s"), Ct)).ShouldBe(AttestationWrite.Written);
+        }
+
+        (await store.TryWithdrawAsync(report.ClaimId, report.AgentId, report.AttestedAt, "s", Ct)).ShouldBe(AttestationWrite.Written);
+        await SpoilHistoryAsync(report.ClaimId, damaged, damage);
+        await DamageAsync(report, "counts unreadable");
+
+        // Act
+        bool recounted = await store.RecountAsync(report.ClaimId, NeverAsked, Ct, limit);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(3, 0, 4, false));
+        await ChangeAsync(store, report, "report");
+        (await store.GetCountsAsync(report.ClaimId, Ct)).ShouldBe(new AttestationCounts(4, 0, 5, false), "the claim takes reports again");
+    }
+
+    [Fact]
+    public async Task GivenAHistoryAndAStateThatDoNotRead_WhenTheClaimIsRecounted_ThenNoCountIsMadeUp()
+    {
+        // Arrange
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation report = await ReportedAsync(store);
+        await SpoilHistoryAsync(report.ClaimId, report.AgentId, "stance");
+        await DamageAsync(report, "owner unreadable");
+        List<TableEntity> before = await RowsAsync(report.ClaimId);
+
+        // Act and assert
+        InvalidDataException refused = await Should.ThrowAsync<InvalidDataException>(() => store.RecountAsync(report.ClaimId, Counting, Ct));
+        refused.Message.ShouldContain(report.AgentId.ToString());
+        (await RowsAsync(report.ClaimId)).Select(r => r.ETag).ShouldBe(before.Select(r => r.ETag));
+    }
+
+    [Fact]
+    public async Task GivenListingRowsThatDoNotRead_WhenAnAgentsClaimsAreListed_ThenNoneIsMissing()
+    {
+        // Arrange: three claims; the second's row lost its claim, and a row whose key names none is between them.
+        AzureAttestationStore store = new(fixture.Tables);
+        QxId agent = Samples.NewId();
+        QxId[] claims = [Samples.NewId(), Samples.NewId(), Samples.NewId()];
+        DateTimeOffset at = new(2026, 9, 30, 21, 0, 0, TimeSpan.Zero);
+        for (int i = 0; i < claims.Length; i++)
+        {
+            await store.IndexAsync(agent, claims[i], at.AddSeconds(-i), Ct);
+        }
+
+        TableClient table = fixture.Tables.AttestationsByAgent;
+        string damaged = StorageKeys.AttestationByAgentRow(at.AddSeconds(-1), claims[1]);
+        await SpoilAsync(table, agent.ToString(), damaged, "i", "no claim");
+        await table.AddEntityAsync(new TableEntity(agent.ToString(), $"{damaged}:x") { ["i"] = claims[1].ToString() }, Ct);
+
+        // Act: a page for each row, and a bound on them.
+        List<QxId> read = [];
+        string? token = null;
+        int pages = 0;
+        do
+        {
+            (IReadOnlyList<QxId> page, token) = await store.ListByAgentAsync(agent, 1, token, Ct);
+            read.AddRange(page);
+        }
+        while (token is not null && ++pages < 10);
+
+        // Assert
+        token.ShouldBeNull();
+        read.ShouldBe(claims);
+    }
+
+    // Damages what a recount needs of the agent's history, as only something outside the store can.
+    private async Task SpoilHistoryAsync(QxId claim, QxId agent, string damage)
+    {
+        TableClient table = fixture.Tables.Attestations;
+        if (damage == "report lost")
+        {
+            (await table.DeleteEntityAsync(claim.ToString(), agent.ToString(), ETag.All, Ct)).Status.ShouldBe(204);
+        }
+        else
+        {
+            await SpoilAsync(table, claim.ToString(), agent.ToString(), damage == "stance" ? "st" : "ow", null);
+        }
+    }
+
     [Fact]
     public async Task GivenABanDecidedDuringARecount_WhenTheRecountEnds_ThenTheReportDoesNotCount()
     {

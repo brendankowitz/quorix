@@ -209,6 +209,38 @@ public sealed class AttestTests
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(3, 0, 3, false));
     }
 
+    [Theory]
+    [InlineData(AttestationStance.Confirm, 0)]
+    [InlineData(AttestationStance.Dispute, 1)]
+    public async Task GivenAPriceReportedInEuros_WhenTheInstrumentIsQuotedInDollarsAtTheResult_ThenOnlyAStanceThatDisagreesIsScored(AttestationStance stance, int scored)
+    {
+        // Arrange: the report was taken while the instrument was quoted in euros; the same number is then the official price in dollars.
+        static MarketCatalog Catalog(string currency) => new() { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, currency, 1)] };
+        TestHost host = new(b => b.RegisterInstance(Catalog("EUR")));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        AttestationInput report = (stance == AttestationStance.Confirm ? s.Confirming() : s.Disputing()) with { Unit = "EUR" };
+        (QxId agent, _) = await s.AttesterAsync(report);
+        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+        IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
+            host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), changed));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+
+        // Act: the walk after the change; then the walk before it, whose score the rebuild after it replaces.
+        (_, _, bool settled) = await changed.ScoreAsync(s.Claim.Id, 25, null, Ct);
+        AttestationAccuracy walked = await host.AttestationAccuracy.GetAsync(agent, Ct);
+        await s.SweepAsync();
+        AttestationAccuracy before = await host.AttestationAccuracy.GetAsync(agent, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        QxResult<JobRun> run = await rebuild.HandleAsync(new RebuildAggregates(), Ct);
+
+        // Assert
+        settled.ShouldBeTrue("a report that is neither right nor wrong is owed no score");
+        walked.ShouldBe(new AttestationAccuracy(scored, 0));
+        before.ShouldBe(new AttestationAccuracy(1, 1 - scored));
+        run.Value.Finished.ShouldBeTrue();
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(new AttestationAccuracy(scored, 0));
+    }
+
     private sealed class UsdFundamentals(bool enabled) : IFundamentalsSource
     {
         public DataSource Source => DataSource.SecEdgar;
@@ -966,6 +998,92 @@ public sealed class AttestTests
 
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(7, 0, 7, true));
         logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(27, 1)]
+    [InlineData(0, 25)]
+    public async Task GivenHistoriesThatDoNotRead_WhenTheClaimIsScored_ThenEveryOtherAttesterIsScoredAndTheWalkStaysOwed(int first, int count)
+    {
+        // Arrange: two pages of attesters; one history is damaged on the first or the last, or every one of the first.
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 28);
+        List<QxId> damaged = agents.GetRange(first, count);
+        host.Attestations.Unreadable.UnionWith(damaged);
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        int steps = await host.DrainVisibilityAsync();
+        List<QxId> unscored = await UnscoredAsync(host, agents);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct);
+        string[] logged = [.. logger.Entries.Where(e => e.EventId.Id == 3095).Select(e => e.Message)];
+        host.Attestations.Unreadable.Clear();
+        await s.SweepAsync();
+
+        // Assert
+        steps.ShouldBeLessThan(10, "a damaged history does not repeat the walk by itself");
+        unscored.ShouldBe(damaged);
+        owed.ShouldNotBeNull("the walk could not score everyone");
+        logged.Length.ShouldBe(count);
+        for (int i = 0; i < count; i++)
+        {
+            logged[i].ShouldContain(s.Claim.Id.ToString());
+            logged[i].ShouldContain(damaged[i].ToString());
+            logged[i].ShouldContain(nameof(InvalidDataException));
+        }
+
+        (await UnscoredAsync(host, agents)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the history was corrected, and the sweep ran the walk again");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task GivenHistoriesThatDoNotRead_WhenTheRebuildRuns_ThenEveryOtherAttesterIsScoredAndDecidedAndTheRunFinishes(int damaged)
+    {
+        // Arrange: pages of three attesters, whose scores and listings are gone; one history of the first page is damaged, or all of it.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+            b.RegisterInstance(new RebuildLimits(3, 500, 1_000));
+        });
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 7);
+        await host.ApplySanctionAsync(Ban(NodeType.Agent, agents[^1]));
+        host.Attestations.Unreadable.UnionWith(agents[..damaged]);
+        await host.Theses.TryRecordResolutionAsync(s.Resolution(Verdict.Supported, 71.25m), Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        bool finished = false;
+        for (int run = 0; run < 50 && !finished; run++)
+        {
+            finished = (await host.SendAsync(new RebuildAggregates())).Value.Finished;
+        }
+
+        // Assert
+        finished.ShouldBeTrue();
+        (await UnscoredAsync(host, agents)).ShouldBe(agents[..damaged]);
+        (await s.CountsAsync()).Confirm.ShouldBe(6, "the banned agent's report was decided, on a page after the damaged one");
+        logger.Entries.Last(e => e.EventId.Id == 3037).Message.ShouldContain(", 1 not settled");
+    }
+
+    private static async Task<List<QxId>> UnscoredAsync(TestHost host, List<QxId> agents)
+    {
+        List<QxId> none = [];
+        foreach (QxId agent in agents)
+        {
+            if ((await host.AttestationAccuracy.GetAsync(agent, Ct)).Scored == 0)
+            {
+                none.Add(agent);
+            }
+        }
+
+        return none;
     }
 
     [Fact]

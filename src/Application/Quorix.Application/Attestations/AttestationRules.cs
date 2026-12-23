@@ -54,26 +54,31 @@ public static class AttestationRules
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(quoteCurrency);
-        return claim.Metric == ClaimMetrics.Price && quoteCurrency.Length > 0 && report.Unit != quoteCurrency
-                ? QxError.Invalid([new ValidationError("unit", $"Send the price in {quoteCurrency}, the instrument's quote currency.")])
-            : IsFundamentals(claim) && officialCurrency is not null && report.Unit != officialCurrency
-                ? QxError.Invalid([new ValidationError("unit", $"Send the value in {officialCurrency}, the currency of the claim's official source, and the whole value, not thousands or millions.")])
-            : null;
+        return CountedIn(claim, quoteCurrency, officialCurrency) is not { } currency || report.Unit == currency ? null
+            : QxError.Invalid([new ValidationError("unit", claim.Metric == ClaimMetrics.Price
+                ? $"Send the price in {currency}, the instrument's quote currency."
+                : $"Send the value in {currency}, the currency of the claim's official source, and the whole value, not thousands or millions.")]);
     }
 
     /// <summary>
     /// Whether a first report agreed with the official verdict; null when the verdict decides nothing. A numeric report
     /// also needs its value within the metric's tolerance of the official one where both are of the same moment: always
     /// for a claim tested at its deadline, and for a touch claim when it was observed when the official value was. Values
-    /// of two different moments may both be right, so then the stance alone decides. A company's amount in another currency
-    /// than the official source's says nothing about its value, so a stance that agrees is then neither right nor wrong:
-    /// such a report was taken while no source for the claim was known.
+    /// of two different moments may both be right, so then the stance alone decides. An amount or a price in another currency
+    /// than the claim is counted in says nothing about its value, so a stance that agrees is then neither right nor wrong:
+    /// such a report was taken while no source for the claim was known, or the instrument was quoted in another currency.
     /// </summary>
-    public static bool? IsRight(AttestedReport report, Claim claim, ClaimResolution official, AttestationOptions options)
+    /// <param name="report">The report.</param>
+    /// <param name="claim">The claim.</param>
+    /// <param name="official">The official verdict.</param>
+    /// <param name="quoteCurrency">The instrument's quote currency as configured now, or empty when unknown.</param>
+    /// <param name="options">The tolerances.</param>
+    public static bool? IsRight(AttestedReport report, Claim claim, ClaimResolution official, string quoteCurrency, AttestationOptions options)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(official);
+        ArgumentNullException.ThrowIfNull(quoteCurrency);
         ArgumentNullException.ThrowIfNull(options);
         if (official.Verdict is not (Verdict.Supported or Verdict.Rejected))
         {
@@ -85,7 +90,7 @@ public static class AttestationRules
             return false;
         }
 
-        if (IsFundamentals(claim) && DataSource.Find(official.Verification.Attribution)?.Currency is { } currency && report.Unit != currency)
+        if (CountedIn(claim, quoteCurrency, DataSource.Find(official.Verification.Attribution)?.Currency) is { } currency && report.Unit != currency)
         {
             return null;
         }
@@ -103,6 +108,13 @@ public static class AttestationRules
             : size * options.PriceTolerance;
         return Math.Abs(value.ToDecimal() - observed.ToDecimal()) <= tolerance;
     }
+
+    // The currency of the claim's values: a price's is the instrument's, an amount's its official source's. Null when it is
+    // not known, and for a metric that has none.
+    private static string? CountedIn(Claim claim, string quoteCurrency, string? officialCurrency) =>
+        claim.Metric == ClaimMetrics.Price ? (quoteCurrency.Length > 0 ? quoteCurrency : null)
+        : IsFundamentals(claim) ? officialCurrency
+        : null;
 
     private static bool IsFundamentals(Claim claim) => FundamentalsMetrics.All.Contains(claim.Metric, StringComparer.Ordinal);
 

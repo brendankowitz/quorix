@@ -114,6 +114,22 @@ public sealed class AttestationDisclosureTests
     }
 
     [Fact]
+    public async Task GivenAReportThatDoesNotRead_WhenTheClaimIsRead_ThenTheOthersAreStillShown()
+    {
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        await AttestedAsync(s);
+        (QxId damaged, _) = await s.AttesterAsync();
+        (QxId caller, _) = await s.AttesterAsync();
+        s.Host.Attestations.Unreadable.Add(damaged);
+
+        JsonElement claim = await ClaimAsync(s, caller);
+        JsonElement own = await ClaimAsync(s, damaged);
+
+        Reports(claim).Length.ShouldBe(2, "the caller's own report and the one that reads");
+        own.GetProperty("Facts").GetProperty("attestations").GetProperty("reports").ValueKind.ShouldBe(JsonValueKind.Null, "a report that does not read opens nothing");
+    }
+
+    [Fact]
     public async Task GivenACallerThatWithdrew_WhenItReadsTheClaim_ThenItStillSeesTheReportsItCanNoLongerCopy()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();

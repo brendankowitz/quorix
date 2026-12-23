@@ -301,9 +301,10 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         string? token = null;
         for (int i = 0; i < 3; i++)
         {
-            Page<AttestationRecord> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
+            Page<StoredAttestation> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
             page.Items.Count.ShouldBeLessThanOrEqualTo(3);
-            read.AddRange(page.Items);
+            read.AddRange(page.Items.Select(a => a.Record.ShouldNotBeNull(a.Error)));
+            page.Items.ShouldAllBe(a => a.Agent == a.Record!.First.AgentId.ToString());
             token = page.ContinuationToken;
             if (token is null)
             {

@@ -307,7 +307,8 @@ public sealed partial class RebuildAggregatesHandler(
     private async Task<Position?> RebuildAttestationsAsync(Run run, Position at, IReadOnlyList<ClaimResolution> verdicts, CancellationToken cancellationToken)
     {
         QxId thesisId = QxId.Parse(at.Item!, null);
-        ImmutableArray<Claim> claims = (await theses.GetAsync(thesisId, at.Index, cancellationToken))?.Claims ?? [];
+        Thesis? version = await theses.GetAsync(thesisId, at.Index, cancellationToken);
+        ImmutableArray<Claim> claims = version?.Claims ?? [];
         DateTimeOffset now = timeProvider.GetUtcNow();
         while (at.InnerSkip < claims.Length)
         {
@@ -343,7 +344,7 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token, bool settled) = await attestations.RebuildAsync(claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(claim, version!.Instrument, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
                     at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }

@@ -36,6 +36,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>A claim whose histories list starts with an empty page that carries a token, as a store may answer.</summary>
     public QxId? EmptyFirstPageOf { get; set; }
 
+    /// <summary>The agents whose histories cannot be read, on any claim.</summary>
+    public HashSet<QxId> Unreadable { get; } = [];
+
     /// <summary>A claim whose counts cannot be corrected, as when other writes to it kept winning.</summary>
     public QxId? NeverRecounted { get; set; }
 
@@ -113,17 +116,22 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
 
     public Task<AttestationCounts> GetCountsAsync(QxId claimId, CancellationToken cancellationToken) => inner.GetCountsAsync(claimId, cancellationToken);
 
-    public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) => inner.GetAsync(claimId, agentId, cancellationToken);
+    public Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken) =>
+        Unreadable.Contains(agentId) ? throw new InvalidDataException("The history does not read.") : inner.GetAsync(claimId, agentId, cancellationToken);
 
     /// <summary>The most items each page of a claim's histories and each step of a recount could hold, in the order they were asked for.</summary>
     public List<int> PageLimits { get; } = [];
 
-    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         PageLimits.Add(limit);
-        return claimId == EmptyFirstPageOf && continuationToken is null
-            ? Task.FromResult(new Page<AttestationRecord>([], EmptyPageToken))
-            : inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
+        if (claimId == EmptyFirstPageOf && continuationToken is null)
+        {
+            return new Page<StoredAttestation>([], EmptyPageToken);
+        }
+
+        Page<StoredAttestation> page = await inner.ListAsync(claimId, limit, continuationToken == EmptyPageToken ? null : continuationToken, cancellationToken);
+        return page with { Items = [.. page.Items.Select(a => Unreadable.Contains(a.Record!.First.AgentId) ? new StoredAttestation(a.Agent, null, nameof(InvalidDataException)) : a)] };
     }
 
     public Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>

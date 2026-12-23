@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Microsoft.Extensions.Logging;
+
 using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
 using Quorix.Domain.Identifiers;
@@ -16,7 +18,8 @@ namespace Quorix.Application.Reads;
 /// and, once the claim is official or its window has closed, for everyone. Every read that shows a report goes through
 /// <see cref="ReportsAsync"/>. Scoped; caches the counts for the request.
 /// </summary>
-public sealed class PublicAttestations(IAttestationStore attestations, ReadVisibility visibility, AttestationOptions options, TimeProvider timeProvider)
+public sealed partial class PublicAttestations(
+    IAttestationStore attestations, ReadVisibility visibility, AttestationOptions options, TimeProvider timeProvider, ILogger<PublicAttestations> logger)
 {
     // Pages, short ones included, read for one claim's reports.
     private const int MaxPages = 5;
@@ -55,6 +58,7 @@ public sealed class PublicAttestations(IAttestationStore attestations, ReadVisib
     /// <paramref name="budget"/> has left, for itself and the <paramref name="claimsLeft"/> - 1 claims after it. A report
     /// whose agent may not be shown (banned), or that was filed under an owner that is banned now, whoever owns the agent
     /// since, is left out; it takes no place on the list, but it is one of the reports the budget lets a request look at.
+    /// A history that cannot be read is logged and treated the same way, the caller's own included.
     /// Histories are read a page at a time, each no larger than the places left, so what is not hidden is not read in vain.
     /// </summary>
     /// <param name="claim">The claim.</param>
@@ -70,7 +74,7 @@ public sealed class PublicAttestations(IAttestationStore attestations, ReadVisib
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(budget);
-        AttestationRecord? own = callerId is { } caller ? await attestations.GetAsync(claim.Id, caller, cancellationToken) : null;
+        AttestationRecord? own = callerId is { } caller ? await OwnAsync(claim.Id, caller, cancellationToken) : null;
         if (own is null && !ArePublic(claim, resolution))
         {
             return null;
@@ -87,12 +91,20 @@ public sealed class PublicAttestations(IAttestationStore attestations, ReadVisib
         int pages = 0;
         while ((pages == 0 || token is not null) && pages < MaxPages && budget.Room(limit - shown.Count) is > 0 and int room)
         {
-            Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, room, token, cancellationToken);
+            Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, room, token, cancellationToken);
             pages++;
             token = page.ContinuationToken;
-            foreach (AttestationRecord record in page.Items.Where(r => r.First.AgentId != callerId))
+            foreach (StoredAttestation stored in page.Items.Where(s => s.Agent != callerId?.ToString()))
             {
-                await LookAtAsync(record);
+                if (stored.Record is { } record)
+                {
+                    await LookAtAsync(record);
+                }
+                else
+                {
+                    LogUnreadable(logger, claim.Id, stored.Agent, stored.Error ?? "unknown");
+                    budget.Spend(false);
+                }
             }
         }
 
@@ -111,10 +123,26 @@ public sealed class PublicAttestations(IAttestationStore attestations, ReadVisib
         }
     }
 
+    private async Task<AttestationRecord?> OwnAsync(QxId claimId, QxId caller, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await attestations.GetAsync(claimId, caller, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogUnreadable(logger, claimId, caller.ToString(), exception.GetType().Name);
+            return null;
+        }
+    }
+
     // As learning evidence (LearningEvidenceReader): the agent's standing says nothing about an owner that no longer owns it.
     private async Task<PublicAuthor?> VisibleAuthorAsync(Attestation report, CancellationToken cancellationToken) =>
         await visibility.AuthorAsync(report.AgentId, cancellationToken) is { } author
         && (author.Agent.OwnerId == report.OwnerId || !await visibility.IsOwnerBannedAsync(report.OwnerId, cancellationToken))
             ? author
             : null;
+
+    [LoggerMessage(EventId = 3096, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is left out of the claim's reports.")]
+    private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);
 }

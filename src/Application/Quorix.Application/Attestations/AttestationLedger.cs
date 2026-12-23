@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Reads;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -24,6 +25,7 @@ public sealed partial class AttestationLedger(
     IVisibilityOutbox outbox,
     IVisibilityQueue queue,
     StandingReader standing,
+    InstrumentDirectory directory,
     AttestationOptions options,
     TimeProvider timeProvider,
     ILogger<AttestationLedger> logger)
@@ -77,30 +79,32 @@ public sealed partial class AttestationLedger(
 
     /// <summary>
     /// Scores a page of the claim's attesters against its official verdict. Returns the number read, the next page's token,
-    /// and whether every one is settled: an attester whose own score fails is logged and does not stop the others, but is
-    /// still owed its score. Nothing is scored, and no page follows, while the claim has no official verdict.
+    /// and whether every one is settled: an attester whose own score fails, or whose history does not read, is logged and does
+    /// not stop the others, but is still owed its score. Nothing is scored, and no page follows, while the claim has no official verdict.
     /// </summary>
     public async Task<(int Read, string? Next, bool Settled)> ScoreAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        Page<AttestationRecord> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
-        if (page.Items.Count == 0)
+        Page<StoredAttestation> page = await attestations.ListAsync(claimId, limit, continuationToken, cancellationToken);
+        List<AttestationRecord> records = Readable(claimId, page);
+        bool settled = records.Count == page.Items.Count;
+        if (records.Count == 0)
         {
-            // A page can be empty with more behind it.
-            return (0, page.ContinuationToken, true);
+            // A page can be empty, or hold no history that reads, with more behind it.
+            return (page.Items.Count, page.ContinuationToken, settled);
         }
 
-        VersionRef thesis = page.Items[0].First.Thesis;
+        VersionRef thesis = records[0].First.Thesis;
         ClaimResolution? verdict = (await theses.GetResolutionsAsync(thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == claimId);
-        Claim? claim = (await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken))?.Claims.FirstOrDefault(c => c.Id == claimId);
-        if (verdict is null || claim is null || !IsOfficial(verdict))
+        Thesis? version = await theses.GetAsync(thesis.Id, thesis.Version, cancellationToken);
+        Claim? claim = version?.Claims.FirstOrDefault(c => c.Id == claimId);
+        if (verdict is null || version is null || claim is null || !IsOfficial(verdict))
         {
             return (0, null, true);
         }
 
-        bool settled = true;
-        foreach (AttestationRecord record in page.Items)
+        foreach (AttestationRecord record in records)
         {
-            settled &= await ScoreOneAsync(record, claim, verdict, cancellationToken);
+            settled &= await ScoreOneAsync(record, claim, verdict, version.Instrument, cancellationToken);
         }
 
         return (page.Items.Count, page.ContinuationToken, settled);
@@ -125,29 +129,30 @@ public sealed partial class AttestationLedger(
     }
 
     /// <summary>
-    /// The aggregates rebuild's step for one page of a claim's attesters: lists the claim under each again, scores each for an
+    /// The aggregates rebuild's step for one page of the attesters of a claim on <paramref name="instrument"/>: lists the claim under each again, scores each for an
     /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
     /// decides each from its standing now. Returns the number read, the next page's token, and whether every one is settled:
-    /// one attester's own failure is logged and does not stop the others.
+    /// one attester's own failure, or a history that does not read, is logged and does not stop the others.
     /// </summary>
     /// <exception cref="DamagedAttestationsException">The claim's derived rows are damaged, so no attester of it can be decided.</exception>
-    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Claim claim, InstrumentRef instrument, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         bool official = verdict is not null && IsOfficial(verdict);
-        bool settled = true;
-        Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
-        foreach (AttestationRecord record in page.Items)
+        Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
+        List<AttestationRecord> records = Readable(claim.Id, page);
+        bool settled = records.Count == page.Items.Count;
+        foreach (AttestationRecord record in records)
         {
             // Under the time it was first listed with, so a listing that is there stays one row.
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
             if (official)
             {
-                settled &= await ScoreOneAsync(record, claim, verdict!, cancellationToken);
+                settled &= await ScoreOneAsync(record, claim, verdict!, instrument, cancellationToken);
             }
         }
 
-        foreach (AttestationRecord record in decide ? page.Items : [])
+        foreach (AttestationRecord record in decide ? records : [])
         {
             try
             {
@@ -170,15 +175,34 @@ public sealed partial class AttestationLedger(
         return verdict.Verdict != Verdict.Pending && verdict.Verification.Level == VerificationLevel.Official;
     }
 
-    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances as they are now,
+    // The histories of the page that read. Each other one is logged: nothing can be done for its attester until it is repaired.
+    private List<AttestationRecord> Readable(QxId claimId, Page<StoredAttestation> page)
+    {
+        List<AttestationRecord> records = [];
+        foreach (StoredAttestation stored in page.Items)
+        {
+            if (stored.Record is { } record)
+            {
+                records.Add(record);
+            }
+            else
+            {
+                LogUnreadable(logger, claimId, stored.Agent, stored.Error ?? "unknown");
+            }
+        }
+
+        return records;
+    }
+
+    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances and the quote currency as they are now,
     // which are the platform's rules and not stored with the verdict: after a change of one, the aggregates rebuild scores
     // every claim again, so all agents are measured alike, and until then older scores keep the old rule. False when this attester's own data
     // fails; a storage fault, which the next attester would meet too, is thrown.
-    private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
+    private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, InstrumentRef instrument, CancellationToken cancellationToken)
     {
         try
         {
-            if (AttestationRules.IsRight(record.First.Report, claim, verdict, options) is { } right)
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, directory.QuoteCurrency(instrument), options) is { } right)
             {
                 await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
             }
@@ -200,4 +224,7 @@ public sealed partial class AttestationLedger(
 
     [LoggerMessage(EventId = 3093, Level = LogLevel.Error, Message = "Aggregates rebuild: whether the attestation of agent {AgentId} to claim {ClaimId} counts could not be decided ({Error}); the other attesters are decided. Run the rebuild again.")]
     private static partial void LogNotDecided(ILogger logger, QxId claimId, QxId agentId, string error);
+
+    [LoggerMessage(EventId = 3095, Level = LogLevel.Error, Message = "The stored attestation of agent {AgentId} to claim {ClaimId} cannot be read ({Error}), so it is neither scored nor decided; the work goes on with the other attesters. No job repairs a report: correct its rows by hand, then run the aggregates rebuild.")]
+    private static partial void LogUnreadable(ILogger logger, QxId claimId, string agentId, string error);
 }
