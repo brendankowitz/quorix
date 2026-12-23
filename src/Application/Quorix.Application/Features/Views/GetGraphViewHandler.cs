@@ -16,7 +16,8 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.Views;
 
 /// <summary>
-/// One step of the graph: a node and the nodes its recorded links lead to, oldest link first. Every neighbour is loaded
+/// One step of the graph: a node and the nodes its recorded links lead to, in the order the store lists them: by
+/// the neighbour's type and ID. Every neighbour is loaded
 /// and its moderation read now, one at a time, because <see cref="ReadVisibility"/> is not thread-safe. The kinds of link
 /// take turns, so many links of one kind cannot use up the reads of the others.
 /// </summary>
@@ -84,7 +85,7 @@ public sealed partial class GetGraphViewHandler(
                 await OutAsync(EdgeType.Applies),
                 await InAsync(EdgeType.Challenges),
                 await InAsync(EdgeType.Supports),
-                new LinkList("reviews", In, (await content.ListRetrospectivesAsync(node.Id, LinksRead, null, cancellationToken)).Items.Select(r => new NodeRef(NodeType.Retrospective, r.Id))),
+                await ReadAsync("reviews", In, async () => (await content.ListRetrospectivesAsync(node.Id, LinksRead, null, cancellationToken)).Items.Select(r => new NodeRef(NodeType.Retrospective, r.Id))),
             ],
             Strategy =>
             [
@@ -117,11 +118,25 @@ public sealed partial class GetGraphViewHandler(
             _ => [],
         };
 
-        async Task<LinkList> OutAsync(EdgeType type) =>
-            new(Kind(type), Out, (await edges.ListOutgoingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.To));
+        Task<LinkList> OutAsync(EdgeType type) =>
+            ReadAsync(Kind(type), Out, async () => (await edges.ListOutgoingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.To));
 
-        async Task<LinkList> InAsync(EdgeType type) =>
-            new(Kind(type), In, (await edges.ListIncomingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.From));
+        Task<LinkList> InAsync(EdgeType type) =>
+            ReadAsync(Kind(type), In, async () => (await edges.ListIncomingAsync(node, type, LinksRead, null, cancellationToken)).Items.Select(e => e.From));
+
+        // A store reads the links of a kind in one call, so a damaged one costs the kind, not the page.
+        async Task<LinkList> ReadAsync(string kind, string direction, Func<Task<IEnumerable<NodeRef>>> read)
+        {
+            try
+            {
+                return new LinkList(kind, direction, await read());
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogPartLeftOut(logger, node.ToString(), $"{kind} {direction}", exception.GetType().Name);
+                return new LinkList(kind, direction, []);
+            }
+        }
     }
 
     private async Task<IReadOnlyList<GraphLink>> LinksAsync(IReadOnlyList<LinkList> lists, CancellationToken cancellationToken)
@@ -207,12 +222,19 @@ public sealed partial class GetGraphViewHandler(
         List<GraphVersion> versions = [];
         for (int v = latest; v >= Math.Max(1, latest - MaxVersions + 1); v--)
         {
-            DateTimeOffset? publishedAt = centre.Node is Thesis
-                ? (await theses.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt
-                : (await strategies.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt;
-            if (publishedAt is { } at)
+            try
             {
-                versions.Add(new GraphVersion(v, ThesisFacts.Date(at)));
+                DateTimeOffset? publishedAt = centre.Node is Thesis
+                    ? (await theses.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt
+                    : (await strategies.GetAsync(centre.Ref.Id, v, cancellationToken))?.PublishedAt;
+                if (publishedAt is { } at)
+                {
+                    versions.Add(new GraphVersion(v, ThesisFacts.Date(at)));
+                }
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogPartLeftOut(logger, centre.Ref.ToString(), $"version {v}", exception.GetType().Name);
             }
         }
 
@@ -260,6 +282,9 @@ public sealed partial class GetGraphViewHandler(
     // The kind of failure only: a message may hold the author's text.
     [LoggerMessage(EventId = 3146, Level = LogLevel.Error, Message = "Graph: {Node} cannot be read ({Failure}); it is left out.")]
     private static partial void LogLeftOut(ILogger logger, string node, string failure);
+
+    [LoggerMessage(EventId = 3147, Level = LogLevel.Error, Message = "Graph: '{Part}' of {Node} cannot be read ({Failure}); that part is left out.")]
+    private static partial void LogPartLeftOut(ILogger logger, string node, string part, string failure);
 
     /// <summary>The links of one kind and direction: the nodes still to examine, and those to return.</summary>
     private sealed class LinkList(string kind, string direction, IEnumerable<NodeRef> nodes)

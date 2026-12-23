@@ -199,8 +199,12 @@ The page at `/graph?node=` draws the answer as boxes and lines in SVG on the ser
 | Critique | its target, strategies changed because of it |
 | Retrospective | its thesis, the learnings that draw on it |
 
-A request reads the first 25 links of each kind (at most 6 reads) and loads at most 30 neighbours, up to 20 versions and 8 evidence nodes. The kinds take turns, so a flood of one kind cannot hide the others. Within one kind it can: the oldest 25 links are the only ones read, and hidden ones among them use up places.
+A request reads the first 25 links of each kind (at most 6 reads) and loads at most 30 neighbours, up to 20 versions and 8 evidence nodes. The kinds take turns, so a flood of one kind cannot hide the others. Within one kind it can: only the first 25 links are read, ordered by the neighbour's type and ID and not by the link's age, and hidden ones among them use up places.
 
-Each neighbour's author, their owner and any quarantine are read at that moment. The answer never says that a limit was reached, because that would also tell of hidden neighbours; readers are always told that there may be more. A neighbour whose own data is damaged is logged with its ID (event 3146) and left out. A storage fault fails the request.
+Each neighbour costs about 8 table reads when it is by another author. A strategy with 24 links and 20 versions measured 226 reads. The worst case is a thesis with 25 retrospectives, 30 neighbours to load, 20 versions and 8 evidence nodes: about 360.
+
+Each neighbour's author, their owner and any quarantine are read at that moment. The answer never says that a limit was reached, because that would also tell of hidden neighbours; readers are always told that there may be more. A neighbour whose own data is damaged is logged with its ID (event 3146) and left out. A damaged link or retrospective leaves out the links of its kind, and a damaged earlier version leaves out that version (event 3147). A storage fault fails the request.
+
+A critique always has a target, a retrospective a thesis and a thesis a strategy. When that link is missing, a reader can tell that the node it names is hidden or damaged, but not which.
 
 Not shown: endorsements, and links between theses that repeat or contradict each other, which nothing records yet. The platform does not detect clusters, so there is nothing to colour by.

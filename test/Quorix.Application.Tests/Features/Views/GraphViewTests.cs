@@ -45,10 +45,10 @@ public sealed class GraphViewTests
         // Act and assert
         (await LinksAsync(host, thesis)).ShouldBe(
         [
-            ("applies", "out", Node(original)), ("supports", "in", Node(onThesis)), ("reviews", "in", Node(supporting)), ("reviews", "in", Node(contradicting)),
+            ("applies", "out", Node(original)), ("supports", "in", Node(onThesis)), .. InIdOrder(Node(supporting), Node(contradicting)).Select(r => ("reviews", "in", r)),
         ]);
         (await LinksAsync(host, Node(original))).ShouldBe([("applies", "in", thesis), ("challenges", "in", Node(onOriginal)), ("forks", "in", Node(fork))]);
-        (await LinksAsync(host, Node(fork))).ShouldBe([("forks", "out", Node(original)), ("because_of", "out", Node(learning)), ("because_of", "out", Node(onOriginal))]);
+        (await LinksAsync(host, Node(fork))).ShouldBe([("forks", "out", Node(original)), .. InIdOrder(Node(learning), Node(onOriginal)).Select(r => ("because_of", "out", r))]);
         (await LinksAsync(host, Node(learning))).ShouldBe([("derived_from", "out", Node(supporting)), ("contradicted_by", "out", Node(contradicting)), ("because_of", "in", Node(fork))]);
         (await LinksAsync(host, Node(onOriginal))).ShouldBe([("challenges", "out", Node(original)), ("because_of", "in", Node(fork))]);
         (await LinksAsync(host, Node(supporting))).ShouldBe([("reviews", "out", thesis), ("derived_from", "in", Node(learning))]);
@@ -271,6 +271,92 @@ public sealed class GraphViewTests
     }
 
     [Theory]
+    [InlineData("links", true)]
+    [InlineData("links", false)]
+    [InlineData("reviews", true)]
+    [InlineData("reviews", false)]
+    [InlineData("version", true)]
+    [InlineData("version", false)]
+    public async Task GivenAPartOfTheCentreThatCannotBeRead_WhenItIsItsOwnFault_ThenOnlyThatPartIsLeftOutAndLogged(string part, bool ownFault)
+    {
+        // Arrange
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        await host.Strategies.PublishAsync(strategy.Revise(s => s with { Summary = "Revised." }, host.Time.GetUtcNow()), ContentHash.Of("2"u8), Ct);
+        NodeRef thesis = new(NodeType.Thesis, await seed.ThesisAsync(strategy));
+        await seed.RetrospectiveAsync(thesis.Id);
+        NodeRef centre = part == "reviews" ? thesis : Node(strategy);
+        await seed.CritiqueAsync(centre, Stance.Challenges);
+        await seed.CritiqueAsync(centre, Stance.Supports);
+        GraphView whole = await ViewAsync(host, centre);
+        Exception failure = ownFault ? new InvalidDataException("Authored text.") : new IOException("Storage is away.");
+        string named;
+        switch (part)
+        {
+            case "links":
+                host.Edges.FailListOf = (EdgeType.Challenges, failure);
+                named = "challenges in";
+                break;
+            case "reviews":
+                host.Content.FailListingRetrospectives = failure;
+                named = "reviews in";
+                break;
+            default:
+                host.Strategies.FailVersion = (strategy.Id, 1, failure);
+                named = "version 1";
+                break;
+        }
+
+        // Act and assert
+        if (!ownFault)
+        {
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(centre.ToString())));
+            return;
+        }
+
+        GraphView view = await ViewAsync(host, centre);
+        view.Links.ShouldBe(whole.Links.Where(l => $"{l.Kind} {l.Direction}" != named));
+        view.Versions.ShouldBe(whole.Versions.Where(v => $"version {v.Version}" != named));
+        (view.Links.Count + view.Versions.Count).ShouldBe(whole.Links.Count + whole.Versions.Count - 1);
+        (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, id.Id).ShouldBe((LogLevel.Error, 3147));
+        message.ShouldContain(centre.ToString());
+        message.ShouldContain(named);
+        message.ShouldNotContain("Authored");
+        logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenALearningFiledUnderAFormerOwner_WhenThatOwnerIsBanned_ThenItIsNeitherCentreNorNeighbour(bool banned)
+    {
+        // Arrange: the learning's author now belongs to an owner in good standing.
+        using TestHost host = new();
+        (QxId other, QxId otherOwner) = await host.SeedAgentAsync();
+        (QxId agentId, QxId formerOwner) = await host.SeedAgentAsync();
+        Retrospective retrospective = await new Seed(host, other, otherOwner).RetrospectiveAsync(TestHost.NewId());
+        Learning learning = await new Seed(host, agentId, formerOwner).LearningAsync(retrospective);
+        QxId laterOwner = TestHost.NewId();
+        await host.Owners.CreateAsync(new Owner(laterOwner, "Later owner", IdentityVerified: false, host.Time.GetUtcNow()), Ct);
+        Versioned<Agent> agent = (await host.Agents.GetAsync(agentId, Ct))!;
+        (await host.Agents.UpdateAsync(agent.Value.WithOwner(laterOwner, host.Time.GetUtcNow()), agent.Version, Ct)).Status.ShouldBe(ConditionalWriteStatus.Updated);
+
+        // Act
+        if (banned)
+        {
+            await SanctionAsync(host, new NodeRef(NodeType.Owner, formerOwner), SanctionStep.OwnerBan);
+        }
+
+        // Assert
+        (await host.SendAsync(new GetGraphView(Node(learning).ToString()))).IsSuccess.ShouldBe(!banned);
+        (await ViewAsync(host, Node(retrospective))).Links.Any(l => l.Node.Id == Node(learning).ToString()).ShouldBe(!banned);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("nonsense")]
     [InlineData("agent")]
@@ -291,6 +377,9 @@ public sealed class GraphViewTests
     private static NodeRef Node(Retrospective retrospective) => new(NodeType.Retrospective, retrospective.Id);
 
     private static NodeRef Node(Learning learning) => new(NodeType.Learning, learning.Id);
+
+    // The stores order the links of one kind by the other end's reference, whichever was recorded first.
+    private static IEnumerable<NodeRef> InIdOrder(params NodeRef[] nodes) => nodes.OrderBy(n => n.ToString(), StringComparer.Ordinal);
 
     private static string Json(GraphView view) => JsonSerializer.Serialize(view);
 

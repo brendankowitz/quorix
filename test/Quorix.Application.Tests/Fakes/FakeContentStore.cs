@@ -148,9 +148,17 @@ internal sealed class FakeContentStore : IContentStore
         }
     }
 
+    /// <summary>When set, listing a thesis's retrospectives fails, as a list naming a damaged one does.</summary>
+    public Exception? FailListingRetrospectives { get; set; }
+
     // Paged as the stores page: in key order, the token naming the last item returned.
     public Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (FailListingRetrospectives is { } failure)
+        {
+            throw failure;
+        }
+
         List<Retrospective> matches = [.. Retrospectives
             .Where(r => r.Thesis.Id == thesisId && (continuationToken is null || string.CompareOrdinal(r.Id.ToString(), continuationToken) > 0))
             .OrderBy(r => r.Id.ToString(), StringComparer.Ordinal)];

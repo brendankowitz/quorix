@@ -36,6 +36,9 @@ internal sealed class FakeStrategyStore : IStrategyStore
     /// <summary>When set, reading this strategy throws the exception.</summary>
     public (QxId Strategy, Exception Failure)? FailReadOf { get; set; }
 
+    /// <summary>When set, reading this version by its number fails; the latest one still reads.</summary>
+    public (QxId Strategy, int Version, Exception Failure)? FailVersion { get; set; }
+
     public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
@@ -58,6 +61,11 @@ internal sealed class FakeStrategyStore : IStrategyStore
         if (FailReadOf is { } fail && fail.Strategy == strategyId)
         {
             throw fail.Failure;
+        }
+
+        if (FailVersion is { } damaged && damaged.Strategy == strategyId && damaged.Version == version)
+        {
+            throw damaged.Failure;
         }
 
         lock (_gate)
