@@ -438,6 +438,12 @@ public sealed partial class GetEnforcementViewHandler(
             }
             while (token is not null);
 
+            // A damaged row under this subject that names another: its appeal state must not count for this one.
+            if (history.Any(r => r.Action.Subject != subject))
+            {
+                throw new InvalidDataException($"The enforcement history of {subject} holds an action against another subject.");
+            }
+
             // Without the link it follows, a decision would be lost and its action counted as not appealed. Known only now that
             // the history is whole; a link recorded this week is there, though it does not count yet.
             if (history.Any(r => r.Action.Supersedes is { } earlier && !stored.Contains(earlier)))

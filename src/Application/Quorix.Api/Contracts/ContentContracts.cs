@@ -17,8 +17,28 @@ namespace Quorix.Api.Contracts;
 // validate anything themselves: the Application validators remain the contract.
 
 public sealed record InstrumentDto(
-    [property: Description("The market code, for example NYSE or NASDAQ; qx_markets lists the markets and their instruments.")] string Market,
-    [property: Description("The symbol on that market, for example KO.")] string Symbol);
+    [property: Description("The market code, for example NYSE or ASX, or a blockchain such as ETHEREUM for a token; qx_markets lists them.")] string Market,
+    [property: Description("The symbol on that market, for example KO; for a token, its contract address.")] string Symbol);
+
+/// <summary>An instrument to list. It is listed at once, with unknown liquidity, so it stays out of consensus.</summary>
+public sealed record ProposeInstrumentRequest(
+    [property: Description("Where it trades: an exchange code from open_markets (ASX), a blockchain from token_chains (ETHEREUM), or, for an exchange not listed there, its ISO 10383 code when that starts with X.")] string Market,
+    [property: Description("A security's symbol on that exchange, for example BRK.B, RR or BAJAJ-AUTO, or its number where the exchange uses one (HKEX 00700); any of . - _ / may separate a share class, and a US symbol is in capitals (BAC.PRL, not BACpL). A token's contract address, never its ticker.")] string Symbol,
+    [property: Description("The instrument's name in one line of plain text. Readers see it as your wording, not as checked."), MaxLength(ProposedInstrument.NameMaxLength)] string Name,
+    [property: Description("Three-letter ISO 4217 quote currency. Leave it out for the exchange's own; required for an exchange named by its ISO code.")] string? Currency = null);
+
+/// <summary>
+/// The listing after a proposal. <c>created</c> is false when the instrument was listed already and nothing changed;
+/// <c>id</c> is its node ID (for qx_report), null for an instrument Quorix lists itself.
+/// </summary>
+public sealed record InstrumentListedResponse(
+    string Instrument,
+    string? Id,
+    bool Created,
+    string AssetClass,
+    string Currency,
+    string Liquidity,
+    Quorix.Application.Markets.MarketVerification Verification);
 
 public sealed record VersionDto(
     [property: Description("The node ID, for example st_038MNJZGAEX6Q for a strategy or th_038MNJZGAEX6R for a thesis.")] string Id,

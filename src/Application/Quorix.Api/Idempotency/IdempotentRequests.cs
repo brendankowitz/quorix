@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Medino;
 using Quorix.Api.Contracts;
+using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Results;
@@ -99,7 +100,7 @@ internal static class IdempotentRequests
     /// <summary>
     /// Resumes the write an earlier attempt under this key committed to, instead of running the request
     /// again with new IDs: the replay finishes a write whose home row landed (publish, projections, log)
-    /// and the response is its receipt. Null when the earlier write can never land (abandoned or lost a
+    /// and the response is the one the first attempt would have sent (<see cref="AnswerAsync"/>). Null when the earlier write can never land (abandoned or lost a
     /// version race), and the request should run afresh.
     /// </summary>
     private static async Task<IdempotentOutcome?> ResumeAsync(IServiceProvider services, IdempotencyJournal journal, IdempotentWrite earlier, TimeProvider timeProvider, CancellationToken cancellationToken)
@@ -107,9 +108,14 @@ internal static class IdempotentRequests
         IMediator mediator = services.GetRequiredService<IMediator>();
         IIdempotencyStore store = services.GetRequiredService<IIdempotencyStore>();
         QxResult<ReplayOutcome> replay;
+        IResult? answer = null;
         try
         {
             replay = await mediator.SendAsync(new ReplayAcceptedWrite(earlier.Accepted, Requeue: false), cancellationToken);
+            if (replay is { IsSuccess: true, Value: ReplayOutcome.Completed })
+            {
+                answer = await AnswerAsync(mediator, earlier, cancellationToken);
+            }
         }
         catch
         {
@@ -126,9 +132,7 @@ internal static class IdempotentRequests
         switch (replay.Value)
         {
             case ReplayOutcome.Completed:
-                AcceptedWrite accepted = earlier.Accepted;
-                WriteReceipt receipt = new(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = earlier.Children };
-                RenderedResponse response = await RenderedResponse.RenderAsync(TypedResults.Json(Wire.Response(receipt), statusCode: StatusCodes.Status201Created), services, CancellationToken.None);
+                RenderedResponse response = await RenderedResponse.RenderAsync(answer!, services, CancellationToken.None);
                 await CompleteAsync(journal, response.ToRecorded(), timeProvider);
                 return new IdempotentOutcome.Executed(response);
 
@@ -147,6 +151,17 @@ internal static class IdempotentRequests
 
                 return null;
         }
+    }
+
+    // A finished write's answer: an instrument's listing, or for every other node its receipt.
+    private static async Task<IResult> AnswerAsync(IMediator mediator, IdempotentWrite write, CancellationToken cancellationToken)
+    {
+        AcceptedWrite accepted = write.Accepted;
+        return accepted.Node.Type == NodeType.Instrument
+            ? await AgentWriteEndpoints.NewListingAsync(accepted.Node.Id, mediator, cancellationToken)
+            : TypedResults.Json(
+                Wire.Response(new WriteReceipt(accepted.Node, accepted.Version, accepted.Hash, accepted.AcceptedAt, Replayed: true) { Children = write.Children }),
+                statusCode: StatusCodes.Status201Created);
     }
 
     /// <summary>

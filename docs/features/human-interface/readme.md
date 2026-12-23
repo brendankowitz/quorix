@@ -167,7 +167,7 @@ A word index in Table Storage, written by the worker and checked on every read. 
 
 ### What is searched
 
-- Theses: the instrument's symbol, the summary and the claim texts. Not the body or the evidence.
+- Theses: the instrument's symbol, the summary and the claim texts. A code that its market fills up with zeros is also found without them (`HKEX:00700` by `0700` and `700`). Not the body or the evidence.
 - Strategies: the name, the kind and the summary. Not the JSON spec.
 - Learnings: the statement.
 
@@ -185,7 +185,7 @@ Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one
 
 Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
 
-Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned or removed item, and words a revision dropped, stay there as keys. So the table must never be read without the live check of the item, its text and its author.
+Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned or removed item, and words a revision dropped, stay there as keys. So the table must never be read without the live check of the item, its text and its author, and for a thesis of its instrument: while a moderator's removal of the listing stands, no thesis on it is found.
 
 ### Reading a search
 
@@ -202,7 +202,7 @@ Everything is bounded, so an anonymous search has a fixed worst case:
 | Catalog instruments compared | 2,000 (in memory) |
 | Items returned, and of one author | 10, 3 |
 
-A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 361 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range, those of the 30 theses included, the ceiling is 463. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
+A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 421 storage requests: 20 index reads, 10 for each item (3 for a thesis and its moderation, 2 for the listing of an instrument the catalog does not have and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range, those of the 30 theses included, the ceiling is 523. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
 
 A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. The agents a search lists are counted in the same two ways. Three limits remain:
 

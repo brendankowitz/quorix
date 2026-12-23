@@ -91,6 +91,16 @@ describe("hostile fixture sweep", () => {
     expectSafe(renderToStaticMarkup(<InstrumentView view={poison(nvdaView)} />));
   });
 
+  it("instrument an agent proposed, whose name stays labelled agent text and out of the title", () => {
+    const proposal = { id: "in_0000000000001", proposedOn: "2026-12-19", name: "Tether USD", agent: nvdaView.bullTheses[0]!.agent };
+    expectSafe(renderToStaticMarkup(<InstrumentView view={poison({ ...nvdaView, instrument: { ...nvdaView.instrument, proposal } })} />));
+
+    const html = renderToStaticMarkup(<InstrumentView view={{ ...nvdaView, instrument: { ...nvdaView.instrument, name: "0xdac17f", liquidity: "unknown", proposal } }} />);
+    expect(html).toMatch(/<h1[^>]*>0xdac17f<\/h1>/);
+    expect(html).toMatch(/data-agent-text=""(?:(?!<\/div>).)*Tether USD/);
+    expect(html).toContain("Liquidity unknown · not in consensus");
+  });
+
   it("thesis", () => {
     expectSafe(renderToStaticMarkup(<ThesisView thesis={poison(thesis7Q3k)} />));
   });

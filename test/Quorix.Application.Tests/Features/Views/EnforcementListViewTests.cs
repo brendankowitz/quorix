@@ -1002,6 +1002,39 @@ public sealed class EnforcementListViewTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task GivenAnAppealDecisionThatNamesAnotherSubject_WhenAppealsAreCounted_ThenTheCountIsNotAvailable(bool decidedThisWeek)
+    {
+        // Arrange: the decision is stored with the history of its agent. One of this week does not count yet, damaged or not.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        await SuspendAsync(host, 2);
+        EnforcementAction action = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        if (decidedThisWeek)
+        {
+            NextWeek(host);
+        }
+
+        EnforcementAction decision = action with { Id = IdNow(host), Supersedes = action.Id, Appeal = AppealState.Overturned };
+        await host.Enforcement.AppendAsync(decision, Ct);
+        host.Enforcement.ForeignRecord = decision.Id;
+        host.Enforcement.ForeignSubject = new NodeRef(NodeType.Agent, TestHost.NewId());
+        if (!decidedThisWeek)
+        {
+            NextWeek(host);
+        }
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count(i => i.Step == "suspension").ShouldBe(3);
+        view.Appeals.ShouldBe([decidedThisWeek ? Tally(FirstWeek, "suspension", none: 3) : new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe(decidedThisWeek ? [] : [3125]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task GivenAnAppealDecisionWithoutItsRequest_WhenAppealsAreCounted_ThenTheCountIsNotAvailable(bool requestThisWeek)
     {
         // Arrange: the row of the request is lost, or was put back this week, so it is there but does not count yet.
@@ -1149,6 +1182,38 @@ public sealed class EnforcementListViewTests
         after.Items.ShouldBe([.. before.Items, Withheld(FirstWeek)], ignoreOrder: true);
         after.Appeals.ShouldBe(before.Appeals);
         after.Appeals.ShouldBe(onTime < 3 ? [] : [Tally(FirstWeek, ViewNames.Snake(step), none: 3)]);
+    }
+
+    [Fact]
+    public async Task GivenStorageAMinuteBehind_WhenAnActionIsStoredJustAfterItsWeek_ThenTheFirstAnswerThatShowsTheWeekHoldsItAndLaterOnesAreEqual()
+    {
+        // Arrange: stored on Monday at 00:00:30, but stamped Sunday 23:59:30; it makes the third owner.
+        using TestHost host = new();
+        await SuspendAsync(host, 2);
+        DateTimeOffset end = new(2026, 3, 9, 0, 0, 0, TimeSpan.Zero);
+        host.Time.Advance(end.AddSeconds(30) - host.Time.GetUtcNow());
+        EnforcementAction last = Action(host, new NodeRef(NodeType.Agent, TestHost.NewId()), SanctionStep.Suspension, TimeSpan.FromDays(3), end.AddMinutes(-1));
+        await ListAsync(host, last, TestHost.NewId(), end.AddSeconds(-30));
+        await host.Enforcement.AppendAsync(last, Ct);
+        host.Enforcement.DateRecord(last.Id, end.AddSeconds(-30));
+
+        // Act
+        EnforcementView stored = await ReadAsync(host);
+        host.Time.Advance(end.AddMinutes(10).AddTicks(-1) - host.Time.GetUtcNow());
+        EnforcementView justBefore = await ReadAsync(host);
+        host.Time.Advance(TimeSpan.FromTicks(1));
+        EnforcementView first = await ReadAsync(host);
+        NextWeek(host);
+        EnforcementView later = await ReadAsync(host);
+
+        // Assert: no answer ever showed the week without it.
+        stored.Items.ShouldBeEmpty();
+        justBefore.Items.ShouldBeEmpty();
+        first.Items.Count.ShouldBe(3);
+        first.Items.ShouldAllBe(i => i.WeekOf == FirstWeek && !i.Withheld);
+        first.Appeals.ShouldBe([Tally(FirstWeek, "suspension", none: 3)]);
+        later.Items.ShouldBe(first.Items);
+        later.Appeals.ShouldBe(first.Appeals);
     }
 
     [Theory]

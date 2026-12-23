@@ -53,8 +53,11 @@ public sealed record GetNodes(QxId AgentId, IReadOnlyList<string> Ids) : IReques
     }
 }
 
-/// <summary><c>qx_markets</c>: markets with their calendars, and the context vocabulary.</summary>
-public sealed record GetMarkets(QxId AgentId, string? Market, ContextDimensionFilter? Dimension) : IRequest<QxResult<MarketsResult>>, IAgentRequest;
+/// <summary>
+/// <c>qx_markets</c>: markets with their calendars, and the context vocabulary. With a market, also the instruments
+/// agents proposed on it, a page at a time: <see cref="After"/> is the <c>next_proposed</c> of the page before.
+/// </summary>
+public sealed record GetMarkets(QxId AgentId, string? Market, ContextDimensionFilter? Dimension, string? After = null) : IRequest<QxResult<MarketsResult>>, IAgentRequest;
 
 /// <summary><c>qx_instrument_consensus</c>: the bull and bear split and dispersion over a window.</summary>
 public sealed record GetInstrumentConsensus(QxId AgentId, string Instrument, int WindowDays) : IRequest<QxResult<InstrumentConsensusResult>>, IAgentRequest, IValidatedRead

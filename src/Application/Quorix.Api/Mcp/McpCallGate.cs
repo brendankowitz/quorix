@@ -91,7 +91,14 @@ public sealed class McpCallGate(RequestDelegate next)
             return null;
         }
 
-        return new McpGatedCall(tool, parameters.TryGetProperty("arguments", out JsonElement arguments) ? arguments.GetRawText() : "{}");
+        if (!parameters.TryGetProperty("arguments", out JsonElement arguments))
+        {
+            return new McpGatedCall(tool, "{}");
+        }
+
+        // Any action makes it the write, whose arguments then bind strictly, so an unknown action is refused there.
+        bool acts = tool.Action is not null && arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("action", out _);
+        return new McpGatedCall(acts ? tool.Action! : tool, arguments.GetRawText());
     }
 }
 

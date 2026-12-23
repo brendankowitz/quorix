@@ -198,29 +198,82 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task GivenAProposalStoppedAtEachRow_WhenItsMessageIsReplayed_ThenItIsFinishedOnlyOnceListedAndOnlyTheListingIsLogged()
+    {
+        // Arrange: the store writes the pointer row, then the listing; sub-millisecond ticks must survive storage.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        InstrumentRef key = InstrumentRef.Create("M" + Samples.NewId(), "BHP");
+        ProposedInstrument lost = Proposal(key);
+        ProposedInstrument winner = Proposal(key);
+        AcceptedWrite message = Accepted(lost);
+
+        // Act
+        QxResult<ReplayOutcome> nothingWritten = await ReplayAsync(storage, message);
+        await Should.ThrowAsync<RequestFailedException>(() => StoppingAt(request: 2).AddAsync(lost, Ct));
+        QxResult<ReplayOutcome> pointerOnly = await ReplayAsync(storage, message);
+        ProposedInstrument stored = await storage.Instruments.AddAsync(winner, Ct);
+        QxResult<ReplayOutcome> listed = await ReplayAsync(storage, Accepted(winner));
+        QxResult<ReplayOutcome> again = await ReplayAsync(storage, Accepted(winner));
+        QxResult<ReplayOutcome> overtaken = await ReplayAsync(storage, message);
+
+        // Assert
+        nothingWritten.Value.ShouldBe(ReplayOutcome.Deferred);
+        pointerOnly.Value.ShouldBe(ReplayOutcome.Deferred);
+        stored.ShouldBe(winner);
+        listed.Error.ShouldBeNull();
+        listed.Value.ShouldBe(ReplayOutcome.Completed);
+        again.Value.ShouldBe(ReplayOutcome.Completed);
+        overtaken.Value.ShouldBe(ReplayOutcome.Discarded, "listings never change, so the lost proposal is settled at once");
+        (await storage.Log.FindAsync(winner.Node, null, Ct)).ShouldHaveSingleItem().Hash.ShouldBe(CanonicalJson.Hash(winner));
+        (await storage.Log.FindAsync(lost.Node, null, Ct)).ShouldBeEmpty();
+        (await storage.Instruments.GetAsync(key, Ct)).ShouldBe(winner);
+    }
+
+    private static AcceptedWrite Accepted(ProposedInstrument proposal) => new(proposal.Node, null, CanonicalJson.Hash(proposal), Samples.Now);
+
+    private static ProposedInstrument Proposal(InstrumentRef key) =>
+        new(Samples.NewId(), key, AssetClass.Equity, "AUD", "BHP Group", Samples.NewId(), Samples.NewId(), Samples.Now.AddTicks(1234567));
+
+    private AzureInstrumentStore StoppingAt(int request)
+    {
+        int requests = 0;
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Instruments, () =>
+        {
+            if (++requests == request)
+            {
+                throw new RequestFailedException(503, "Injected fault.");
+            }
+        });
+        return new AzureInstrumentStore(new StorageTables(faulty, fixture.Prefix));
+    }
+
     private static Task<QxResult<ReplayOutcome>> ReplayAsync(StorageHarness storage, AcceptedWrite message)
     {
         FakeTimeProvider clock = new(Samples.Now);
         RulesOptions rules = new() { CurrentVersion = "2026-01" };
         MarketCatalog catalog = new();
-        ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, new AuthoredText(new PlatformContext(new InstrumentDirectory(catalog)), catalog));
+        EnforcementHistoryReader histories = new(storage.Enforcement);
+        StandingReader standing = new(storage.Agents, histories, clock);
+        InstrumentDirectory directory = new(catalog, new ReadVisibility(standing, histories, storage.Owners, catalog, storage.Instruments, clock));
+        ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments, new AuthoredText(new PlatformContext(directory), catalog));
         EnforcementLister lister = new(storage.EnforcementList, storage.Agents, authors, new EnforcementListOrder(storage.HashKeys, NullLogger<EnforcementListOrder>.Instance), NullLogger<EnforcementLister>.Instance);
         EnforcementService enforcement = new(
             storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, authors, lister, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
-        StandingReader standing = new(storage.Agents, new EnforcementHistoryReader(storage.Enforcement), clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,
             storage.Strategies,
             storage.Content,
             storage.Learnings,
+            storage.Instruments,
             new Projector(storage.Edges, storage.Due, listings, storage.LearningList, storage.StrategyList, new MarketRegistry([])),
             new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,
             storage.ContentQuarantines,
-            new SearchIndexer(storage.Theses, storage.Strategies, storage.Learnings, storage.SearchWords, new InstrumentDirectory(new MarketCatalog())),
+            new SearchIndexer(storage.Theses, storage.Strategies, storage.Learnings, storage.SearchWords, directory),
             clock,
             NullLogger<ReplayAcceptedWriteHandler>.Instance);
         return handler.HandleAsync(new ReplayAcceptedWrite(message), Ct);
