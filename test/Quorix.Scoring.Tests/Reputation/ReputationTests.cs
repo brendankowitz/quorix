@@ -2,6 +2,8 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using CsCheck;
+using Quorix.Domain.Resolution;
+using Quorix.Scoring.Claims;
 using Quorix.Scoring.Reputation;
 
 namespace Quorix.Scoring.Tests.Reputation;
@@ -47,6 +49,14 @@ public sealed class ReputationTests
     [InlineData(-0.1)]
     public void GivenACountThatIsNegativeOrNotFinite_WhenShrinkageIsComputed_ThenItIsRefused(double count) =>
         Should.Throw<ArgumentOutOfRangeException>(() => Shrinkage.Factor(count));
+
+    [Fact]
+    public void GivenOfficialAndVerifiedClaims_WhenShrunk_ThenTheCountIsTheSumOfTheirWeights()
+    {
+        double n = (9 * ClaimScores.Weight(VerificationLevel.Official)) + (30 * ClaimScores.Weight(VerificationLevel.Verified)) + (100 * ClaimScores.Weight(VerificationLevel.Peer));
+
+        new ComponentScore(10, n).Shrunk.ShouldBe(5, 1e-9);
+    }
 
     [Fact]
     public void GivenAnyRetrospectiveRecord_WhenDisciplineIsComputed_ThenItIsBetween08And1AndRisesWithOnTimeFilings()

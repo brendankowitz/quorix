@@ -12,7 +12,7 @@ public sealed record PeerLeaderboardEntry
     public const int MinComparedClaims = 30;
 
     /// <exception cref="ArgumentException">The figures are not finite, or not in the order low, score, high, or the counts contradict each other.</exception>
-    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations, int verifiedClaims = 0)
+    public PeerLeaderboardEntry(QxId agentId, double score, double low, double high, int claims, int comparedClaims, int observations, int verifiedClaims)
     {
         if (!double.IsFinite(low) || !double.IsFinite(high) || !(low <= score && score <= high))
         {

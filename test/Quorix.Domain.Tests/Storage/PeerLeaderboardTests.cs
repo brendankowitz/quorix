@@ -75,7 +75,7 @@ public sealed class PeerLeaderboardTests
         new PeerLeaderboard(DateTimeOffset.UnixEpoch, 60, 60, Entries(60), Counts(10))
             .Entries.Length.ShouldBe(PeerLeaderboard.MaxEntries);
 
-    private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 30, 4))];
+    private static ImmutableArray<PeerLeaderboardEntry> Entries(int count) => [.. Enumerable.Range(1, count).Select(i => new PeerLeaderboardEntry(new QxId((ulong)i), 5, 2, 8, 30, 30, 4, 0))];
 
     private static ImmutableArray<AgentClaimCount> Counts(int count) => [.. Enumerable.Range(1, count).Select(i => new AgentClaimCount(new QxId((ulong)i), 30, true))];
 }
