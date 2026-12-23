@@ -68,8 +68,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Write(row, correction.Report);
         row.Pruned();
 
-        // The state row is read before the history and rewritten unchanged with the correction: a withdrawal replaces
-        // that row, so one stored after the history was read fails this transaction, and the next round finds it.
+        // The state is stored unchanged with the correction. A withdrawal stored after the history was read replaced the
+        // counts row, as every write does, so this transaction fails and the next round finds it.
         return ChangeAsync(
             claimId,
             agentId,
@@ -186,11 +186,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     // Reads the claim once and corrects it in as many transactions as that takes; false when another write came between.
     //
-    // Every transaction is conditional on the counts row as read first, or as the transaction before it left it. A write
-    // that changes a side or adds a report replaces that row, so while it is unchanged the totals computed here stand,
-    // also those from rows that needed no correction. The writes that leave it alone (a decision or a withdrawal that
-    // changes no side) replace a state only, and move no total; a correction of that same state then fails on its ETag.
-    // The states are read before the histories: a withdrawal stored between the two shows as a state to correct, too.
+    // Every transaction is conditional on the counts row as read first, or as the transaction before it left it, and every
+    // other write replaces that row. So while it is unchanged nothing else was stored, and a write that read the claim
+    // before the first transaction fails after it, reads again and finds the mark.
     //
     // A derived row that does not read is replaced like one that is wrong. An attester's decision is in no history, so one
     // that was lost is taken from the agent's standing now. A sanction stored after that read is followed by a walk, whose
@@ -284,8 +282,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     }
 
     // Applies one agent's change: reads, decides on what was read, and writes, again while other writes win. A read that
-    // contradicts itself may have raced another write; every write that changes what an attester's rows and history say
-    // together replaces its state or the counts, so when the next read finds both rows as they were, it was no race.
+    // contradicts itself may have raced another write; every write replaces the counts row, so when the next read finds
+    // that row as it was, it was no race.
     private async Task<AttestationWrite> ChangeAsync(QxId claimId, QxId agentId, Func<Derived, Change> decide, CancellationToken cancellationToken)
     {
         Derived? contradicted = null;
@@ -302,7 +300,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             {
                 case Submission.Stored:
                     return AttestationWrite.Written;
-                case Submission.Contradiction when contradicted is not null && contradicted.CountsRow?.ETag == read.CountsRow?.ETag && contradicted.StateRow?.ETag == read.StateRow?.ETag:
+                case Submission.Contradiction when contradicted is not null && contradicted.CountsRow?.ETag == read.CountsRow?.ETag:
                     throw new DamagedAttestationsException(claimId);
                 case Submission.Contradiction:
                     contradicted = read;
@@ -332,6 +330,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     }
 
     // Writes the state with the history row, and moves the owner's tally and the counts by what the change of side does.
+    // The counts row is replaced also when no total moves: that is what a closure, a recount or another write in between shows by.
     // The checks are the ones that arithmetic needs; they cost no read of their own but on a claim whose counts say it has no report, or for an agent without a state.
     private async Task<Submission> SubmitAsync(Derived read, Change change, CancellationToken cancellationToken)
     {
@@ -381,11 +380,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             actions.Add(Save(moved.ToRow(read.Partition, ownerRow), row));
         }
 
-        if (change.NewReport || from != after.Side)
-        {
-            actions.Add(Save(ToRow(read.Partition, counts), read.CountsRow));
-        }
-
+        actions.Add(Save(ToRow(read.Partition, counts), read.CountsRow));
         return await Claims.TrySubmitAsync(actions, cancellationToken) ? Submission.Stored : Submission.Lost;
 
         // The fewest reports there can be: those the owner's tally counts, one for each other owner counted, and this one when it is stored and not counted.
