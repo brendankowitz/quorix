@@ -236,6 +236,25 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(0, 0, 1, false));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenADecisionBeforeTheReport_WhenItComesWithTheOppositeOneOfTheSameGeneration_ThenItIsRefusedAndTheSameOneIsStored(bool decided)
+    {
+        // Arrange: the walk decided for one owner of the agent, the report is filed under another, and their histories are as long.
+        Attestation report = Report(Samples.NewId(), Samples.NewId(), Samples.NewId(), AttestationStance.Confirm);
+        await DecideAsync(report, decided, 4);
+
+        // Act
+        AttestationWrite opposite = await Storage.Attestations.TryAddAsync(report, !decided, 4, Ct);
+        AttestationRecord? refused = await Storage.Attestations.GetAsync(report.ClaimId, report.AgentId, Ct);
+        AttestationWrite same = await Storage.Attestations.TryAddAsync(report, decided, 4, Ct);
+
+        // Assert
+        (opposite, refused, same).ShouldBe((AttestationWrite.Outdated, null, AttestationWrite.Written));
+        (await CountsAsync(report.ClaimId)).ShouldBe(new AttestationCounts(decided ? 1 : 0, 0, 1, false));
+    }
+
     [Fact]
     public async Task GivenAnOfficialResult_WhenTheClaimIsClosed_ThenItSaysWhetherReportsExistAndTakesNoMore()
     {

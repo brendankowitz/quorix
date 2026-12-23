@@ -27,7 +27,8 @@ public interface IAttestationStore
 
     /// <summary>
     /// Stores the agent's first report and counts it when <paramref name="counted"/>, decided at the standing
-    /// <paramref name="generation"/>. Refused as <see cref="AttestationWrite.Outdated"/> when a later decision is already
+    /// <paramref name="generation"/>. Refused as <see cref="AttestationWrite.Outdated"/> when a later decision, or the
+    /// opposite one of the same generation, is already
     /// recorded for the agent: that one was made before the report named the owner it is filed under, so it is never taken
     /// over. It only says that <paramref name="counted"/> must be read again, for that owner.
     /// </summary>
