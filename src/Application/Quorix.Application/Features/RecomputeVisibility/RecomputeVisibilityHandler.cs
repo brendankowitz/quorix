@@ -39,9 +39,9 @@ namespace Quorix.Application.Features.RecomputeVisibility;
 /// generation it was queued for. A child gets its own obligation, marked before it is queued and before the parent
 /// can settle, so a lost or poisoned child is restarted by the outbox sweep, not forgotten. A walk not yet confirmed
 /// first finishes its cause's recorded effects (an overturn's tier restores, a ban's) and stops without settling if
-/// the cause is not recorded; the sweep drops that obligation once it is old enough. An agent walk that meets a claim
-/// whose attestation rows are damaged logs it, goes on with the others, and stops without settling, so the sweep runs it
-/// again until the aggregates rebuild has repaired the claim.
+/// the cause is not recorded; the sweep drops that obligation once it is old enough. An agent walk that meets a thesis
+/// it cannot reconcile, or a claim whose attestation rows are damaged, logs it, goes on with the others, and stops without
+/// settling, so the sweep runs it again until that is repaired. So no damaged thesis keeps a banned agent's reports counted.
 /// </remarks>
 public sealed partial class RecomputeVisibilityHandler(
     IOwnerStore owners,
@@ -77,8 +77,11 @@ public sealed partial class RecomputeVisibilityHandler(
     // Starts an agent step's token once it has left the theses for the attestations; no thesis listing token holds it.
     private const string AttestationsToken = "attestations:";
 
-    // The same once the walk passed over a claim it could not decide, so its last step does not settle the mark.
+    // The same once the walk passed over a thesis it could not reconcile or a claim it could not decide, so its last step does not settle the mark.
     private const string UnsettledToken = "attestations-unsettled:";
+
+    // Starts an agent step's token that is still in the theses once the walk passed over one it could not reconcile.
+    private const string UnsettledThesesToken = "theses-unsettled:";
 
     // Starts a claim step's token once the walk passed over an attester it could not score, for the same reason.
     private const string UnscoredToken = "unscored:";
@@ -130,17 +133,39 @@ public sealed partial class RecomputeVisibilityHandler(
             }
         }
 
-        Page<Listed<Thesis>> page = await theses.ListByAgentAsync(work.Mark.Subject.Id, ThesisPageSize, work.ContinuationToken, cancellationToken);
+        bool unsettled = work.ContinuationToken?.StartsWith(UnsettledThesesToken, StringComparison.Ordinal) == true;
+        string? token = unsettled ? work.ContinuationToken![UnsettledThesesToken.Length..] : work.ContinuationToken;
+        Page<Listed<Thesis>> page;
+        try
+        {
+            page = await theses.ListByAgentAsync(work.Mark.Subject.Id, ThesisPageSize, token, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            // What comes after the damage in the list is not known, but the agent's attestations do not depend on it.
+            LogThesesNotListed(logger, work.Mark.Subject.Id, exception.GetType().Name);
+            return await AttestationsStepAsync(work, string.Empty, true, 0, cancellationToken);
+        }
+
         foreach (Listed<Thesis> listed in page.Items)
         {
-            await listings.ReconcileAsync(listed.Item, cancellationToken);
+            try
+            {
+                await listings.ReconcileAsync(listed.Item, cancellationToken);
+            }
+            catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+            {
+                LogThesisNotReconciled(logger, listed.Item.Id, work.Mark.Subject.Id, exception.GetType().Name);
+                unsettled = true;
+            }
+
             await StartChildAsync(work, new NodeRef(NodeType.Thesis, listed.Item.Id), cancellationToken);
         }
 
         // The last page of theses goes on to the first of the attestations.
         return page.ContinuationToken is null
-            ? await AttestationsStepAsync(work, string.Empty, false, page.Items.Count, cancellationToken)
-            : await FinishAsync(work, page.ContinuationToken, page.Items.Count, page.Items.Count, cancellationToken);
+            ? await AttestationsStepAsync(work, string.Empty, unsettled, page.Items.Count, cancellationToken)
+            : await FinishAsync(work, unsettled ? UnsettledThesesToken + page.ContinuationToken : page.ContinuationToken, page.Items.Count, page.Items.Count, cancellationToken);
     }
 
     // A page of the claims the agent attested to, after its theses (of which this step did the given number).
@@ -254,6 +279,12 @@ public sealed partial class RecomputeVisibilityHandler(
 
     [LoggerMessage(EventId = 3094, Level = LogLevel.Error, Message = "Visibility walk: whether the report of agent {AgentId} on claim {ClaimId} counts could not be decided ({Error}); the walk goes on and stays owed.")]
     private static partial void LogNotDecided(ILogger logger, QxId claimId, QxId agentId, string error);
+
+    [LoggerMessage(EventId = 3101, Level = LogLevel.Error, Message = "Visibility walk: thesis {ThesisId} of agent {AgentId} could not be reconciled ({Error}); the walk goes on and stays owed.")]
+    private static partial void LogThesisNotReconciled(ILogger logger, QxId thesisId, QxId agentId, string error);
+
+    [LoggerMessage(EventId = 3102, Level = LogLevel.Error, Message = "Visibility walk: the theses of agent {AgentId} could not be listed ({Error}); the walk goes on with the agent's attestations and stays owed.")]
+    private static partial void LogThesesNotListed(ILogger logger, QxId agentId, string error);
 
     private static string EvidenceToken(EdgeType type, string? storeToken) =>
         ((int)type).ToString(CultureInfo.InvariantCulture) + ":" + storeToken;

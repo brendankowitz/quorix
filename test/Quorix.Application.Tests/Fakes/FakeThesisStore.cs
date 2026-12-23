@@ -196,6 +196,11 @@ internal sealed class FakeThesisStore : IThesisStore
     {
         lock (_gate)
         {
+            if (agentId == UnlistableAuthor)
+            {
+                throw new InvalidDataException("Private text of a stored row.");
+            }
+
             Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.AgentId == agentId && !_agentListingLost.Contains(t.Id))], limit, continuationToken);
             return Task.FromResult(page with
             {
@@ -203,6 +208,9 @@ internal sealed class FakeThesisStore : IThesisStore
             });
         }
     }
+
+    /// <summary>The agent whose theses cannot be listed, as when a row of the list does not read.</summary>
+    public QxId? UnlistableAuthor { get; set; }
 
     private readonly HashSet<QxId> _agentListingLost = [];
     private readonly Dictionary<QxId, DateTimeOffset> _agentListedAt = [];
