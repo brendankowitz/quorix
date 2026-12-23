@@ -6,7 +6,10 @@ using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Appeals;
 
-/// <summary>Follows a content quarantine to the action that is current, and says whether that action was withdrawn.</summary>
+/// <summary>
+/// Follows a sanction's supersedes chain to its first and its current link, and says whether a content quarantine
+/// was withdrawn. Every method works on a history the caller has read, so one read serves all of them.
+/// </summary>
 internal static class ContentQuarantineLinks
 {
     /// <summary>The latest link of the chain that starts at <paramref name="actionId"/>, or null when that ID is absent.</summary>

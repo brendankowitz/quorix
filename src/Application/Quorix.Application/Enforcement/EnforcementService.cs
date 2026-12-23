@@ -184,7 +184,7 @@ public sealed class EnforcementService(
                 $"Enforcement action {recorded.Id} is already recorded for a different decision; operators must investigate."));
         }
 
-        EnforcementAction current = CurrentLink(history, recorded.Id);
+        EnforcementAction current = ContentQuarantineLinks.Current(history, recorded.Id) ?? recorded;
         if (!StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
         {
             return QxResult.Success(recorded);
@@ -281,13 +281,15 @@ public sealed class EnforcementService(
     /// <summary>The owner appeals an action from step 2 up, within 30 days. Recorded as a new action that supersedes it.</summary>
     public async Task<QxResult<EnforcementAction>> RequestAppealAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
     {
-        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
-        if (current is null)
+        // Read once: a change after this read is caught when the successor is reserved, not by a second read.
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+        if (ContentQuarantineLinks.Original(history, actionId) is not { } original
+            || ContentQuarantineLinks.Current(history, actionId) is not { } current)
         {
             return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
         }
 
-        if (await WithdrawnAsync(subject, actionId, current, cancellationToken))
+        if (current.Step == SanctionStep.ContentQuarantine && ContentQuarantineLinks.WasWithdrawn(original, current))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be appealed."));
         }
@@ -335,20 +337,27 @@ public sealed class EnforcementService(
     /// </remarks>
     public async Task<QxResult<EnforcementAction>> DecideAppealAsync(NodeRef subject, QxId actionId, QxId reviewerId, bool overturn, CancellationToken cancellationToken)
     {
-        EnforcementAction? current = await FindCurrentAsync(subject, actionId, cancellationToken);
-        if (current is null)
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
+        if (ContentQuarantineLinks.Original(history, actionId) is not { } original
+            || ContentQuarantineLinks.Current(history, actionId) is not { } current)
         {
             return QxResult.Failure<EnforcementAction>(QxError.NotFound("No sanction with that ID is recorded against that subject."));
         }
 
-        if (await WithdrawnAsync(subject, actionId, current, cancellationToken))
+        if (current.Step == SanctionStep.ContentQuarantine && ContentQuarantineLinks.WasWithdrawn(original, current))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This quarantine was withdrawn because its write did not land. It cannot be decided."));
         }
 
-        if (await UnstoredWriteAsync(subject, actionId, current, cancellationToken))
+        // The quarantine is recorded before the home write. Until that write lands, or after it loses, the stored
+        // text is not the quarantined write, so a decision must not be recorded against it.
+        if (current.Step == SanctionStep.ContentQuarantine)
         {
-            return QxResult.Failure<EnforcementAction>(ContentAuthors.NotStored());
+            (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(original, current);
+            if (!await authors.IsStoredAsync(subject, version, hash, cancellationToken))
+            {
+                return QxResult.Failure<EnforcementAction>(ContentAuthors.NotStored());
+            }
         }
 
         if (current.Appeal is AppealState.Overturned or AppealState.Upheld)
@@ -473,12 +482,11 @@ public sealed class EnforcementService(
     {
         ArgumentNullException.ThrowIfNull(cause);
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, cause.Subject, cancellationToken);
-        if (!history.Any(a => a.Id == cause.ActionId))
+        if (ContentQuarantineLinks.Current(history, cause.ActionId) is not { } link)
         {
             return false;
         }
 
-        EnforcementAction link = CurrentLink(history, cause.ActionId);
         if (link.Appeal == AppealState.Overturned)
         {
             await RestoreTiersAsync(link, cancellationToken);
@@ -597,50 +605,6 @@ public sealed class EnforcementService(
             ? QxResult.Failure<EnforcementAction>(QxError.DataIntegrity(
                 $"The successor of enforcement action {current.Id} is reserved as {appended.Winner.Id}, but a different action is stored under that ID; operators must investigate."))
             : QxResult.Success(appended.Winner);
-    }
-
-    // The quarantine is recorded before the home write. Until that write lands, or after it loses, the stored
-    // text is not the quarantined write, so a decision must not be recorded against it.
-    private async Task<bool> UnstoredWriteAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)
-    {
-        if (current.Step != SanctionStep.ContentQuarantine)
-        {
-            return false;
-        }
-
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
-        (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(ContentQuarantineLinks.Original(history, actionId) ?? current, current);
-        return !await authors.IsStoredAsync(subject, version, hash, cancellationToken);
-    }
-
-    private async Task<bool> WithdrawnAsync(NodeRef subject, QxId actionId, EnforcementAction current, CancellationToken cancellationToken)
-    {
-        if (current.Step != SanctionStep.ContentQuarantine)
-        {
-            return false;
-        }
-
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
-        return ContentQuarantineLinks.Original(history, actionId) is { } original && ContentQuarantineLinks.WasWithdrawn(original, current);
-    }
-
-    // Follows the supersedes chain from actionId to its latest link, so appeals act on the current state.
-    private async Task<EnforcementAction?> FindCurrentAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<EnforcementAction> all = await EnforcementHistory.ReadAllAsync(enforcement, subject, cancellationToken);
-        return all.Any(a => a.Id == actionId) ? CurrentLink(all, actionId) : null;
-    }
-
-    // The latest link of the supersedes chain that starts at actionId, which must be in history.
-    private static EnforcementAction CurrentLink(IReadOnlyList<EnforcementAction> history, QxId actionId)
-    {
-        EnforcementAction current = history.First(a => a.Id == actionId);
-        while (history.FirstOrDefault(a => a.Supersedes == current.Id) is { } newer)
-        {
-            current = newer;
-        }
-
-        return current;
     }
 
     private async IAsyncEnumerable<QxId> OwnerAgentsAsync(QxId ownerId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
