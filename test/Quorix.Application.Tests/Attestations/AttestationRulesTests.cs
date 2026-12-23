@@ -65,20 +65,20 @@ public sealed class AttestationRulesTests
     public void GivenNoDecidedVerdict_WhenScored_ThenItIsNeitherRightNorWrong(Verdict verdict) =>
         IsRight("price", ClaimTest.At, verdict, AttestationStance.Confirm, 200, 200).ShouldBeNull();
 
-    // The canonical value of a return is truncated toward zero to six decimals, and the verdict is not.
+    // A return is reported to six decimals, cut off or rounded, and its verdict is exact.
 
     [Theory]
     [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333333, true, true)]
     [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333332, false, true)]
     [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333334, true, false)]
     [InlineData("return", ComparisonOp.Le, 0.333333, 0.333333, true, true)]
-    [InlineData("return", ComparisonOp.Ge, 0.333333, 0.333333, true, false)]
-    [InlineData("return", ComparisonOp.Lt, 0.333333, 0.333333, false, true)]
+    [InlineData("return", ComparisonOp.Ge, 0.333333, 0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Lt, 0.333333, 0.333333, true, true)]
     [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, true, true)]
     [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333334, false, true)]
     [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333333, true, true)]
     [InlineData("return", ComparisonOp.Ge, -0.333333, -0.333333, true, true)]
-    [InlineData("return", ComparisonOp.Gt, -0.333333, -0.333333, false, true)]
+    [InlineData("return", ComparisonOp.Gt, -0.333333, -0.333333, true, true)]
     [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333332, false, true)]
     [InlineData("return", ComparisonOp.Gt, 0, 0, true, true)]
     [InlineData("return", ComparisonOp.Lt, 0, 0, true, true)]
@@ -104,7 +104,7 @@ public sealed class AttestationRulesTests
     [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333334, 0.333334, 0.1, true, false)]
     [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333333, 0.1, -0.333333, true, true)]
     [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, 0.4, 0.333333, true, true)]
-    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, 0.333333, 0.1, true, false)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, 0.333333, 0.1, true, true)]
     [InlineData("return", ComparisonOp.Eq, -0.333333, -0.333333, -0.333333, -0.4, true, true)]
     [InlineData("return", ComparisonOp.Eq, 0.333333, 0.4, 0.5, 0.333334, false, true)]
     [InlineData("price", ComparisonOp.Gt, 70, 70, 70, 69, false, true)]
@@ -124,16 +124,18 @@ public sealed class AttestationRulesTests
     }
 
     [Theory]
-    [InlineData(4_000_000, "0.333333", ComparisonOp.Gt)]
-    [InlineData(2_000_000, "-0.333333", ComparisonOp.Lt)]
-    public void GivenTheOfficialFigureOfAReturn_WhenItsStoredValueIsReported_ThenTheOfficialStanceIsAccepted(long close, string stored, ComparisonOp op)
+    [InlineData(3_000_000, 4_000_000, "0.333333", ComparisonOp.Gt)]
+    [InlineData(3_000_000, 2_000_000, "-0.333333", ComparisonOp.Lt)]
+    [InlineData(10_000_000, 13_333_329, "0.333333", ComparisonOp.Lt)]
+    [InlineData(10_000_000, 6_666_671, "-0.333333", ComparisonOp.Gt)]
+    public void GivenTheOfficialFigureOfAReturn_WhenItIsReportedCutOffOrRounded_ThenTheOfficialStanceIsAccepted(long entry, long close, string reported, ComparisonOp op)
     {
-        // Arrange: an entry of 3; the exact return is a third, beyond the target.
-        double target = double.Parse(stored, CultureInfo.InvariantCulture);
+        // Arrange: the exact return is just beyond the target, which it reads as when cut off (the first two) or rounded.
+        double target = double.Parse(reported, CultureInfo.InvariantCulture);
         Claim claim = Claimed("return", op, ClaimTest.At, target);
 
         // Act
-        Verdict official = ClaimEvaluator.Evaluate(claim, new Price(3_000_000), [new PriceObservation(By, new Price(close))], By);
+        Verdict official = ClaimEvaluator.Evaluate(claim, new Price(entry), [new PriceObservation(By, new Price(close))], By);
         bool confirmed = Reads("return", op, ClaimTest.At, target, AttestationStance.Confirm, target, null);
 
         // Assert
@@ -142,20 +144,20 @@ public sealed class AttestationRulesTests
     }
 
     [Fact]
-    public void GivenAnyClosesOfAReturnClaim_WhenTheirStoredValuesAreReported_ThenTheOfficialStanceIsAccepted() =>
-        Gen.Select(Gen.Long[1, 2_000], Gen.Long[1, 4_000].Array[1, 4], Gen.Int[-1, 1], Gen.Enum<ComparisonOp>(), Gen.Enum<ClaimTest>()).Sample((entry, closes, offset, op, test) =>
+    public void GivenAnyClosesOfAReturnClaim_WhenTheyAreReportedCutOffOrRounded_ThenTheOfficialStanceIsAccepted() =>
+        Gen.Select(Gen.Long[1, 2_000], Gen.Long[1, 4_000].Array[1, 4], Gen.Int[-1, 1], Gen.Enum<ComparisonOp>(), Gen.Enum<ClaimTest>(), Gen.Bool).Sample((entry, closes, offset, op, test, rounded) =>
         {
-            // Arrange: a target on, or one step beside, the stored value of the last close.
-            decimal[] stored = [.. closes.Select(c => decimal.Truncate((c - entry) * 1_000_000m / entry) / 1_000_000m)];
-            Claim claim = Claimed("return", op, test, (double)(stored[^1] + (offset / 1_000_000m)));
+            // Arrange: a target on, or one step beside, the reported value of the last close.
+            decimal[] reported = [.. closes.Select(c => (c - entry) * 1_000_000m / entry).Select(m => (rounded ? Math.Round(m, MidpointRounding.AwayFromZero) : decimal.Truncate(m)) / 1_000_000m)];
+            Claim claim = Claimed("return", op, test, (double)(reported[^1] + (offset / 1_000_000m)));
             PriceObservation[] observed = [.. closes.Select((c, i) => new PriceObservation(By.AddDays(i + 1 - closes.Length), new Price(c)))];
             Verdict official = ClaimEvaluator.Evaluate(claim, new Price(entry), observed, By);
             bool touch = test == ClaimTest.Touch;
 
             // Act
             bool accepted = Reads(
-                "return", op, test, (double)claim.Target!.Value.ToDecimal(), official == Verdict.Supported ? AttestationStance.Confirm : AttestationStance.Dispute, (double)stored[^1],
-                touch ? ((double)stored.Max(), (double)stored.Min()) : null);
+                "return", op, test, (double)claim.Target!.Value.ToDecimal(), official == Verdict.Supported ? AttestationStance.Confirm : AttestationStance.Dispute, (double)reported[^1],
+                touch ? ((double)reported.Max(), (double)reported.Min()) : null);
 
             // Assert: only an exact target inside the range of a touch cannot be settled by that range, either way.
             (accepted || (touch && op == ComparisonOp.Eq)).ShouldBeTrue();

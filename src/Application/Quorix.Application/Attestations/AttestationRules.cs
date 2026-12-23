@@ -243,13 +243,11 @@ public static class AttestationRules
         Sides(value, condition.Target, ratio).Any(side => condition.Op.Holds(side) == met);
 
     // The sides of the target the exact value can be on: -1 below, 0 equal, 1 above. An official return is judged exactly
-    // but stored truncated toward zero to six decimals, so a ratio that reads as the target can stand for any value less than
-    // one step further from zero. Every other metric is stored exactly.
+    // but stored cut off at six decimals, and a report may have been rounded there. So a ratio that reads as the target can
+    // stand for an exact value on either side of it. One that reads a step away cannot: neither way moves it a whole step.
+    // Every other metric is stored exactly.
     private static int[] Sides(MetricValue value, MetricValue target, bool ratio) =>
-        Math.Sign(value.CompareTo(target)) is var side && (side != 0 || !ratio) ? [side]
-        : value.Micros > 0 ? [0, 1]
-        : value.Micros < 0 ? [-1, 0]
-        : [-1, 0, 1];
+        Math.Sign(value.CompareTo(target)) is var side && (side != 0 || !ratio) ? [side] : [-1, 0, 1];
 
     // Three capital letters: which currency a company reports in, or an instrument is quoted in, is not known here.
     private static bool IsCurrencyCode(string unit) => unit.Length == 3 && unit.All(char.IsAsciiLetterUpper);
