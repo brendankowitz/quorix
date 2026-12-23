@@ -83,6 +83,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
 
   const show = useCallback((nextStage: Stage, nextOlder: readonly ContentQuarantine[] = [], nextAfter: string | null = null) => {
+    if (ownerOf(nextStage) !== ownerOf(shown.current.stage)) {
+      // An address one owner typed is not for the next one to see.
+      setEmail("");
+    }
     shown.current = { stage: nextStage, older: nextOlder, olderAfter: nextAfter };
     setStage(nextStage);
     setOlder(nextOlder);
@@ -118,11 +122,12 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     void refresh();
   }, [refresh]);
 
-  // The account on screen is no longer known to be the session's: take it away before reading the account again,
-  // so it does not stay while that read is waiting.
-  async function reread() {
-    show({ kind: "loading" });
-    await refresh();
+  // The account on screen may no longer be the session's: take it away before the account is read again, so it
+  // does not stay while that read is waiting.
+  function hideAccount() {
+    if (shown.current.stage.kind === "signed-in") {
+      show({ kind: "loading" });
+    }
   }
 
   /** Says what an action was refused for and shows what is true now. */
@@ -132,11 +137,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       return;
     }
     setNotice(describeFailure(error));
-    if (sessionEnded(error) && shown.current.stage.kind === "signed-in") {
-      await reread();
-    } else {
-      await refresh(keepOlder);
+    if (ownerInDoubt(error)) {
+      hideAccount();
     }
+    await refresh(keepOlder);
   }
 
   async function run(action: () => Promise<unknown>) {
@@ -151,6 +155,13 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       setBusy(false);
     }
   }
+
+  /** A sign-out that worked: the account goes at once, before the page confirms that nobody is signed in. */
+  const leave = (signOut: () => Promise<void>) =>
+    run(async () => {
+      await signOut();
+      hideAccount();
+    });
 
   async function appealQuarantine(subject: string, actionId: string) {
     setBusy(true);
@@ -169,7 +180,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       }
       await refresh(true);
     } catch (error) {
-      await refused(error, true);
+      // The refused row may have changed elsewhere (409), and a refresh only updates the first page: drop the older rows.
+      await refused(error);
     } finally {
       setBusy(false);
     }
@@ -183,17 +195,14 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       const { stage: current, older: rows } = shown.current;
       const kept = current.kind === "signed-in" ? olderPageForOwner(current.account.owner_id, rows, page) : null;
       if (kept === null) {
-        await reread();
+        hideAccount();
+        await refresh();
       } else {
         show(current, kept.older, kept.olderAfter);
       }
     } catch (error) {
-      if (sessionEnded(error)) {
-        await refused(error);
-      } else {
-        // Nothing changed: the rows and the cursor stay, so the person can try again.
-        setNotice(describeFailure(error));
-      }
+      // For the same owner nothing changed: the rows and the cursor stay, so the person can try again.
+      await refused(error, true);
     } finally {
       setBusy(false);
     }
@@ -244,10 +253,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           <strong data-owner-name>{account.display_name}</strong> <span className="mono">{account.owner_id}</span>, since {day.format(new Date(account.created_at))}.
         </p>
         <p className={styles.actions}>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signOut())}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void leave(api!.signOut)}>
             Sign out
           </button>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.signOutEverywhere())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void leave(api!.signOutEverywhere)}>
             Sign out on every device
           </button>
         </p>
@@ -383,8 +392,13 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   );
 }
 
-function sessionEnded(error: unknown): boolean {
-  return error instanceof OwnerApiError && error.status === 401;
+function ownerOf(stage: Stage): string | null {
+  return stage.kind === "signed-in" ? stage.account.owner_id : null;
+}
+
+/** True when a refusal may mean the session ended or now belongs to another owner, who reads this one's rows as missing. */
+function ownerInDoubt(error: unknown): boolean {
+  return error instanceof OwnerApiError && [401, 403, 404].includes(error.status);
 }
 
 function appealWords(appeal: string): string {

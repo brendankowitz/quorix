@@ -73,12 +73,17 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     });
   }, [refresh]);
 
-  // Without a session, nothing a moderator read may stay on the page while the next read is waiting.
-  function hideIfSessionEnded(error: unknown) {
-    if (error instanceof OwnerApiError && error.status === 401) {
-      setStage((shown) => (shown.kind === "moderator" ? { kind: "loading" } : shown));
-    }
+  // Without a session or the role, nothing a moderator read may stay on the page while the next read is waiting.
+  function hideModeration() {
+    setStage((shown) => (shown.kind === "moderator" ? { kind: "loading" } : shown));
   }
+
+  /** A sign-out that worked: what was read goes at once, before the page confirms that nobody is signed in. */
+  const signOut = () =>
+    run("session", async () => {
+      await api!.signOut();
+      hideModeration();
+    });
 
   async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
     setBusy(true);
@@ -92,7 +97,9 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         setBusy(false);
         return false;
       }
-      hideIfSessionEnded(error);
+      if (accessLost(error)) {
+        hideModeration();
+      }
       // A refused call may mean the session ended or the role was revoked; show what is true now, and say what
       // was refused (it is the more useful of the two if reading the state fails as well).
       await refresh();
@@ -114,17 +121,13 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   }
 
   // A refused Show may mean the session ended or the role was revoked: show what is true now, as `run` does.
-  async function showContent(subject: string, actionId: string): Promise<QuarantinedContent> {
-    try {
-      return await api!.quarantinedContent(subject, actionId);
-    } catch (error) {
-      if (error instanceof OwnerApiError && (error.status === 401 || error.status === 403)) {
-        hideIfSessionEnded(error);
-        // The form says this itself while it is on the page; these words are for the panel that replaces it.
-        setOutcome({ at: "show", problem: describeFailure(error), done: null });
-        void refresh();
-      }
-      throw error;
+  // The form calls this only for the Show it still waits for.
+  function showRefused(error: unknown) {
+    if (accessLost(error)) {
+      hideModeration();
+      // The form says this itself while it is on the page; these words are for the panel that replaces it.
+      setOutcome({ at: "show", problem: describeFailure(error), done: null });
+      void refresh();
     }
   }
 
@@ -182,7 +185,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           The platform operator assigns the moderator role; nobody can give it to themselves. To be considered, send the operator the owner ID shown on <Link href="/account">your account page</Link>.
         </p>
         <p>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void signOut()}>
             Sign out
           </button>
         </p>
@@ -200,7 +203,8 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         </p>
         <AppealForm
           busy={busy}
-          onShow={showContent}
+          onShow={(subject, actionId) => api!.quarantinedContent(subject, actionId)}
+          onShowRefused={showRefused}
           onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")}
         />
         {messages("appeal")}
@@ -227,7 +231,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       <Panel title="Signed in as a moderator">
         <p className={styles.actions}>
           <Link href="/account">Your owner account</Link>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("session", () => api!.signOut())}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void signOut()}>
             Sign out
           </button>
         </p>
@@ -240,10 +244,12 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 function AppealForm({
   busy,
   onShow,
+  onShowRefused,
   onDecide,
 }: {
   readonly busy: boolean;
   readonly onShow: (subject: string, actionId: string) => Promise<QuarantinedContent>;
+  readonly onShowRefused: (error: unknown) => void;
   readonly onDecide: (subject: string, actionId: string, overturn: boolean) => Promise<boolean>;
 }) {
   const [subject, setSubject] = useState("");
@@ -252,6 +258,13 @@ function AppealForm({
   const [shown, setShown] = useState<QuarantinedContent | null>(null);
   const [showProblem, setShowProblem] = useState<string | null>(null);
   const request = useRef(0);
+  // A form that has left the page waits for nothing: a late refusal must not disturb the panel that replaced it.
+  useEffect(
+    () => () => {
+      request.current += 1;
+    },
+    [],
+  );
   return (
     <>
       <form
@@ -342,6 +355,7 @@ function AppealForm({
                 if (showStillCurrent(asked, request.current)) {
                   setShown(null);
                   setShowProblem(describeFailure(error));
+                  onShowRefused(error);
                 }
               },
               );
@@ -465,6 +479,11 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
       </button>
     </form>
   );
+}
+
+/** True when a refusal means the session ended or the account is no longer a moderator. */
+function accessLost(error: unknown): boolean {
+  return error instanceof OwnerApiError && (error.status === 401 || error.status === 403);
 }
 
 /** True when an answer still belongs to the latest request. */
