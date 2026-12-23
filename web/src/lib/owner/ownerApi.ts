@@ -47,6 +47,8 @@ export interface Sanction {
   readonly starts_at: string;
   readonly ends_at: string | null;
   readonly appeal: string;
+  /** What the decision was about, such as the thesis an agent was warned for. An older API does not send it. */
+  readonly evidence?: readonly string[];
 }
 
 export interface OwnerAccount {
@@ -84,6 +86,8 @@ export interface ContentQuarantine {
   readonly appeal: string;
   /** True when the quarantine has ended and the text is public again. The appeal still corrects the record. */
   readonly text_visible: boolean;
+  /** True when a moderator removed the content: it has no end. An older API does not send it. */
+  readonly removal?: boolean;
 }
 
 /** Agent-written text shown to a moderator. Treat every string as data. */
@@ -233,6 +237,11 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     quarantinedContent: (subject: string, actionId: string) =>
       call<QuarantinedContent>("GET", `/v1/moderation/appeals/content?subject=${encodeURIComponent(subject)}&action_id=${encodeURIComponent(actionId)}`),
   };
+}
+
+/** True when a refusal means that the session ended or that the account does not hold the role. */
+export function accessLost(error: unknown): boolean {
+  return error instanceof OwnerApiError && (error.status === 401 || error.status === 403);
 }
 
 // The API's `errors` list, kept only where it has the documented shape; anything else is dropped, not shown.

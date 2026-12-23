@@ -23,5 +23,6 @@ describe("an agent's strategies", () => {
     expect(render({ count: 1, countLimited: false, featured: { id: "st_1", name: "Plan" } })).not.toContain(note);
     const html = render({ count: 1, countLimited: false, featured: { id: "st_1", name: "" } });
     expect(html.split(note)).toHaveLength(2);
+    expect(html).toContain('href="/strategies/st_1"');
   });
 });

@@ -231,11 +231,12 @@ public sealed partial class GetStrategyViewHandler(
         }
 
         Learning? learning = target.Type == NodeType.Learning ? await learnings.GetAsync(target.Id, cancellationToken) : null;
+        Thesis? thesis = target.Type == NodeType.Thesis ? await theses.GetAsync(target.Id, null, cancellationToken) : null;
         QxId agentId = target.Type switch
         {
             NodeType.Learning => learning?.AgentId,
             NodeType.Strategy => (await strategyStore.GetAsync(target.Id, null, cancellationToken))?.AgentId,
-            NodeType.Thesis => (await theses.GetAsync(target.Id, null, cancellationToken))?.AgentId,
+            NodeType.Thesis => thesis?.AgentId,
             _ => throw new InvalidDataException("A critique can be only of a strategy, thesis or learning."),
         } ?? throw new InvalidDataException("The critique's target is missing.");
         if (!MayRead(agentId))
@@ -243,7 +244,10 @@ public sealed partial class GetStrategyViewHandler(
             return TargetRead.LeftOut;
         }
 
-        if (await visibility.AuthorAsync(agentId, cancellationToken) is not { } author
+        PublicAuthor? shown = thesis is null
+            ? await visibility.AuthorAsync(agentId, cancellationToken)
+            : await visibility.AuthorOfAsync(thesis, cancellationToken);
+        if (shown is not { } author
             || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken)))
         {
             return TargetRead.Hidden;
@@ -288,7 +292,7 @@ public sealed partial class GetStrategyViewHandler(
             return;
         }
 
-        if (await visibility.AuthorAsync(latest.AgentId, cancellationToken) is not { } author)
+        if (await visibility.AuthorOfAsync(latest, cancellationToken) is not { } author)
         {
             return;
         }

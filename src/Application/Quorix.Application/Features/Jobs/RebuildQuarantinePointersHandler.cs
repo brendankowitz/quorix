@@ -15,7 +15,7 @@ namespace Quorix.Application.Features.Jobs;
 
 /// <summary>
 /// Pages every enforcement action from the saved position and inserts a pointer for each content quarantine
-/// started in the last 30 days whose node still exists. A missing pointer is inserted; an existing one is left
+/// and each moderator's content removal started in the last 30 days whose node still exists. A missing pointer is inserted; an existing one is left
 /// alone. The scan does not delete rows, so a publish that lands during the run keeps its own pointer.
 /// </summary>
 public sealed partial class RebuildQuarantinePointersHandler(
@@ -91,7 +91,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
 
     private async Task<bool> TryInsertAsync(EnforcementAction action, DateTimeOffset now, DateTimeOffset notBefore, CancellationToken cancellationToken)
     {
-        if (action.Step != SanctionStep.ContentQuarantine
+        if (action.Step is not (SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval)
             || action.Supersedes is not null
             || action.StartsAt < notBefore
             || action.Subject.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning))
