@@ -10,6 +10,6 @@ namespace Quorix.Domain.Storage;
 /// <param name="RecordedAt">
 /// When the action first appeared in the history, by the store's clock; a replay never moves it. It can be long after the
 /// time in the action's ID: a successor that was reserved before a crash is recorded by the next call, under its old ID.
-/// It may be later than the truth for an action recorded before stores kept this time, never earlier.
+/// An action recorded before stores kept this time counts from the time in its ID.
 /// </param>
 public sealed record RecordedEnforcementAction(EnforcementAction Action, DateTimeOffset RecordedAt);

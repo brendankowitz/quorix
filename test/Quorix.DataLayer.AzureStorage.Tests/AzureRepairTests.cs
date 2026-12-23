@@ -7,6 +7,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Time.Testing;
+using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Queues;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -313,26 +314,20 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
-    public async Task GivenAHistoryRowAnEarlierVersionWroteAgain_WhenTheActionIsAppendedAgain_ThenItsTimeIsThatOfTheRewriteAndStays()
+    public async Task GivenAHistoryRowOfAnEarlierBuild_WhenTheActionIsAppendedAgain_ThenItCountsFromItsDecision()
     {
-        // Arrange: earlier versions replaced the row on every replay, which moves its service time.
+        // Arrange: such a build wrote no first-recorded time, and replaced the row on every replay.
         await using StorageHarness storage = await fixture.CreateAsync();
         NodeRef subject = new(NodeType.Agent, Samples.NewId());
         EnforcementAction action = Samples.Enforcement(subject);
         await storage.Enforcement.AppendAsync(action, Ct);
-        DateTimeOffset first = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
-        TableEntity row = await fixture.Tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
-        await Task.Delay(20, Ct);
-        await fixture.Tables.Enforcement.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
-        DateTimeOffset rewritten = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
-        await Task.Delay(20, Ct);
+        await fixture.Tables.Enforcement.UpsertEntityAsync(GraphEntities.Enforcement(action, StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(action.Id)), TableUpdateMode.Replace, Ct);
 
         // Act
         await storage.Enforcement.AppendAsync(action, Ct);
 
-        // Assert: too late a time only makes the ledger wait longer.
-        rewritten.ShouldBeGreaterThan(first);
-        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(rewritten);
+        // Assert
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBe(action.Id.Timestamp);
     }
 
     [Fact]
