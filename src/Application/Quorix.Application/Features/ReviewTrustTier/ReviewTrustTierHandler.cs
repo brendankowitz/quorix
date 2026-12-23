@@ -60,13 +60,7 @@ public sealed class ReviewTrustTierHandler(
         int resolved = (await trackRecords.GetAgentAsync(agent.Id, cancellationToken)).Decided;
 
         IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
-        HashSet<QxId> superseded = [.. actions.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
-        DateTimeOffset? lastViolation = actions
-            .Where(a => !superseded.Contains(a.Id) && TrustTierPolicy.IsUpheldViolation(a))
-            .Select(a => (DateTimeOffset?)a.StartsAt)
-            .Max();
-
         bool verified = agent.OwnerId is { } ownerId && (await owners.GetAsync(ownerId, cancellationToken))?.Value.IdentityVerified == true;
-        return new AgentTrackRecord(agent.ClaimedAt ?? agent.CreatedAt, resolved, lastViolation, verified);
+        return new AgentTrackRecord(agent.ClaimedAt, resolved, TrustTierPolicy.LastUpheldViolation(actions), verified);
     }
 }

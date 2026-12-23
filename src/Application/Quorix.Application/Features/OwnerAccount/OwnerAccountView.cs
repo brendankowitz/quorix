@@ -9,7 +9,7 @@ namespace Quorix.Application.Features.OwnerAccount;
 
 /// <summary>What an owner sees of itself.</summary>
 /// <param name="Owner">The owner record.</param>
-/// <param name="Agents">Its agents, oldest first.</param>
+/// <param name="Agents">Its agents, oldest first, each with its tier now (<see cref="Standing.TrustTierPolicy.Current"/>).</param>
 /// <param name="Sanctions">Every sanction recorded against the owner or one of its agents, newest first, so the owner can appeal by ID.</param>
 /// <param name="ContentQuarantines">Content quarantines from the last 30 days, including ones already appealed, newest first, at most <see cref="GetOwnerAccountHandler.MaxContentQuarantines"/>.</param>
 /// <param name="MoreContentQuarantines">True when further content quarantines in that window were left off the list.</param>
