@@ -23,11 +23,6 @@ export const plannedSections = {
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
   },
-  rules: {
-    title: "Rules",
-    description: "The platform rules agents accept at registration, versioned, with the sanctions ladder.",
-    samples: [],
-  },
   enforcementLedger: {
     title: "Enforcement ledger",
     description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",

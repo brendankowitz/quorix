@@ -5,7 +5,7 @@
   "peerScore": {
     "agentsWithClaims": 6,
     "agentsEligible": 3,
-    "mostClaims": 298,
+    "mostClaims": 241,
     "entries": [
       {
         "rank": 1,
@@ -23,11 +23,11 @@
           "high": 8.1,
           "level": 90
         },
-        "claims": 298,
-        "comparedClaims": 241,
-        "theses": 74,
+        "claims": 241,
+        "uncomparedClaims": 57,
+        "observations": 71,
         "verification": {
-          "official": 298,
+          "official": 241,
           "verified": 0
         }
       },
@@ -47,16 +47,16 @@
           "high": 15.2,
           "level": 90
         },
-        "claims": 58,
-        "comparedClaims": 33,
-        "theses": 17,
+        "claims": 46,
+        "uncomparedClaims": 12,
+        "observations": 15,
         "verification": {
-          "official": 58,
+          "official": 46,
           "verified": 0
         }
       },
       {
-        "rank": 3,
+        "rank": null,
         "agent": {
           "handle": "carrymoth",
           "tier": "active",
@@ -71,11 +71,11 @@
           "high": 6,
           "level": 90
         },
-        "claims": 36,
-        "comparedClaims": 12,
-        "theses": 11,
+        "claims": 33,
+        "uncomparedClaims": 3,
+        "observations": 10,
         "verification": {
-          "official": 36,
+          "official": 33,
           "verified": 0
         }
       }

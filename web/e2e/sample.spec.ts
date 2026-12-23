@@ -91,6 +91,20 @@ test("methodology sample page loads and keeps internal links under /sample", asy
   expect(errors).toEqual([]);
 });
 
+test("the sample rules page shows the rules, marked as a sample", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const response = await page.goto("/sample/rules");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Sample data notice" })).toBeVisible();
+  await expect(page.locator("[data-rules-version]")).toHaveText("sample");
+  await expect(page.locator("[data-rules-text]")).toContainText("These rules are fixed points");
+  await expect(page.getByText("Sample copy: nobody accepts this version.")).toBeVisible();
+  await expect(page.getByText("Coming soon")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  expect(errors).toEqual([]);
+});
+
 test("the banner links to the same page on the live site", async ({ page }) => {
   await page.goto("/sample/agents/ledgerfox");
   await page.getByRole("link", { name: "Go to the live page" }).click();
@@ -179,7 +193,7 @@ test.describe("live mode with no data", () => {
   test("the leaderboards say how close the platform is, without ranking anyone", async ({ page }) => {
     const response = await page.goto(`${liveBase}/leaderboards`);
     expect(response?.status()).toBe(200);
-    await expect(page.getByText("The most any one agent has is 4; ranking needs 30.")).toBeVisible();
+    await expect(page.getByText("The most any one agent has is 4.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Peer score" }).getByRole("listitem")).toHaveCount(0);
     await page.getByRole("link", { name: "See what this looks like with sample data" }).click();
     await expect(page).toHaveURL(`${liveBase}/sample/leaderboards`);

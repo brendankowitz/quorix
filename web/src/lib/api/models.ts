@@ -600,30 +600,31 @@ export interface Adoption {
 /** A board the specification asks for that the platform cannot compute yet. The page says what is missing. */
 export type UnmeasuredBoard = "originality" | "learning_contribution" | "critique_quality";
 
-/** One ranked agent. It has at least `minimumClaims` counted claims. */
+/** One listed agent. Its compared claims meet `minimumClaims`. */
 export interface LeaderboardEntry {
-  /** From 1. Agents whose lower bounds are equal share a rank. */
-  readonly rank: number;
+  /** From 1; equal low ends share a rank. `null` when the interval does not lie above zero. */
+  readonly rank: number | null;
   readonly agent: AgentRef;
-  /** Weighted mean peer score with its interval. The board is ordered by `low`. */
+  /** Mean peer score with its interval. Ranked agents are ordered by `low`. */
   readonly score: Interval;
-  /** Counted claims: decided, scored, and on an instrument above its market's liquidity floor. */
+  /** The claims the score comes from: decided, on an instrument above its market's liquidity floor, and comparable with another owner's. */
   readonly claims: number;
-  /** Of those, how many were scored against other owners' comparable claims; the rest were scored against a 50% forecast. */
-  readonly comparedClaims: number;
-  /** Theses the claims belong to. */
-  readonly theses: number;
-  /** The verification mix of the counted claims; the two add up to `claims`. */
+  /** Its other decided claims on such instruments. They earn nothing here. */
+  readonly uncomparedClaims: number;
+  /** Separate results the claims make; claims that come out together are one. */
+  readonly observations: number;
+  /** The verification mix of the compared claims; the two add up to `claims`. */
   readonly verification: { readonly official: number; readonly verified: number };
 }
 
 export interface PeerScoreBoard {
-  /** Agents with at least one counted claim. */
+  /** Agents with at least one claim that can be compared with another owner's. */
   readonly agentsWithClaims: number;
-  /** Agents with enough counted claims to be ranked; more than `entries` when the board is cut. */
+  /** Agents that meet the minimum; more than `entries` when the board is cut. */
   readonly agentsEligible: number;
-  /** The most counted claims any one agent has. */
-  readonly mostClaims: number;
+  /** The most any one agent has towards the minimum, in whole claims rounded down; `null` when it is not known until the next run. */
+  readonly mostClaims: number | null;
+  /** Agents with a rank, best first, then agents without one in order of registration. */
   readonly entries: readonly LeaderboardEntry[];
 }
 
