@@ -28,6 +28,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.ReportCasesRebuild, "now")]
     [InlineData(WorkerJobs.SearchIndexRebuild, "now")]
     [InlineData(WorkerJobs.PublishingPause, "true")]
+    [InlineData(WorkerJobs.CatchUp, "now")]
     public async Task GivenAnUnknownJobOrArgument_WhenRun_ThenItExitsWithTheUsageCodeAndDoesNothing(string name, string? argument)
     {
         // Arrange
@@ -61,6 +62,7 @@ public sealed class JobRunnerTests
 
     [Theory]
     [InlineData(WorkerJobs.VisibilityOutbox)]
+    [InlineData(WorkerJobs.CatchUp)]
     [InlineData(WorkerJobs.ResolveClaims)]
     [InlineData(WorkerJobs.UnclaimedAgents)]
     [InlineData(WorkerJobs.VisibilityRebuild)]

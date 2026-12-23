@@ -18,7 +18,7 @@ namespace Quorix.Workers.Jobs;
 /// once first; a job that cannot reach storage fails, and the platform's retry policy runs it again. No job mints
 /// IDs, so none leases an ID-generator instance.
 /// </summary>
-public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatcher dispatcher, ILogger<JobRunner> logger)
+public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatcher dispatcher, CatchUpJob catchUp, ILogger<JobRunner> logger)
 {
     public const int Succeeded = 0;
     public const int Failed = 1;
@@ -37,6 +37,11 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
             }
 
             return await RunModeratorAsync(change, cancellationToken);
+        }
+
+        if (name == WorkerJobs.CatchUp && arguments is ([] or [WorkerJobs.CatchUpConfirm]))
+        {
+            return await RunCatchUpAsync(arguments.Count > 0, cancellationToken);
         }
 
         IRequest<QxResult<JobRun>>? request = WorkerJobs.Parse(name, arguments, out string? usage);
@@ -62,6 +67,29 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             LogFailed(logger, name, exception);
+            return Failed;
+        }
+    }
+
+    private async Task<int> RunCatchUpAsync(bool confirm, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await InitializeStorageAsync(cancellationToken);
+            if (confirm)
+            {
+                bool confirmed = await catchUp.ConfirmAsync(cancellationToken);
+                LogConfirmed(logger, confirmed);
+                return confirmed ? Succeeded : Failed;
+            }
+
+            (JobRun run, bool succeeded) = await catchUp.RunAsync(cancellationToken);
+            LogRan(logger, WorkerJobs.CatchUp, run.Processed, run.Finished);
+            return succeeded ? Succeeded : Failed;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            LogFailed(logger, WorkerJobs.CatchUp, exception);
             return Failed;
         }
     }
@@ -99,6 +127,9 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
 
     [LoggerMessage(EventId = 4020, Level = LogLevel.Information, Message = "Job {Job} processed {Processed} (finished: {Finished}).")]
     private static partial void LogRan(ILogger logger, string job, int processed, bool finished);
+
+    [LoggerMessage(EventId = 4032, Level = LogLevel.Information, Message = "Catch-up: the rollout is confirmed (all recorded: {Confirmed}).")]
+    private static partial void LogConfirmed(ILogger logger, bool confirmed);
 
     [LoggerMessage(EventId = 4021, Level = LogLevel.Error, Message = "Job {Job} was refused with {Code}.")]
     private static partial void LogRefused(ILogger logger, string job, string code);
