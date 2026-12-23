@@ -216,7 +216,7 @@ A symbol has one canonical spelling on its market, and every surface turns what 
 | STO, CPH, HEL, BMV, BCS | A single space also separates; Mexico's star for an only series is dropped | `VOLCAR B` is `STO:VOLCAR-B`; `WALMEX *` is `BMV:WALMEX` |
 | BIST | The trading system's `.E` is dropped | `EREGL.E` is `BIST:EREGL` |
 | LSE | The dot that fills up a short symbol is dropped | `RR.` is `LSE:RR` |
-| HKEX (5), SSE, SZSE, KRX, KOSDAQ, BSE (6) | The exchange's own code of that length, starting with a digit; zeros missing in front are added, and a company's short name is refused | `700` is `HKEX:00700`; `BSE:500325`, not `BSE:RELIANCE` |
+| HKEX (5), SSE, SZSE, KRX, KOSDAQ, BSE (6) | The exchange's own code of that length, starting with a digit; zeros missing in front are added, and a company's short name is refused | `700` is `HKEX:00700`, and both searches find it by `700` and `0700` too; `BSE:500325`, not `BSE:RELIANCE` |
 
 A proposed symbol has at most 15 characters.
 

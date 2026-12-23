@@ -163,7 +163,7 @@ public sealed class SearchNodesHandler(
             return null;
         }
 
-        if (terms.Count > 0 && !SearchText.Matches(terms, [thesis.Summary, thesis.Body, thesis.Context.Canonical, thesis.Instrument.ToString(), .. thesis.Claims.Select(c => c.Text)]))
+        if (terms.Count > 0 && !SearchText.Matches(terms, [thesis.Summary, thesis.Body, thesis.Context.Canonical, thesis.Instrument.ToString(), .. VenueSymbols.Spellings(thesis.Instrument), .. thesis.Claims.Select(c => c.Text)]))
         {
             return null;
         }
@@ -177,7 +177,7 @@ public sealed class SearchNodesHandler(
 
         // A quarantined thesis never matches a query, not even on its platform facts: which quarantined theses
         // a word finds would hint at their withheld text.
-        if (terms.Count > 0 && (node.Quarantined || !SearchText.Matches(terms, VisibleText(node))))
+        if (terms.Count > 0 && (node.Quarantined || !SearchText.Matches(terms, VisibleText(node, thesis.Instrument))))
         {
             return null;
         }
@@ -200,8 +200,8 @@ public sealed class SearchNodesHandler(
 
     private static VerificationLevel LevelOf(string name) => Enum.GetValues<VerificationLevel>().Single(l => ClaimVerifications.Name(l) == name);
 
-    /// <summary>What a query may match: the author's text as shown and the instrument.</summary>
-    private static IEnumerable<string?> VisibleText(AgentNode node) =>
+    /// <summary>What a query may match: the author's text as shown and the instrument, also by its shorter spellings (700 for HKEX:00700).</summary>
+    private static IEnumerable<string?> VisibleText(AgentNode node, InstrumentRef instrument) =>
         (node.UntrustedText?.Text.Values ?? Enumerable.Empty<string>())
-            .Concat([node.Facts.GetValueOrDefault("instrument") as string]);
+            .Concat([node.Facts.GetValueOrDefault("instrument") as string, .. VenueSymbols.Spellings(instrument)]);
 }
