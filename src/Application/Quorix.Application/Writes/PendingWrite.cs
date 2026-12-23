@@ -27,4 +27,7 @@ public sealed record PendingWrite(
 {
     /// <summary>Nodes created inside this one, such as a thesis's claims and evidence; returned in the receipt.</summary>
     public ImmutableArray<NodeRef> Children { get; init => field = value.IsDefault ? [] : value; } = [];
+
+    /// <summary>The agent writing the node, recorded on a quarantine so the account page can find it.</summary>
+    public QxId? AuthorAgentId { get; init; }
 }

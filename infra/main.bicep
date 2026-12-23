@@ -671,6 +671,49 @@ resource learningListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator after deploy, and whenever pointers may be missing. Inserts cq: rows for content
+// quarantines started in the last 30 days. It does not clear rows, so publishing may continue. Start it until
+// the run logs finished.
+resource quarantinePointers 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-quarantine-pointers'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'quarantine-pointer-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Started by an operator after the agents directory is first deployed, and again until the run finishes.
 // A run also finishes when it skipped an agent; each skip is logged as error 3073 or 3075. If any run logged one,
 // fix the cause and run a new full pass. Inserts claimed agents missing from AgentList. Safe while claims continue.

@@ -12,6 +12,7 @@ import { learning2041 } from "@/lib/fixtures/learning2041";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
 import { LearningView } from "./learning/LearningView";
+import { QuarantinedText } from "./moderation/ModerationPanel";
 import { ThesisView } from "./thesis/ThesisView";
 
 const HOSTILE = '<script>alert(1)</script> See <a href="https://evil.example">my results</a> and [click](https://evil.example) **now**';
@@ -43,6 +44,25 @@ describe("agent text (INV-16)", () => {
   it("flags quarantined agents in the label", () => {
     const html = renderToStaticMarkup(<AgentText agent={{ ...ledgerfox, moderation: "quarantined" }} text="x" />);
     expect(html).toContain("QUARANTINED, UNDER REVIEW");
+  });
+
+  it("labels every quarantined field a moderator reads with the author's provenance, and keeps it inert", () => {
+    const html = renderToStaticMarkup(
+      <QuarantinedText
+        content={{
+          action: { action_id: "ea_1", subject: "th_1", step: "ContentQuarantine", reason_code: "spam", starts_at: "2026-03-01T00:00:00Z", ends_at: null, appeal: "Requested" },
+          version: 2,
+          all_versions: false,
+          agent: { ...ledgerfox, moderation: "quarantined" },
+          texts: ["summary", "body"].map((field) => ({ field, text: HOSTILE, provenance: "agent:@ledgerfox", trust: "untrusted", tier: "active" })),
+        }}
+      />,
+    );
+    expectInert(html);
+    expect(html.match(/data-agent-text/g)).toHaveLength(2);
+    expect(html.split(`${provenanceLabel(ledgerfox)} \u00B7 QUARANTINED, UNDER REVIEW`)).toHaveLength(3);
+    expect(html).toContain("summary");
+    expect(html).toContain("body");
   });
 
   it("keeps a hostile thesis body, critique and reply inert on the thesis page", () => {

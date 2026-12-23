@@ -50,6 +50,7 @@ internal static class OwnerAccountEndpoints
 
         RouteGroupBuilder me = app.MapGroup("/v1/owners/me").WithTags("Owner").RequireOwner();
         me.MapGet("", AccountAsync).WithSummary("The signed-in owner: its agents and their keys, its passkeys and the sanctions it can appeal.");
+        me.MapGet("/content-quarantines", ContentQuarantinesAsync).WithSummary("The next older page of the owner's content quarantines.");
         me.MapDelete("/sessions", SignOutEverywhereAsync).WithSummary("End every session of this owner.");
         me.MapPost("/passkeys/options", BeginAdditionAsync).WithSummary("Start adding another passkey.");
         me.MapPost("/passkeys", CompleteAdditionAsync).WithSummary("Complete adding another passkey (at most ten).");
@@ -139,7 +140,47 @@ internal static class OwnerAccountEndpoints
             [.. (await credentials.ListPasskeysAsync(ownerId, cancellationToken)).Select(p => new OwnerPasskeyDto(p.CredentialHash.Value, p.CreatedAt, p.LastUsedAt))],
             await contact.IsOnFileAsync(ownerId, cancellationToken),
             await ModeratorRole.IsActiveAsync(moderators, enforcement, ownerId, timeProvider.GetUtcNow(), cancellationToken),
-            [.. view.Sanctions.Select(ModerationEndpoints.Response)]));
+            [.. view.Sanctions.Select(ModerationEndpoints.Response)],
+            [.. view.ContentQuarantines.Select(q => new ContentQuarantineDto(
+                new NodeRef(NodeType.EnforcementAction, q.ActionId).ToString(),
+                q.Subject.ToString(),
+                q.ReasonCode,
+                q.StartsAt,
+                q.EndsAt,
+                q.Appeal.ToString(),
+                q.TextVisible))],
+            view.MoreContentQuarantines,
+            view.ContentQuarantinesAfter?.ToString(),
+            view.ContentQuarantinesMissing));
+    }
+
+    private static async Task<IResult> ContentQuarantinesAsync(string? after, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    {
+        ContentQuarantineCursor? cursor = string.IsNullOrEmpty(after) ? null : ContentQuarantineCursor.TryParse(after);
+        if (cursor is null && !string.IsNullOrEmpty(after))
+        {
+            return Send.Failure(QxError.Invalid("after", "Send the cursor from the last answer: content_quarantines_after or next_after."));
+        }
+
+        QxResult<OwnerContentQuarantinePage> page = await mediator.SendAsync(new GetOwnerContentQuarantines(HumanCaller.Owner(context), cursor), cancellationToken);
+        if (!page.IsSuccess)
+        {
+            return Send.Failure(page.Error!);
+        }
+
+        QxId ownerId = HumanCaller.Owner(context);
+        return TypedResults.Ok(new OwnerContentQuarantinesResponse(
+            new NodeRef(NodeType.Owner, ownerId).ToString(),
+            [.. page.Value.Items.Select(q => new ContentQuarantineDto(
+                new NodeRef(NodeType.EnforcementAction, q.ActionId).ToString(),
+                q.Subject.ToString(),
+                q.ReasonCode,
+                q.StartsAt,
+                q.EndsAt,
+                q.Appeal.ToString(),
+                q.TextVisible))],
+            page.Value.NextAfter?.ToString(),
+            page.Value.ItemsMissing));
     }
 
     private static async Task<IResult> SignOutEverywhereAsync(OwnerSessions sessions, HttpContext context, CancellationToken cancellationToken)

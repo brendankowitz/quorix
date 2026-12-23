@@ -158,6 +158,26 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenEnforcementActions_WhenAllAreListed_ThenEachAppendedActionAppears()
+    {
+        // Arrange: the shared table holds other tests' actions, so the assertion keeps this test's own IDs.
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction first = Samples.Enforcement(subject);
+        EnforcementAction second = Samples.Enforcement(subject);
+        await Storage.Enforcement.AppendAsync(first, Ct);
+        await Storage.Enforcement.AppendAsync(second, Ct);
+
+        // Act
+        List<StoredEnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAllAsync(2, t, Ct));
+
+        // Assert
+        foreach (EnforcementAction appended in new[] { first, second })
+        {
+            listed.Single(row => row.Row == new NodeRef(NodeType.EnforcementAction, appended.Id).ToString()).Action.ShouldNotBeNull().Id.ShouldBe(appended.Id);
+        }
+    }
+
+    [Fact]
     public async Task GivenSuccessorsRacingForOneAction_WhenAppended_ThenExactlyOneWinsAndEveryCallerIsToldWhich()
     {
         for (int round = 0; round < 5; round++)
@@ -244,6 +264,8 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         {
             Step = SanctionStep.OwnerBan,
             RulesVersion = "2026-06",
+            SubjectVersion = 2,
+            SubjectHash = Samples.Hash("held"),
             PriorTier = TrustTier.Active,
             PriorAgentTiers = [new AgentPriorTier(Samples.NewId(), TrustTier.Trusted), new AgentPriorTier(Samples.NewId(), TrustTier.Probation)],
         };
@@ -253,6 +275,8 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         WriteOutcome created = await Storage.Enforcement.AppendAsync(action, Ct);
         WriteOutcome replay = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [.. action.PriorAgentTiers] }, Ct);
         WriteOutcome changed = await Storage.Enforcement.AppendAsync(action with { PriorAgentTiers = [action.PriorAgentTiers[0]] }, Ct);
+        WriteOutcome changedVersion = await Storage.Enforcement.AppendAsync(action with { SubjectVersion = 3 }, Ct);
+        WriteOutcome changedHash = await Storage.Enforcement.AppendAsync(action with { SubjectHash = Samples.Hash("other") }, Ct);
         await Storage.Enforcement.AppendAsync(bare, Ct);
         List<EnforcementAction> listed = await Equivalence.ReadAllAsync(t => Storage.Enforcement.ListAsync(subject, 10, t, Ct));
 
@@ -260,6 +284,8 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
         created.ShouldBe(WriteOutcome.Created);
         replay.ShouldBe(WriteOutcome.AlreadyExists);
         changed.ShouldBe(WriteOutcome.Conflict);
+        changedVersion.ShouldBe(WriteOutcome.Conflict);
+        changedHash.ShouldBe(WriteOutcome.Conflict);
         listed.Count.ShouldBe(2);
         listed[1].ShouldBeEquivalentJson(action);
         listed[1].PriorAgentTiers.ShouldBe(action.PriorAgentTiers);

@@ -92,6 +92,25 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
     }
 
+    public async Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
+    {
+        string partitionKey = StorageKeys.ObjectPartition(thesisId);
+        if (version is null)
+        {
+            TableEntity? head = await _tables.Theses.GetAsync(partitionKey, StorageKeys.Head, ["v"], cancellationToken);
+            if (head is null)
+            {
+                return null;
+            }
+
+            version = ThesisEntities.HeadVersion(head);
+        }
+
+        return await _tables.Theses.GetAsync(partitionKey, StorageKeys.VersionRow(version.Value), ["h"], cancellationToken) is { } row
+            ? Values.OptionalHash(row, "h")
+            : null;
+    }
+
     public Task<Page<Listed<Thesis>>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         ListLatestAsync(_tables.ByAgent, StorageKeys.ObjectPartition(agentId), limit, continuationToken, cancellationToken);
 

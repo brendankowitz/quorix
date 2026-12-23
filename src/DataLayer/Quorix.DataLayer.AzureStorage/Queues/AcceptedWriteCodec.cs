@@ -34,6 +34,21 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                 writer.WriteString("i", quarantine.ActionId.ToString());
                 writer.WriteString("r", quarantine.ReasonCode);
                 writer.WriteString("rv", quarantine.RulesVersion);
+                if (quarantine.AgentId is { } agentId)
+                {
+                    writer.WriteString("ag", agentId.ToString());
+                }
+
+                if (quarantine.SubjectVersion is { } subjectVersion)
+                {
+                    writer.WriteNumber("sv", subjectVersion);
+                }
+
+                if (quarantine.SubjectHash is { } subjectHash)
+                {
+                    writer.WriteString("sh", subjectHash.Value);
+                }
+
                 writer.WriteEndObject();
             }
 
@@ -68,5 +83,30 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
     private static AcceptedQuarantine DecodeQuarantine(JsonElement quarantine) => new(
         QxId.TryParse(quarantine.GetProperty("i").GetString(), out QxId actionId) ? actionId : throw new FormatException("The quarantine action ID is malformed."),
         quarantine.GetProperty("r").GetString() is { Length: > 0 } reason ? reason : throw new FormatException("The quarantine reason code is missing."),
-        quarantine.GetProperty("rv").GetString() is { Length: > 0 } rulesVersion ? rulesVersion : throw new FormatException("The quarantine rules version is missing."));
+        quarantine.GetProperty("rv").GetString() is { Length: > 0 } rulesVersion ? rulesVersion : throw new FormatException("The quarantine rules version is missing."))
+    {
+        AgentId = ReadAgent(quarantine),
+        SubjectVersion = quarantine.TryGetProperty("sv", out JsonElement subjectVersion) ? subjectVersion.GetInt32() : null,
+        SubjectHash = ReadHash(quarantine),
+    };
+
+    private static ContentHash? ReadHash(JsonElement quarantine)
+    {
+        if (!quarantine.TryGetProperty("sh", out JsonElement hash) || hash.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return ContentHash.TryParse(hash.GetString(), out ContentHash subjectHash) ? subjectHash : throw new FormatException("The quarantine hash is malformed.");
+    }
+
+    private static QxId? ReadAgent(JsonElement quarantine)
+    {
+        if (!quarantine.TryGetProperty("ag", out JsonElement agent) || agent.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        return QxId.TryParse(agent.GetString(), out QxId agentId) ? agentId : throw new FormatException("The quarantine agent ID is malformed.");
+    }
 }

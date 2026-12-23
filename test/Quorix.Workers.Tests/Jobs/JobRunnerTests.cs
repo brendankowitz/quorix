@@ -57,6 +57,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.ResolveClaims)]
     [InlineData(WorkerJobs.UnclaimedAgents)]
     [InlineData(WorkerJobs.VisibilityRebuild)]
+    [InlineData(WorkerJobs.QuarantinePointerRebuild)]
     [InlineData(WorkerJobs.AgentListRebuild)]
     public async Task GivenEmptyStorage_WhenAScheduledOrRebuildJobRunsWithoutAnIdInstance_ThenItSucceeds(string name)
     {

@@ -35,6 +35,19 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenPublishedThesis_WhenTheStoredHashIsRead_ThenItIsTheAcceptedHashAndAbsentVersionsAreNull()
+    {
+        Thesis thesis = Samples.Thesis();
+        ContentHash hash = Samples.Hash("accepted");
+        await Store.PublishAsync(thesis, hash, Ct);
+
+        (await Store.GetHashAsync(thesis.Id, 1, Ct)).ShouldBe(hash);
+        (await Store.GetHashAsync(thesis.Id, null, Ct)).ShouldBe(hash);
+        (await Store.GetHashAsync(thesis.Id, 2, Ct)).ShouldBeNull();
+        (await Store.GetHashAsync(Samples.NewId(), null, Ct)).ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenThesisWithoutBodyOrKill_WhenPublished_ThenAbsentOptionalValuesStayAbsent()
     {
         // Arrange

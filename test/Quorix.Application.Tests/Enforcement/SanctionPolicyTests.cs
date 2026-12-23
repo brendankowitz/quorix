@@ -97,14 +97,15 @@ public sealed class SanctionPolicyTests
     {
         // Arrange
         using TestHost host = new();
-        NodeRef thesis = new(NodeType.Thesis, TestHost.NewId());
-        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        NodeRef strategy = new(NodeType.Strategy, (await host.SeedStrategyAsync(agentId, ownerId)).Id);
+        EnforcementAction quarantine = await host.ApplySanctionAsync(new SanctionDecision(strategy, SanctionStep.ContentQuarantine, "spam", [strategy], DecisionMaker.Automated, [], TimeSpan.FromDays(7)));
         await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
         EnforcementService enforcement = scope.Resolve<EnforcementService>();
 
         // Act
-        QxResult<EnforcementAction> appeal = await enforcement.RequestAppealAsync(thesis, quarantine.Id, TestContext.Current.CancellationToken);
-        QxResult<EnforcementAction> decided = await enforcement.DecideAppealAsync(thesis, appeal.Value.Id, TestHost.NewId(), overturn: true, TestContext.Current.CancellationToken);
+        QxResult<EnforcementAction> appeal = await enforcement.RequestAppealAsync(strategy, quarantine.Id, TestContext.Current.CancellationToken);
+        QxResult<EnforcementAction> decided = await enforcement.DecideAppealAsync(strategy, appeal.Value.Id, TestHost.NewId(), overturn: true, TestContext.Current.CancellationToken);
 
         // Assert
         appeal.IsSuccess.ShouldBeTrue(appeal.Error?.ToString());

@@ -81,6 +81,9 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and true for a thesis, reading it fails as a malformed stored thesis would.</summary>
     public Func<QxId, bool>? FailReadingThesis { get; set; }
 
+    /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
+    public Func<QxId, bool>? HeadLost { get; set; }
+
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
         if (FailReadingThesis?.Invoke(thesisId) == true)
@@ -89,6 +92,11 @@ internal sealed class FakeThesisStore : IThesisStore
         }
 
         Interlocked.Increment(ref _homeReads);
+        if (version is null && HeadLost?.Invoke(thesisId) == true)
+        {
+            return Task.FromResult<Thesis?>(null);
+        }
+
         if (version is not null)
         {
             Interlocked.Increment(ref _versionReads);
@@ -98,6 +106,18 @@ internal sealed class FakeThesisStore : IThesisStore
         {
             IEnumerable<Thesis> versions = _versions.Values.Select(v => v.Thesis).Where(t => t.Id == thesisId);
             return Task.FromResult(version is { } v ? versions.FirstOrDefault(t => t.Version == v) : versions.MaxBy(t => t.Version));
+        }
+    }
+
+    public Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            IEnumerable<(Thesis Thesis, ContentHash Hash)> versions = _versions.Values.Where(v => v.Thesis.Id == thesisId);
+            (Thesis Thesis, ContentHash Hash)? stored = version is { } v
+                ? versions.Where(item => item.Thesis.Version == v).Select(item => ((Thesis, ContentHash)?)item).FirstOrDefault()
+                : versions.OrderBy(item => item.Thesis.Version).Select(item => ((Thesis, ContentHash)?)item).LastOrDefault();
+            return Task.FromResult(stored?.Hash);
         }
     }
 
