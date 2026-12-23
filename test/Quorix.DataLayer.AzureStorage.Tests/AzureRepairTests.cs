@@ -626,7 +626,8 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         List<Edge?> listed = await Equivalence.ReadAllAsync(t => ((IEdgeStore)store).ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
 
         // Assert
-        listed.ShouldBe([sound, null, null, null, null, null], ignoreOrder: true);
+        listed.Count.ShouldBe(6);
+        listed.OfType<Edge>().ShouldBe([sound]);
         await Should.ThrowAsync<Exception>(() => store.ListIncomingAsync(target, EdgeType.Forks, 10, null, Ct));
     }
 

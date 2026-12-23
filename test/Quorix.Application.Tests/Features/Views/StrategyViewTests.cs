@@ -417,6 +417,25 @@ public sealed class StrategyViewTests
         first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(rows.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
     }
 
+    [Fact]
+    public async Task GivenARunOfDamagedRowsUpToTheReadLimit_WhenTheListIsPagedToItsEnd_ThenEverySoundStrategyIsShownOnce()
+    {
+        // Arrange: the first page stops at a row that has no ID to resume after.
+        ScriptedList list = new();
+        using TestHost host = new(b => b.RegisterInstance(list).As<IStrategyListStore>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        StrategyListRow older = new((await StrategySeeds.StrategyAsync(host, author)).Id, author);
+        StrategyListRow newer = new((await StrategySeeds.StrategyAsync(host, author)).Id, author);
+        list.Pages = [[newer, .. Enumerable.Repeat(new StrategyListRow(null, author), 49), older]];
+
+        // Act
+        StrategiesView first = (await host.SendAsync(new GetStrategiesView(null))).Value;
+        StrategiesView second = (await host.SendAsync(new GetStrategiesView(first.NextCursor.ShouldNotBeNull()))).Value;
+
+        // Assert
+        first.Items.Concat(second.Items).Select(i => i.Id).ShouldBe(new[] { newer, older }.Select(r => new NodeRef(NodeType.Strategy, r.StrategyId!.Value).ToString()));
+    }
+
     [Theory]
     [InlineData(GetAgentViewHandler.MaxStrategyPages - 1, true)]
     [InlineData(GetAgentViewHandler.MaxStrategyPages, false)]
