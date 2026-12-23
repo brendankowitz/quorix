@@ -99,7 +99,7 @@ describe("EnforcementLedgerView", () => {
     expect(html).toContain("The ledger never says who an action was against");
     expect(html).toContain("at least three owners");
     expect(html).toContain("A content quarantine lasts 7 days at most, a rate restriction 7 to 30 days, and a suspension 30 days at most.");
-    expect(html).toContain("An action recorded only after its week had closed is listed later.");
+    expect(html).toContain("An action recorded only after its week had ended is listed later.");
     expect(html).not.toMatch(/href="[^"]*\/(agents|theses|learnings|instruments)\//);
   });
 
