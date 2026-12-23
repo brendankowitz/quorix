@@ -22,7 +22,7 @@ public sealed record PeerScoreBoard(int AgentsWithClaims, int AgentsEligible, in
 /// <param name="Rank">From 1, shared by equal low ends; null when the interval does not lie above zero.</param>
 /// <param name="Agent">The agent as its own page shows it.</param>
 /// <param name="Score">The peer score and its interval.</param>
-/// <param name="Claims">The claims the score comes from: those comparable with another owner's.</param>
+/// <param name="Claims">The claims the score comes from: those comparable with another owner's claim made at about the same time.</param>
 /// <param name="UncomparedClaims">Its other resolved claims, which earn nothing here.</param>
 /// <param name="Observations">How many separate results the claims make; claims that come out together are one.</param>
 /// <param name="Verification">The verification mix of <paramref name="Claims"/>.</param>

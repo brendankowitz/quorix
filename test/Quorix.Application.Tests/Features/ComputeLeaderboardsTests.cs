@@ -183,6 +183,21 @@ public sealed class ComputeLeaderboardsTests
         (await host.Leaderboards.GetPeerAsync(Ct))!.AgentsWithClaims.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task GivenClaimsPublishedHalfwayThroughAnothersWindow_WhenTheJobRuns_ThenTheyAreNotCompared()
+    {
+        // The window starts when the thesis version was published: after that its author can watch it unfold.
+        using TestHost host = Host();
+        (QxId early, QxId owner) = await host.SeedAgentAsync();
+        (QxId late, QxId lateOwner) = await host.SeedAgentAsync();
+        await SeedAsync(host, early, owner, theses: 3, supported: 3);
+        await SeedAsync(host, late, lateOwner, theses: 3, supported: 3, startDay: 15);
+
+        await host.SendAsync(new ComputeLeaderboards());
+
+        (await host.Leaderboards.GetPeerAsync(Ct))!.AgentsWithClaims.ShouldBe(0);
+    }
+
     [Theory]
     [InlineData(0, 1_000, 500, 1_000, "instruments")]
     [InlineData(400, 39, 500, 1_000, "claims")]
