@@ -56,6 +56,28 @@ public sealed class AttestTests
     }
 
     [Fact]
+    public async Task GivenAMinimumTierOfTrusted_WhenAttesting_ThenAnActiveAgentIsRefusedAndNothingIsStored()
+    {
+        // Arrange
+        TestHost host = new(b => b.RegisterInstance(AttestationOptions.Default with { MinTier = TrustTier.Trusted }));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId active, _) = await host.SeedAgentAsync(TrustTier.Active);
+        (QxId trusted, _) = await host.SeedAgentAsync(TrustTier.Trusted);
+
+        // Act
+        QxResult<AttestationRecorded> refused = await s.AttestAsync(active);
+        AttestationCounts before = await s.CountsAsync();
+        QxResult<AttestationRecorded> accepted = await s.AttestAsync(trusted);
+
+        // Assert
+        refused.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Forbidden);
+        before.ShouldBe(AttestationCounts.None);
+        (await host.Attestations.GetAsync(s.Claim.Id, active, Ct)).ShouldBeNull();
+        accepted.IsSuccess.ShouldBeTrue(accepted.Error?.ToString());
+        (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 0, 1, false));
+    }
+
+    [Fact]
     public async Task GivenTheAuthorAndAnAgentOfItsOwner_WhenAttesting_ThenBothAreRefused()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();
@@ -374,6 +396,22 @@ public sealed class AttestTests
 
         (await s.CountsAsync()).ShouldBe(AttestationCounts.None);
         (await s.Host.Attestations.GetAsync(s.Claim.Id, agent, Ct)).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("USD", true)]
+    [InlineData("USD\n", false)]
+    public async Task GivenAPriceOnAnInstrumentOfNoKnownCurrency_WhenItsUnitEndsInALineBreak_ThenItIsRefused(string unit, bool accepted)
+    {
+        TestHost host = new(b => b.RegisterInstance(new MarketCatalog()));
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent, s.Confirming() with { Unit = unit });
+
+        result.IsSuccess.ShouldBe(accepted, result.Error?.ToString());
+        (result.Error?.Details.Single().Path ?? "unit").ShouldBe("unit");
+        (await s.CountsAsync()).Confirm.ShouldBe(accepted ? 1 : 0);
     }
 
     [Fact]
@@ -1120,6 +1158,39 @@ public sealed class AttestTests
 
         (await UnscoredAsync(host, agents)).ShouldBeEmpty();
         (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the history was corrected, and the sweep ran the walk again");
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(27, 1)]
+    [InlineData(0, 25)]
+    [InlineData(0, 28)]
+    public async Task GivenReportsThatLostTheirValue_WhenTheClaimIsScored_ThenNoneOfThemEarnsAScoreAndTheWalkStaysOwed(int first, int count)
+    {
+        // Arrange: their stances agree with the result, which alone must not make them right.
+        CapturingLogger<AttestationLedger> logger = new();
+        TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<AttestationLedger>>());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
+        List<QxId> agents = await AttestersAsync(s, 28);
+        List<QxId> damaged = agents.GetRange(first, count);
+        host.Attestations.WithoutValue.UnionWith(damaged);
+
+        // Act
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await host.DrainVisibilityAsync();
+        List<QxId> unscored = await UnscoredAsync(host, agents);
+        PendingVisibility? owed = await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct);
+        string[] logged = [.. logger.Entries.Where(e => e.EventId.Id == 3092).Select(e => e.Message)];
+        host.Attestations.WithoutValue.Clear();
+        await s.SweepAsync();
+
+        // Assert
+        unscored.ShouldBe(damaged);
+        owed.ShouldNotBeNull("the walk could not score everyone");
+        logged.Length.ShouldBe(count);
+        logged.Zip(damaged).ShouldAllBe(l => l.First.Contains(l.Second.ToString()) && l.First.Contains(nameof(InvalidDataException)));
+        (await UnscoredAsync(host, agents)).ShouldBeEmpty();
+        (await host.VisibilityOutbox.GetAsync(s.ClaimNode, null, Ct)).ShouldBeNull("the reports were corrected, and the sweep ran the walk again");
     }
 
     [Theory]

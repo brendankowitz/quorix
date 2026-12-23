@@ -195,7 +195,6 @@ public sealed class AttestationRulesTests
     [InlineData("eps_diluted", "sec-edgar", "EUR", AttestationStance.Confirm, 5_000, null)]
     [InlineData("revenue", "sec-edgar", "EUR", AttestationStance.Confirm, 9_000, null)]
     [InlineData("revenue", "sec-edgar", "EUR", AttestationStance.Dispute, 5_000, false)]
-    [InlineData("revenue", "sec-edgar", null, AttestationStance.Confirm, 5_000, null)]
     [InlineData("revenue", "of-no-known-currency", "EUR", AttestationStance.Confirm, 5_000, true)]
     public void GivenAnAmountInACurrency_WhenTheOfficialSourceCountsInAnother_ThenTheirValuesAreNeverCompared(
         string metric, string source, string? unit, AttestationStance stance, double reported, bool? right) =>
@@ -211,6 +210,20 @@ public sealed class AttestationRulesTests
     public void GivenAPriceInACurrency_WhenTheInstrumentIsQuotedInAnother_ThenTheirValuesAreNeverCompared(
         string unit, string quoteCurrency, AttestationStance stance, double reported, bool? right) =>
         IsRight("price", ClaimTest.At, Verdict.Supported, stance, 200, (decimal)reported, unit: unit, quoteCurrency: quoteCurrency).ShouldBe(right);
+
+    [Theory]
+    [InlineData("price", "USD", null)]
+    [InlineData("return", null, null)]
+    [InlineData("revenue", "USD", null)]
+    [InlineData("price", null, 200)]
+    [InlineData("revenue", null, 200)]
+    public void GivenAReportThatLostItsValueOrItsCurrency_WhenScored_ThenItFailsInsteadOfBeingRight(string metric, string? unit, int? reported) =>
+        Should.Throw<InvalidDataException>(() => IsRight(
+            metric, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 200, reported, unit: unit, source: "sec-edgar", quoteCurrency: "USD"));
+
+    [Fact]
+    public void GivenAnEvent_WhenScored_ThenItsReportNeedsNoValue() =>
+        IsRight(ClaimMetrics.Text, ClaimTest.At, Verdict.Supported, AttestationStance.Confirm, 1, null).ShouldBe(true);
 
     [Fact]
     public void GivenAReturn_WhenTheInstrumentHasAQuoteCurrency_ThenItIsStillCompared() =>
@@ -241,10 +254,10 @@ public sealed class AttestationRulesTests
 
     private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal reported, int? officialTicksLater = 0, string? unit = null, string source = "test", string quoteCurrency = "")
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal? reported, int? officialTicksLater = 0, string? unit = null, string source = "test", string quoteCurrency = "")
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
-        AttestedReport report = new(stance, MetricValue.FromDecimal(reported), null, By, unit, null, AttestationSourceKind.Other, "source", By);
+        AttestedReport report = new(stance, reported is { } value ? MetricValue.FromDecimal(value) : null, null, By, unit, null, AttestationSourceKind.Other, "source", By);
         ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, MetricValue.FromDecimal(official), ClaimVerification.ByResolver(source, "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
         return AttestationRules.IsRight(report, claim, resolution, quoteCurrency, AttestationOptions.Default);
     }

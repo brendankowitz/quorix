@@ -39,6 +39,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>The agents whose histories cannot be read, on any claim.</summary>
     public HashSet<QxId> Unreadable { get; } = [];
 
+    /// <summary>The agents whose reports have lost their value.</summary>
+    public HashSet<QxId> WithoutValue { get; } = [];
+
     /// <summary>The agents whose reports name a thesis version that is not stored.</summary>
     public HashSet<QxId> Elsewhere { get; } = [];
 
@@ -140,6 +143,7 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
         {
             Attestation first = stored.Record!.First;
             return Unreadable.Contains(first.AgentId) ? new StoredAttestation(stored.Agent, null, nameof(InvalidDataException))
+                : WithoutValue.Contains(first.AgentId) ? stored with { Record = stored.Record with { First = first with { Report = first.Report with { Value = null } } } }
                 : Elsewhere.Contains(first.AgentId) ? stored with { Record = stored.Record with { First = first with { Thesis = first.Thesis with { Version = 99 } } } }
                 : stored;
         }
