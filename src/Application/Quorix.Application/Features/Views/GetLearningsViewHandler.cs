@@ -39,6 +39,10 @@ public sealed partial class GetLearningsViewHandler(
     /// <summary>Rows asked of the listing per read.</summary>
     public const int ListingPageSize = 25;
 
+    private const string Audience = "learnings-view";
+
+    private static readonly NewestFirstLimits Limits = new(PageLimit, MaxScanned, MaxPages, ListingPageSize);
+
     private static readonly HashSet<string> Statuses = new(StringComparer.Ordinal)
     {
         "untested", "hypothesis", "adopted", "contested", "retired",
@@ -53,110 +57,40 @@ public sealed partial class GetLearningsViewHandler(
             return QxResult.Failure<LearningsView>(QxError.Invalid("status", "Use status untested, hypothesis, adopted, contested or retired."));
         }
 
-        LearningListCursor? cursor = null;
+        ListCursor? start = null;
         if (request.Cursor is not null)
         {
-            switch (LearningListCursor.TryOpen(cursors, request.Cursor, filter, out LearningListCursor opened))
-            {
-                case CursorOpening.Malformed:
-                case CursorOpening.NotAuthentic:
-                    return ExpiredCursor();
-            }
-
-            cursor = opened;
-        }
-
-        string? token = cursor?.PageToken;
-        string? last = cursor?.LastExamined;
-        QxId? resumeAfter = null;
-        if (last is not null)
-        {
-            if (!QxId.TryParse(last, out QxId parsed))
+            if (!ListCursor.TryOpen(cursors, request.Cursor, Audience, filter, out ListCursor opened))
             {
                 return ExpiredCursor();
             }
 
-            resumeAfter = parsed;
+            start = opened;
         }
 
-        List<LearningListItem> items = [];
         HashSet<QxId> longAuthors = [];
         HashSet<QxId> longOwners = [];
-        int scanned = 0;
-        for (int pages = 0; ; pages++)
+        NewestFirstPage<LearningListItem>? page = await NewestFirstList.ReadAsync(
+            start,
+            Limits,
+            (size, token) => list.ListAsync(size, token, cancellationToken),
+            entry => entry.Id,
+            entry => MatchAsync(entry, request.Status, longAuthors, longOwners, cancellationToken));
+        if (page is null)
         {
-            if (items.Count == PageLimit || scanned == MaxScanned || pages == MaxPages)
-            {
-                return Done(items, request.Status, filter, token, last);
-            }
-
-            Page<LearningListEntry> page;
-            try
-            {
-                page = await list.ListAsync(ListingPageSize, token, cancellationToken);
-            }
-            catch (ArgumentException) when (pages == 0 && cursor?.PageToken is not null)
-            {
-                return ExpiredCursor();
-            }
-
-            // Newest first. Rows at or above the last examined ID were already passed, or were published
-            // after that page. Skipping them keeps a later page from repeating the newest rows when the
-            // earlier ID has moved out of the page the cursor names.
-            foreach (LearningListEntry entry in page.Items)
-            {
-                if (resumeAfter is { } after && entry.Id >= after)
-                {
-                    continue;
-                }
-
-                resumeAfter = null;
-                if (items.Count == PageLimit || scanned == MaxScanned)
-                {
-                    return Done(items, request.Status, filter, token, last);
-                }
-
-                scanned++;
-                last = entry.Id.ToString();
-                if (await MatchAsync(entry, request.Status, longAuthors, longOwners, cancellationToken) is { } item)
-                {
-                    items.Add(item);
-                }
-            }
-
-            if (page.ContinuationToken is null)
-            {
-                return QxResult.Success(new LearningsView(items, request.Status, null));
-            }
-
-            token = page.ContinuationToken;
-            // Keep the last examined ID until a row older than it has been found. A read can skip every
-            // page it is allowed to scan when many newer learnings were published, and the next cursor
-            // still needs that ID so those earlier rows are not shown again.
-            if (resumeAfter is null)
-            {
-                last = null;
-            }
+            return ExpiredCursor();
         }
+
+        return QxResult.Success(page.Next is { } next
+            ? new LearningsView(page.Items, request.Status, next.Seal(cursors, Audience, filter))
+            {
+                ValidatorForm = new LearningsView(page.Items, request.Status, next.Validator(cursors, Audience, filter)),
+            }
+            : new LearningsView(page.Items, request.Status, null));
     }
 
     private static QxResult<LearningsView> ExpiredCursor() =>
         QxResult.Failure<LearningsView>(QxError.CursorExpired("Start the list again; this cursor cannot be used."));
-
-    private QxResult<LearningsView> Done(List<LearningListItem> items, string? status, string filter, string? token, string? last)
-    {
-        if (token is null && last is null)
-        {
-            return QxResult.Success(new LearningsView(items, status, null));
-        }
-
-        LearningListCursor position = new(token, last);
-        LearningsView view = new(items, status, position.Seal(cursors, filter))
-        {
-            ValidatorForm = new LearningsView(items, status, position.Validator(cursors, filter)),
-        };
-        return QxResult.Success(view);
-    }
 
     private async Task<LearningListItem?> MatchAsync(
         LearningListEntry entry,
