@@ -1,8 +1,14 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
+using CsCheck;
 using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
+using Quorix.Application.Features.Attest;
+using Quorix.Application.Results;
+using Quorix.Domain.Content;
+using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Units;
@@ -37,9 +43,15 @@ public sealed class AttestationRulesTests
     public void GivenAStanceAgainstTheVerdict_WhenTheValueIsWithinTolerance_ThenItIsWrong() =>
         IsRight("price", ClaimTest.At, Verdict.Supported, AttestationStance.Dispute, 200, 200).ShouldBe(false);
 
-    [Fact]
-    public void GivenATouchClaim_WhenTheValuesDiffer_ThenTheStanceAloneDecides() =>
-        IsRight("price", ClaimTest.Touch, Verdict.Rejected, AttestationStance.Dispute, 200, 150).ShouldBe(true);
+    [Theory]
+    [InlineData(0, 150, false)]
+    [InlineData(0, 201, true)]
+    [InlineData(0, 201.000001, false)]
+    [InlineData(1, 150, true)]
+    [InlineData(-1, 150, true)]
+    [InlineData(null, 150, true)]
+    public void GivenATouchClaim_WhenTheReportWasObservedWithTheOfficialValueOrAtAnotherTime_ThenOnlyTheFirstIsHeldToTheTolerance(int? officialTicksLater, double reported, bool right) =>
+        IsRight("price", ClaimTest.Touch, Verdict.Rejected, AttestationStance.Dispute, 200, (decimal)reported, officialTicksLater).ShouldBe(right);
 
     [Theory]
     [InlineData(Verdict.Pending)]
@@ -47,11 +59,160 @@ public sealed class AttestationRulesTests
     public void GivenNoDecidedVerdict_WhenScored_ThenItIsNeitherRightNorWrong(Verdict verdict) =>
         IsRight("price", ClaimTest.At, verdict, AttestationStance.Confirm, 200, 200).ShouldBeNull();
 
-    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal reported)
+    // The canonical value of a return is truncated toward zero to six decimals, and the verdict is not.
+
+    [Theory]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333332, false, true)]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333334, true, false)]
+    [InlineData("return", ComparisonOp.Le, 0.333333, 0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Ge, 0.333333, 0.333333, true, false)]
+    [InlineData("return", ComparisonOp.Lt, 0.333333, 0.333333, false, true)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333334, false, true)]
+    [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Ge, -0.333333, -0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Gt, -0.333333, -0.333333, false, true)]
+    [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333332, false, true)]
+    [InlineData("return", ComparisonOp.Gt, 0, 0, true, true)]
+    [InlineData("return", ComparisonOp.Lt, 0, 0, true, true)]
+    [InlineData("excess_return", ComparisonOp.Gt, 0.333333, 0.333333, true, true)]
+    [InlineData("excess_return", ComparisonOp.Gt, 0.333333, 0.333332, false, true)]
+    [InlineData("price", ComparisonOp.Gt, 70, 70, false, true)]
+    [InlineData("price", ComparisonOp.Le, 70, 70, true, false)]
+    [InlineData("revenue", ComparisonOp.Gt, 70, 70, false, true)]
+    public void GivenAValueNextToTheTarget_WhenRead_ThenBothStancesFitOnlyWhereItsEncodingHidesTheSide(
+        string metric, ComparisonOp op, double target, double value, bool confirms, bool disputes)
+    {
+        // Act
+        bool confirmed = Reads(metric, op, ClaimTest.At, target, AttestationStance.Confirm, value, null);
+        bool disputed = Reads(metric, op, ClaimTest.At, target, AttestationStance.Dispute, value, null);
+
+        // Assert
+        (confirmed, disputed).ShouldBe((confirms, disputes));
+    }
+
+    [Theory]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333333, 0.333333, 0.1, true, true)]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333332, 0.333332, 0.1, false, true)]
+    [InlineData("return", ComparisonOp.Gt, 0.333333, 0.333334, 0.333334, 0.1, true, false)]
+    [InlineData("return", ComparisonOp.Lt, -0.333333, -0.333333, 0.1, -0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, 0.4, 0.333333, true, true)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.333333, 0.333333, 0.1, true, false)]
+    [InlineData("return", ComparisonOp.Eq, -0.333333, -0.333333, -0.333333, -0.4, true, true)]
+    [InlineData("return", ComparisonOp.Eq, 0.333333, 0.4, 0.5, 0.333334, false, true)]
+    [InlineData("price", ComparisonOp.Gt, 70, 70, 70, 69, false, true)]
+    [InlineData("price", ComparisonOp.Eq, 70, 69, 71, 69, false, false)]
+    [InlineData("price", ComparisonOp.Eq, 70, 69, 69.5, 69, false, true)]
+    [InlineData("price", ComparisonOp.Eq, 70, 71, 72, 70.5, false, true)]
+    [InlineData("price", ComparisonOp.Eq, 70, 70, 71, 69, true, false)]
+    public void GivenATouchRangeNextToTheTarget_WhenRead_ThenAStanceFitsOnlyWhenTheRangeCanShowIt(
+        string metric, ComparisonOp op, double target, double value, double high, double low, bool confirms, bool disputes)
+    {
+        // Act
+        bool confirmed = Reads(metric, op, ClaimTest.Touch, target, AttestationStance.Confirm, value, (high, low));
+        bool disputed = Reads(metric, op, ClaimTest.Touch, target, AttestationStance.Dispute, value, (high, low));
+
+        // Assert
+        (confirmed, disputed).ShouldBe((confirms, disputes));
+    }
+
+    [Theory]
+    [InlineData(4_000_000, "0.333333", ComparisonOp.Gt)]
+    [InlineData(2_000_000, "-0.333333", ComparisonOp.Lt)]
+    public void GivenTheOfficialFigureOfAReturn_WhenItsStoredValueIsReported_ThenTheOfficialStanceIsAccepted(long close, string stored, ComparisonOp op)
+    {
+        // Arrange: an entry of 3; the exact return is a third, beyond the target.
+        double target = double.Parse(stored, CultureInfo.InvariantCulture);
+        Claim claim = Claimed("return", op, ClaimTest.At, target);
+
+        // Act
+        Verdict official = ClaimEvaluator.Evaluate(claim, new Price(3_000_000), [new PriceObservation(By, new Price(close))], By);
+        bool confirmed = Reads("return", op, ClaimTest.At, target, AttestationStance.Confirm, target, null);
+
+        // Assert
+        official.ShouldBe(Verdict.Supported);
+        confirmed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void GivenAnyClosesOfAReturnClaim_WhenTheirStoredValuesAreReported_ThenTheOfficialStanceIsAccepted() =>
+        Gen.Select(Gen.Long[1, 2_000], Gen.Long[1, 4_000].Array[1, 4], Gen.Int[-1, 1], Gen.Enum<ComparisonOp>(), Gen.Enum<ClaimTest>()).Sample((entry, closes, offset, op, test) =>
+        {
+            // Arrange: a target on, or one step beside, the stored value of the last close.
+            decimal[] stored = [.. closes.Select(c => decimal.Truncate((c - entry) * 1_000_000m / entry) / 1_000_000m)];
+            Claim claim = Claimed("return", op, test, (double)(stored[^1] + (offset / 1_000_000m)));
+            PriceObservation[] observed = [.. closes.Select((c, i) => new PriceObservation(By.AddDays(i + 1 - closes.Length), new Price(c)))];
+            Verdict official = ClaimEvaluator.Evaluate(claim, new Price(entry), observed, By);
+            bool touch = test == ClaimTest.Touch;
+
+            // Act
+            bool accepted = Reads(
+                "return", op, test, (double)claim.Target!.Value.ToDecimal(), official == Verdict.Supported ? AttestationStance.Confirm : AttestationStance.Dispute, (double)stored[^1],
+                touch ? ((double)stored.Max(), (double)stored.Min()) : null);
+
+            // Assert: only an exact target inside the range of a touch cannot be settled by that range, either way.
+            (accepted || (touch && op == ComparisonOp.Eq)).ShouldBeTrue();
+        });
+
+    [Theory]
+    [InlineData("return", null, true)]
+    [InlineData("return", "ratio", true)]
+    [InlineData("return", "fraction", true)]
+    [InlineData("return", "percent", false)]
+    [InlineData("return", "USD", false)]
+    [InlineData("excess_return", "ratio", true)]
+    [InlineData("excess_return", "bps", false)]
+    [InlineData("revenue", null, true)]
+    [InlineData("revenue", "EUR", true)]
+    [InlineData("revenue", "millions", false)]
+    [InlineData("eps_diluted", "USD", true)]
+    [InlineData("eps_diluted", "percent", false)]
+    [InlineData("gross_margin", "percent", true)]
+    public void GivenAUnit_WhenTheMetricCannotHaveIt_ThenItIsRefusedAndTheAcceptedOnesAreNamed(string metric, string? unit, bool accepted)
+    {
+        // Act
+        QxResult<AttestedReport> read = Read(metric, ComparisonOp.Gt, ClaimTest.At, 0.2, AttestationStance.Confirm, 10, null, unit);
+
+        // Assert
+        read.IsSuccess.ShouldBe(accepted);
+        if (!accepted)
+        {
+            ValidationError error = read.Error!.Details.ShouldHaveSingleItem();
+            error.Path.ShouldBe("unit");
+            error.Message.ShouldContain(metric is "return" or "excess_return" ? "ratio or fraction" : "USD");
+        }
+    }
+
+    private static bool Reads(string metric, ComparisonOp op, ClaimTest test, double target, AttestationStance stance, double value, (double High, double Low)? range)
+    {
+        QxResult<AttestedReport> read = Read(metric, op, test, target, stance, value, range, metric == "price" ? "USD" : null);
+        read.Error?.Details.ShouldAllBe(d => d.Path == "stance" || d.Path == "range");
+        return read.IsSuccess;
+    }
+
+    private static QxResult<AttestedReport> Read(
+        string metric, ComparisonOp op, ClaimTest test, double target, AttestationStance stance, double value, (double High, double Low)? range, string? unit)
+    {
+        Claim claim = Claimed(metric, op, test, target);
+        DateTimeOffset published = By.AddDays(-10);
+        Thesis thesis = new(
+            TestHost.NewId(), 1, TestHost.NewId(), TestHost.NewId(), TestHost.Ko, new VersionRef(TestHost.NewId(), 1), ThesisAction.Buy, 10, 4, "Summary.", null, [claim], [],
+            Context.Any, new Disclosures(false, "model", []), false, published, By, null);
+        AttestationRangeInput? sent = range is { } r ? new(Text(r.High), Text(r.Low), published, By) : null;
+        return AttestationRules.Read(thesis, claim, "USD", new AttestationInput(stance, Text(value), By, unit, AttestationSourceKind.Other, "source", By, sent));
+    }
+
+    private static Claim Claimed(string metric, ComparisonOp op, ClaimTest test, double target) =>
+        new(TestHost.NewId(), ClaimKind.Claim, metric, op, MetricValue.FromDecimal((decimal)target), test, By, new Probability(5_000), null);
+
+    private static string Text(double value) => ((decimal)value).ToString(CultureInfo.InvariantCulture);
+
+    private static bool? IsRight(string metric, ClaimTest test, Verdict verdict, AttestationStance stance, decimal official, decimal reported, int? officialTicksLater = 0)
     {
         Claim claim = new(TestHost.NewId(), ClaimKind.Claim, metric, ComparisonOp.Gt, MetricValue.FromDecimal(1m), test, By, new Probability(5_000), null);
         AttestedReport report = new(stance, MetricValue.FromDecimal(reported), null, By, null, null, AttestationSourceKind.Other, "source", By);
-        ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, MetricValue.FromDecimal(official), ClaimVerification.ByResolver("test", "reference", By));
+        ClaimResolution resolution = new(claim.Id, new VersionRef(TestHost.NewId(), 1), verdict, By, null, MetricValue.FromDecimal(official), ClaimVerification.ByResolver("test", "reference", officialTicksLater is { } later ? By.AddTicks(later) : null));
         return AttestationRules.IsRight(report, claim, resolution, AttestationOptions.Default);
     }
 }

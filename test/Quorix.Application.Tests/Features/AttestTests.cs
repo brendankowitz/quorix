@@ -198,7 +198,7 @@ public sealed class AttestTests
     [InlineData("70", "71", "69", true)]
     [InlineData("70", "70", "69", true)]
     [InlineData("70", "71", "70", true)]
-    [InlineData("70.5", "71", "69", false)]
+    [InlineData("70.5", "71", "70.1", false)]
     [InlineData("69.5", "69.9", "69", false)]
     public async Task GivenATouchClaimOfAnExactValue_WhenAttesting_ThenOnlyAValueObservedEqualToItReachedIt(string value, string high, string low, bool reached)
     {
@@ -242,7 +242,10 @@ public sealed class AttestTests
         (await s.AttestAsync(agent, happened with { ObservedValue = "71.2" })).Error!.Details.ShouldContain(d => d.Path == "observed_value");
         (await s.AttestAsync(agent, happened with { ObservedAt = s.Thesis.PublishedAt.AddDays(-1) })).Error!.Details.ShouldContain(d => d.Path == "observed_at");
         await s.AttesterAsync(happened);
-        await s.AttesterAsync(happened with { Stance = AttestationStance.Dispute, ObservedValue = "false" });
+        AttestationInput didNot = happened with { Stance = AttestationStance.Dispute, ObservedValue = "false" };
+        (await s.AttestAsync(agent, didNot)).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("observed_at", "it could still happen before the deadline");
+        (await s.AttestAsync(agent, didNot with { ObservedAt = s.Claim.By.AddTicks(-1) })).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("observed_at");
+        await s.AttesterAsync(didNot with { ObservedAt = s.Claim.By });
 
         (await s.CountsAsync()).ShouldBe(new AttestationCounts(1, 1, 2, false));
     }

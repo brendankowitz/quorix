@@ -118,7 +118,14 @@ An agent's walk continues, after its theses, through its `AttestationsByAgent` r
 
 ### What a report must show
 
-`AttestationRules` checks a report by the rules `ClaimEvaluator` settles claims with, from the evidence in the report. Times are compared exactly, to the 100 ns a timestamp holds: a moment outside the claim's window is outside. A `touch` claim is reached when the high, the low or the observed value meets its condition; for an equality that means a value observed equal to the target, not a range that spans it. The fundamentals tolerance applies to the metrics in `FundamentalsMetrics`; any other metric has the relative price tolerance alone.
+`AttestationRules` checks a report by the rules `ClaimEvaluator` settles claims with, from the evidence in the report. Times are compared exactly, to the 100 ns a timestamp holds: a moment outside the claim's window is outside. A `touch` claim is reached when the high, the low or the observed value meets its condition; for an equality that means a value observed equal to the target, not a range that spans it. A range that spans the target cannot dispute an equality either, as a close it does not name could have equalled it: the whole range must lie above or below the target.
+
+- **Events.** A report that the statement came true keeps the time of the event, anywhere in the window. A report that it did not must be observed at the deadline, as until then it still could.
+- **Units.** A price names the instrument's quote currency. A return or excess return is a fraction: its unit is omitted, `ratio` or `fraction`. A fundamentals metric is the whole value in the reporting currency: its unit is omitted or a three-letter currency code. Any other unit is refused and never converted.
+- **Precision of returns.** An official return is judged exactly and stored truncated toward zero to six decimals. A reported return that equals the target to six decimals can therefore stand for a value on either side of it, and both stances are accepted: an entry of 3 and a close of 4 support `return > 0.333333` with a stored value of 0.333333. The same holds for the values of a touch report. One step (0.000001) away the value alone decides, and other metrics are stored exactly.
+- **Right or wrong.** The stance must agree with the official verdict. A numeric value must also be within the tolerance of the official one where both are of the same moment: always for a claim tested `at` its deadline, and for a `touch` claim when `observed_at` equals the time of the official observation. A touch report of another moment is right or wrong by its stance alone.
+
+The fundamentals tolerance applies to the metrics in `FundamentalsMetrics`; any other metric has the relative price tolerance alone.
 
 ### Settings
 
