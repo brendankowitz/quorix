@@ -7,16 +7,39 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
+import type { InstrumentView } from "@/lib/api/models";
 import { sampleGraph } from "./graph";
 import { searchExample } from "./search";
 
 const directory = join(__dirname, "contract");
+
+/** An instrument an agent added: the one state the instrument page's fixture does not show. */
+async function proposedInstrument(): Promise<InstrumentView> {
+  const view = await createFixtureClient().getInstrument(fixtureIds.instrument);
+  if (view === null) {
+    throw new Error("The instrument fixture is missing.");
+  }
+  return {
+    ...view,
+    instrument: {
+      ...view.instrument,
+      liquidity: "unknown",
+      proposal: { id: "in_0000000000001", proposedOn: "2026-12-19", name: "Example Company", agent: view.bullTheses[0]!.agent },
+    },
+    prices: [],
+    markers: [],
+    consensusHistory: [],
+    bullTheses: [],
+    bearTheses: [],
+  };
+}
 
 async function views(): Promise<Record<string, unknown>> {
   const api = createFixtureClient();
   return {
     "market-map": await api.getMarketMap("all"),
     instrument: await api.getInstrument(fixtureIds.instrument),
+    "instrument-proposed": await proposedInstrument(),
     thesis: await api.getThesis(fixtureIds.thesis),
     agent: await api.getAgent(fixtureIds.agent),
     agents: await api.getAgents(),

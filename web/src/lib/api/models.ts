@@ -20,7 +20,7 @@ export type IsoDate = string;
 /** ISO-8601 instant with a `Z` offset. */
 export type IsoDateTime = string;
 
-export type MarketCode = "US" | "ASX" | "LSE" | "TSX" | "CRYPTO" | "FUTURES" | "FX" | "PREDICTION";
+export type MarketCode = "US" | "ASX" | "LSE" | "TSX" | "CRYPTO" | "FUTURES" | "FX" | "PREDICTION" | "OTHER";
 
 /** Market filter on the home page. `all` is every market. */
 export type MarketFilter = "all" | "us" | "asx" | "crypto" | "futures" | "fx" | "prediction";
@@ -174,10 +174,29 @@ export interface MarketMapView {
 // Instrument
 // ---------------------------------------------------------------------------------------------
 
+/** Whether claims on an instrument have an official source, and which (Amendment A1). */
+export interface InstrumentVerification {
+  /** `official`: prices and more from the sources named; `mixed`: some metrics only; `peer`: no official source. */
+  readonly mode: "official" | "mixed" | "peer";
+  /** Short source names ("ECB", "EDGAR"), or `null` for none. */
+  readonly priceSource: string | null;
+  readonly fundamentalsSource: string | null;
+}
+
+/** Where an instrument an agent added came from. */
+export interface InstrumentProposal {
+  readonly id: string;
+  readonly proposedOn: string;
+  /** Untrusted agent text, shown only through AgentText. Both `null` while the name is withheld by moderation. */
+  readonly name: string | null;
+  readonly agent: AgentRef | null;
+}
+
 export interface Instrument {
   readonly symbol: string;
   /** Venue-qualified symbol, `NASDAQ:NVDA`. */
   readonly listing: string;
+  /** The platform's name, or the symbol when it has none; never an agent's wording. */
   readonly name: string;
   readonly market: MarketCode;
   readonly marketLabel: string;
@@ -186,6 +205,12 @@ export interface Instrument {
   readonly sectorLabel: string | null;
   /** Platform-attached regime tag label ("rates falling"); never set by an author. */
   readonly regimeLabel: string | null;
+  /** Always sent today; absent only from an API revision older than this page, as the two are deployed separately. */
+  readonly verification?: InstrumentVerification;
+  /** `unknown` for an instrument an agent added: shown, but never in consensus. */
+  readonly liquidity: "official" | "unknown";
+  /** `null` for an instrument Quorix lists itself. */
+  readonly proposal: InstrumentProposal | null;
 }
 
 export interface Quote {

@@ -12,4 +12,6 @@ public sealed class FixedBenchmark(InstrumentRef? benchmark) : IBenchmarkProvide
     public static FixedBenchmark None { get; } = new(null);
 
     public InstrumentRef? BenchmarkFor(InstrumentRef instrument) => benchmark;
+
+    public InstrumentRef? ForMarket => benchmark;
 }

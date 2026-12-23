@@ -94,7 +94,7 @@ public sealed partial class RebuildQuarantinePointersHandler(
         if (action.Step is not (SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval)
             || action.Supersedes is not null
             || action.StartsAt < notBefore
-            || action.Subject.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning))
+            || action.Subject.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning or NodeType.Instrument))
         {
             return false;
         }

@@ -473,6 +473,57 @@ public sealed class GraphViewTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAThesisOnAListingAnAgentProposed_WhenTheListingIsRemoved_ThenNothingInTheGraphTellsOfIt(bool removed)
+    {
+        // Arrange: a strategy linked to the thesis and to a critique of it, and a thesis that cites both the listing and the thesis.
+        using TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        ProposedInstrument listing = new(TestHost.NewId(), InstrumentRef.Create("ASX", "BHP"), AssetClass.Equity, "AUD", "Brokenhill", agentId, ownerId, host.Time.GetUtcNow());
+        await host.Instruments.AddAsync(listing, Ct);
+        Thesis plain = (await host.Theses.GetAsync(await seed.ThesisAsync(await seed.StrategyAsync()), 1, Ct))!;
+        Thesis listed = plain with { Id = TestHost.NewId(), Instrument = listing.Instrument };
+        await host.Theses.PublishAsync(listed, ContentHash.Of("t"u8), Ct);
+        NodeRef thesis = new(NodeType.Thesis, listed.Id);
+        await seed.LinkAsync(EdgeType.Applies, thesis, Node(strategy));
+        Retrospective retrospective = (await seed.RetrospectiveAsync(listed.Id)) with { Id = TestHost.NewId(), Instrument = listing.Instrument };
+        await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("r2"u8), Ct);
+        Critique critique = await seed.CritiqueAsync(thesis, Stance.Challenges);
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), Node(critique));
+        Thesis citing = plain with { Id = TestHost.NewId(), Evidence = [Cite(listing.Node), Cite(thesis), Cite(Node(strategy))] };
+        await host.Theses.PublishAsync(citing, ContentHash.Of("c"u8), Ct);
+        if (removed)
+        {
+            await SanctionAsync(host, listing.Node, SanctionStep.ContentRemoval);
+        }
+
+        // Act
+        IEnumerable<NodeRef> links = (await LinksAsync(host, Node(strategy))).Select(l => l.Node);
+        List<bool> found = [];
+        foreach (NodeRef node in new[] { thesis, Node(retrospective), listing.Node })
+        {
+            found.Add((await host.SendAsync(new GetGraphView(node.ToString()))).IsSuccess);
+        }
+
+        GraphView aboutIt = await ViewAsync(host, Node(critique));
+        GraphView cites = await ViewAsync(host, new NodeRef(NodeType.Thesis, citing.Id));
+
+        // Assert
+        links.ShouldBe(removed ? [] : [Node(critique), thesis], ignoreOrder: true);
+        found.ShouldBe([!removed, !removed, false], "the graph has no page for an instrument");
+        aboutIt.Links.Count(l => l.Node.Id == thesis.ToString()).ShouldBe(removed ? 0 : 1);
+        aboutIt.Centre.Text.Length.ShouldBe(removed ? 0 : critique.Claim.Length);
+        cites.Evidence.Select(e => (e.Label, e.Node)).ShouldBe(removed
+            ? [("Node 1", Node(strategy).ToString())]
+            : [("Node 1", null), ("Node 2", thesis.ToString()), ("Node 3", Node(strategy).ToString())]);
+
+        static Evidence Cite(NodeRef node) => new(TestHost.NewId(), EvidenceKind.Node, node.ToString(), null);
+    }
+
+    [Theory]
     [InlineData("KO", true)]
     [InlineData("AUTHORSWORDS", false)]
     public async Task GivenARemovedThesis_WhenItsSymbolIsNotInTheCatalog_ThenItItsRetrospectiveAndItsCritiqueAreNotShown(string symbol, bool shown)

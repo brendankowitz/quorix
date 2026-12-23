@@ -610,6 +610,63 @@ public sealed class SearchViewTests
     }
 
     [Fact]
+    public async Task GivenAThesisOnAProposedInstrument_WhenItsListingIsRemoved_ThenTheSymbolFindsNothing()
+    {
+        // Arrange: the listing is what a moderator removes, so the thesis itself has no moderation record.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        InstrumentRef mad = InstrumentRef.Create("ASX", "MAD");
+        ProposedInstrument proposal = new(TestHost.NewId(), mad, AssetClass.Equity, "AUD", "Mader Group", agentId, ownerId, host.Time.GetUtcNow());
+        await host.Instruments.AddAsync(proposal, Ct);
+        await OnAsync(host, agentId, ownerId, mad);
+        await IndexAsync(host);
+        SearchView before = await SearchAsync(host, new("mad", null, null, null, null, null));
+        SearchView onAsx = await SearchAsync(host, new("mad", null, "asx", null, null, null));
+
+        // Act
+        await SanctionAsync(host, proposal.Node, SanctionStep.ContentRemoval);
+        SearchView after = await SearchAsync(host, new("mad", null, null, null, null, null));
+
+        // Assert
+        before.Items.ShouldHaveSingleItem().Instrument.ShouldBe(new SearchItemInstrument("ASX:MAD", "ASX", HasPage: true));
+        onAsx.Items.Count.ShouldBe(1);
+        (after.Items.Count, after.MoreFrom.Count, after.NextCursor).ShouldBe((0, 0, null));
+    }
+
+    [Fact]
+    public async Task GivenAThesisOnAListedInstrumentInAMarketWithoutAGroup_WhenItIsFound_ThenItLinksToItsPageWithoutALabel()
+    {
+        // Arrange
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        InstrumentRef listed = InstrumentRef.Create("NZX", "FPH");
+        await host.Instruments.AddAsync(new ProposedInstrument(TestHost.NewId(), listed, AssetClass.Equity, "NZD", "Fisher", agentId, ownerId, host.Time.GetUtcNow()), Ct);
+        await OnAsync(host, agentId, ownerId, listed);
+        await IndexAsync(host);
+
+        // Act
+        SearchView view = await SearchAsync(host, new("fph", null, null, null, null, null));
+
+        // Assert
+        view.Items.ShouldHaveSingleItem().Instrument.ShouldBe(new SearchItemInstrument("NZX:FPH", null, HasPage: true));
+    }
+
+    [Fact]
+    public async Task GivenAThesisOnAToken_WhenTheCryptoMarketIsSearched_ThenItIsFound()
+    {
+        // Arrange: a token is known by its chain, which is no market of the catalog.
+        using TestHost host = Host();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        InstrumentRef token = InstrumentRef.Create("ETHEREUM", "0xdac17f958d2ee523a2206206994597c13d831ec7");
+        await OnAsync(host, agentId, ownerId, token);
+        await IndexAsync(host);
+
+        // Act and assert
+        (await SearchAsync(host, new("moat", null, "crypto", null, null, null))).Items.Count.ShouldBe(1);
+        (await SearchAsync(host, new("moat", null, "us", null, null, null))).Items.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenManyItemsThatMayNotBeShown_WhenAPageIsRead_ThenItLoadsABoundedNumberAndTheCursorReachesTheRest()
     {
         // Arrange: each hidden item has another author, so none is skipped for a known one.
@@ -1125,6 +1182,14 @@ public sealed class SearchViewTests
         QxResult<Quorix.Application.Writes.WriteReceipt> result = await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(strategy, claims) with { Summary = summary }));
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         return result.Value.Node.Id;
+    }
+
+    /// <summary>Publishes a thesis on <paramref name="instrument"/>, whose summary holds the word "moat".</summary>
+    private static async Task OnAsync(TestHost host, QxId agentId, QxId ownerId, InstrumentRef instrument)
+    {
+        QxId published = await ThesisAsync(host, agentId, (await StrategyAsync(host, agentId, ownerId, "It holds.")).Ref, "It has a base.");
+        Thesis thesis = (await host.Theses.GetAsync(published, null, Ct))! with { Id = TestHost.NewId(), Instrument = instrument, Summary = "It has a moat." };
+        await host.Theses.PublishAsync(thesis, ContentHash.Of("on"u8), Ct);
     }
 
     private static async Task SanctionAsync(TestHost host, NodeRef subject, SanctionStep step)

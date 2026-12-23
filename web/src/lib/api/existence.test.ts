@@ -12,6 +12,8 @@ describe("parseDetailRoute", () => {
 
   it("marks malformed identifiers", () => {
     expect(parseDetailRoute("/instruments/%E0%A4%A")).toEqual({ kind: "instruments", id: null });
+    expect(parseDetailRoute("/instruments/STO%3AVOLV%20B")).toEqual({ kind: "instruments", id: "STO:VOLV B" });
+    expect(parseDetailRoute("/theses/th%20x")).toEqual({ kind: "theses", id: null });
     expect(parseDetailRoute(`/theses/${"x".repeat(65)}`)).toEqual({ kind: "theses", id: null });
   });
 
@@ -48,7 +50,7 @@ describe("existence checker, live mode", () => {
       else fetch.mockResolvedValueOnce(r);
     }
     let clock = 0;
-    const exists = createExistenceChecker({ apiUrl: "https://api.example.test/v1", fetch, now: () => clock, foundTtlMs: 1_000, missingTtlMs: 100 });
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test/v1", fetch, now: () => clock, foundTtlMs: 1_000 });
     return { fetch, exists, advance: (ms: number) => (clock += ms) };
   }
 
@@ -60,14 +62,49 @@ describe("existence checker, live mode", () => {
     expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("treats only 404 as missing and caches it briefly", async () => {
+  it("asks again five seconds after a 404, so an instrument shows soon after it is listed", async () => {
     const { fetch, exists, advance } = setup(status(404), status(200));
-    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
-    expect(await exists({ kind: "theses", id: "t" })).toBe(false);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(false);
+    advance(4_999);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(1);
-    advance(101);
-    expect(await exists({ kind: "theses", id: "t" })).toBe(true);
+    advance(1);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks at most 12 times a minute for one missing page", async () => {
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(() => Promise.resolve(status(404)));
+    let clock = 0;
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test", fetch, now: () => clock });
+    for (; clock < 60_000; clock += 100) {
+      expect(await exists({ kind: "theses", id: "t" })).toBe(false);
+    }
+    expect(fetch).toHaveBeenCalledTimes(12);
+  });
+
+  it("keeps the pages that exist however many missing ones are asked for", async () => {
+    const fetch = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>((url) => Promise.resolve(status(String(url).endsWith("/real") ? 200 : 404)));
+    const exists = createExistenceChecker({ apiUrl: "https://api.example.test", fetch, now: () => 0, maxEntries: 2 });
+    await exists({ kind: "theses", id: "real" });
+    for (const id of ["a", "b", "c"]) {
+      expect(await exists({ kind: "theses", id })).toBe(false);
+    }
+    expect(await exists({ kind: "theses", id: "real" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    // Only two misses are kept, so the oldest is asked for again.
+    await exists({ kind: "theses", id: "a" });
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it("shows a restored listing within five seconds", async () => {
+    const { fetch, exists, advance } = setup(status(200), status(404), status(200));
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
+    advance(1_001);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(false);
+    advance(5_000);
+    expect(await exists({ kind: "instruments", id: "ASX:BHP" })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("caches found answers for longer", async () => {

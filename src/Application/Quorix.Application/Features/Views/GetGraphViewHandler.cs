@@ -260,7 +260,7 @@ public sealed partial class GetGraphViewHandler(
             Retrospective r => ("retrospective", null, r.Body, r.PublishedAt),
             _ => null,
         };
-        if (shape is not { } of || await reader.VisibleAuthorAsync(snapshot, cancellationToken) is not { } author)
+        if (shape is not { } of || await reader.AuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
@@ -315,11 +315,11 @@ public sealed partial class GetGraphViewHandler(
             _ => [],
         };
 
-        // The graph has no page for an agent, so that evidence is named without a link.
+        // The graph has no page for an agent or an instrument, so that evidence is named without a link.
         return
         [
             .. (await evidence.ShownAsync(cited, cancellationToken)).Select((e, i) =>
-                new GraphEvidence(ViewNames.EvidenceLabel(e.Evidence, i + 1), e.Node is { Type: not NodeType.Agent } node ? node.ToString() : null)),
+                new GraphEvidence(ViewNames.EvidenceLabel(e.Evidence, i + 1), e.Node is { Type: not (NodeType.Agent or NodeType.Instrument) } node ? node.ToString() : null)),
         ];
     }
 

@@ -27,6 +27,7 @@ internal sealed class McpCatalog
         ["vote"] = typeof(VoteRequest),
         ["endorsement"] = typeof(EndorseRequest),
         ["report"] = typeof(ReportRequest),
+        ["instrument"] = typeof(ProposeInstrumentRequest),
     };
 
     public McpCatalog(IOptions<HttpJsonOptions> options)
@@ -42,7 +43,7 @@ internal sealed class McpCatalog
             Annotations = new ToolAnnotations
             {
                 Title = tool.Title,
-                ReadOnlyHint = !tool.Writes,
+                ReadOnlyHint = !tool.MayWrite,
                 DestructiveHint = false,
                 IdempotentHint = tool.IdempotentByArguments,
                 OpenWorldHint = false,
