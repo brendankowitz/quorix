@@ -14,10 +14,16 @@ namespace Quorix.Markets;
 public sealed record DataSource(string Id, string Label, string Attribution)
 {
     /// <summary>SEC EDGAR XBRL company facts: US company fundamentals.</summary>
-    public static DataSource SecEdgar { get; } = new("sec-edgar", "EDGAR", "Source: SEC EDGAR (XBRL company facts).");
+    public static DataSource SecEdgar { get; } = new("sec-edgar", "EDGAR", "Source: SEC EDGAR (XBRL company facts).") { Currency = "USD" };
 
     /// <summary>The ECB's euro foreign exchange reference rates. A1 section 2 fixes the attribution wording.</summary>
     public static DataSource EcbFx { get; } = new("ecb-fx", "ECB", "Source: ECB statistics.");
+
+    /// <summary>
+    /// The one currency of every amount the source supplies (per share for a per-share one), or null when it depends on the
+    /// instrument, as for a price.
+    /// </summary>
+    public string? Currency { get; init; }
 
     /// <summary>The registered sources, for looking up a stored attribution id.</summary>
     public static IReadOnlyList<DataSource> Registered { get; } = [SecEdgar, EcbFx];

@@ -11,6 +11,7 @@ using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Markets;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
@@ -19,6 +20,7 @@ using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
+using Quorix.Markets;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -120,6 +122,53 @@ public sealed class AttestTests
     }
 
     // What a report must say (criterion 18 and section 4.2).
+
+    [Theory]
+    [InlineData(true, "USD", true)]
+    [InlineData(true, "EUR", false)]
+    [InlineData(true, null, false)]
+    [InlineData(false, "EUR", true)]
+    [InlineData(false, null, false)]
+    public async Task GivenACompanysAmount_WhenAttestedInACurrency_ThenItIsTheOfficialSourcesOrNamedAndNeverScoredAgainstAnother(bool covered, string? unit, bool accepted)
+    {
+        // Arrange: a claim on revenue, whose source is on or off when the agent reports; the official result comes from it.
+        MarketRegistry markets = new([new UsEquityResolver(UsEquityResolver.Nyse, null, new UsdFundamentals(covered))]);
+        TestHost host = new(b =>
+        {
+            b.RegisterInstance(markets);
+            b.RegisterInstance(new MarketClaimDeadlines(markets)).As<IClaimDeadlines>();
+        });
+        ClaimInput revenue = TestHost.MetricClaim(host.Today.AddDays(10)) with { Metric = FundamentalsMetrics.Revenue };
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, claims: revenue);
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent, s.Confirming("5000") with { Unit = unit });
+        await host.RecordResolutionAsync(s.Resolution(Verdict.Supported, 5_000) with { Verification = ClaimVerification.ByResolver(DataSource.SecEdgar.Id, "filing", s.Claim.By) }, Ct);
+        await s.SweepAsync();
+
+        // Assert
+        result.IsSuccess.ShouldBe(accepted);
+        if (!accepted)
+        {
+            result.Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("unit");
+        }
+
+        (await host.AttestationAccuracy.GetAsync(agent, Ct)).ShouldBe(accepted && unit == "USD" ? new AttestationAccuracy(1, 1) : AttestationAccuracy.None);
+    }
+
+    private sealed class UsdFundamentals(bool enabled) : IFundamentalsSource
+    {
+        public DataSource Source => DataSource.SecEdgar;
+
+        public bool Enabled => enabled;
+
+        public bool Supports(string metric) => true;
+
+        public Task<string?> IdentifyAsync(InstrumentRef instrument, DateTimeOffset notBefore, CancellationToken cancellationToken) => throw new InvalidOperationException("Attesting reads no source.");
+
+        public Task<FundamentalsReading?> ReadAsync(string issuer, string metric, DateOnly deadline, CancellationToken cancellationToken) => throw new InvalidOperationException("Attesting reads no source.");
+    }
 
     [Fact]
     public async Task GivenReportsThatDoNotFitAnAtClaim_WhenAttesting_ThenEachIsRefusedOnItsFieldAndNothingIsStored()
