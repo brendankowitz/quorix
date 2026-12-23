@@ -5,6 +5,7 @@ using Autofac;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Infrastructure;
+using Quorix.Application.Markets;
 using Quorix.DataLayer.MarketData;
 using Quorix.Markets;
 using Quorix.Domain.Identifiers;
@@ -66,12 +67,14 @@ public static class ApplicationServicesRegistration
             builder.RegisterInstance(resolver).As<IMarketResolver>();
         }
 
-        // The catalog the API serves, whose liquidity tiers say which instruments the leaderboards job counts.
-        builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
         builder.Register(c => new MarketRegistry(c.Resolve<IEnumerable<IMarketResolver>>())).SingleInstance();
+
+        // The calendar publishing uses, from which the leaderboards job derives a thesis' entry close.
+        builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
 
-        // The API's catalog: the search index keeps only the context tags its vocabulary lists.
+        // The API's catalog: the search index keeps only the context tags its vocabulary lists, and its liquidity tiers
+        // say which instruments the leaderboards job counts.
         builder.RegisterInstance(DefaultMarketCatalog.Create()).IfNotRegistered(typeof(MarketCatalog));
 
         // The aggregates rebuild's lease outlives the job's replica timeout, given here from the same value.

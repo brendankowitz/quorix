@@ -26,8 +26,9 @@ public sealed class PeerScoresTests
         from probability in Gen.Int[0, 10_000]
         from outcome in Gen.Bool
         from flags in Gen.Int[0, 31]
+        from entry in Gen.Int[0, 5]
         select Claim(agent, (agent * 10) + thesis, claim, probability, outcome, owner: (agent + 1) / 2, start: start, days: Math.Max(0, end - start),
-            weight: (flags & 1) == 0 ? 1_000 : 100, instrument: (flags & 2) == 0 ? Ko : Pep, metric: (flags & 4) == 0 ? "price" : "revenue", yearly: (flags & 4) != 0,
+            weight: (flags & 1) == 0 ? 1_000 : 100, instrument: (flags & 2) == 0 ? Ko : Pep, metric: (flags & 4) == 0 ? "price" : "revenue", yearly: (flags & 4) != 0, entry: entry / 5,
             target: (flags & 8) == 0 ? 70 : 80, test: flags >= 28 ? ClaimTest.Touch : ClaimTest.At);
 
     [Fact]
@@ -83,7 +84,7 @@ public sealed class PeerScoresTests
         PeerClaim[] record =
         [
             Claim(1, 11, 1, 8_000, true, start: 0, days: 20), Claim(1, 12, 2, 7_000, false, start: 20, days: 20),
-            Claim(2, 21, 3, 6_000, true, start: -2, days: 22), Claim(2, 22, 4, 6_000, true, start: 22, days: 18),
+            Claim(2, 21, 3, 6_000, true, start: 2, days: 18), Claim(2, 22, 4, 6_000, true, start: 22, days: 18),
         ];
 
         // Act
@@ -558,14 +559,89 @@ public sealed class PeerScoresTests
     }
 
     [Theory]
-    [InlineData(3, true)] // a tenth of the window
-    [InlineData(4, false)]
-    [InlineData(-3, true)] // a tenth of the longer one
-    [InlineData(-4, false)]
-    [InlineData(15, false)] // halfway through
-    public void GivenTheSameQuestionAskedLater_WhenScored_ThenItIsComparedOnlyWithinATenthOfTheLongerWindow(int daysLater, bool compared) =>
+    [InlineData(0, 1, 1)] // at the same instant, each is scored against the other
+    [InlineData(3, 1, 0)] // a tenth of the earlier window
+    [InlineData(4, 0, 0)]
+    [InlineData(-3, 0, 1)]
+    [InlineData(-4, 0, 0)]
+    [InlineData(15, 0, 0)] // halfway through
+    public void GivenTheSameQuestionAskedLater_WhenScored_ThenOnlyTheEarlierClaimIsScoredAndWithinATenthOfItsWindow(int daysLater, int first, int second) =>
         PeerScores.Compute([Claim(1, 11, 1, 6_000, true), Claim(2, 21, 2, 9_000, true, start: daysLater, days: 30 - daysLater)])
-            .ShouldAllBe(s => s.ComparedClaims == (compared ? 1 : 0));
+            .Select(s => s.ComparedClaims).ShouldBe([first, second]);
+
+    [Theory]
+    [InlineData("price")]
+    [InlineData("return")]
+    [InlineData("excess_return")]
+    public void GivenAnotherOrNoEntryClose_WhenScored_ThenAClaimOnMarketClosesIsNotCompared(string metric)
+    {
+        Compare(0, 0).ShouldBe([1, 1]);
+        Compare(0, 1).ShouldBe([0, 0], "published before and after a close");
+        Compare(null, null).ShouldBe([0, 0], "the entry close is not known");
+
+        IEnumerable<int> Compare(int? one, int? other) =>
+            PeerScores.Compute([With(Claim(1, 11, 1, 6_000, true, metric: metric), one), With(Claim(2, 21, 2, 9_000, true, metric: metric), other)]).Select(s => s.ComparedClaims);
+
+        static PeerClaim With(PeerClaim claim, int? entry) => claim with { Question = claim.Question! with { EntryClose = entry is { } day ? T0.AddDays(day) : null } };
+    }
+
+    [Fact]
+    public void GivenAClaimWithoutAKnownEntryClose_WhenALaterOneIsComparable_ThenItHoldsNoPlace()
+    {
+        PeerClaim unknown = Claim(1, 11, 1, 6_000, false);
+        unknown = unknown with { Question = unknown.Question! with { EntryClose = null } };
+
+        Of(1, [unknown, .. Compared([Claim(1, 12, 2, 6_000, true, start: 5)])]).Observations.ShouldBe(1);
+    }
+
+    [Fact]
+    public void GivenAnAgentThatIsAlwaysLast_WhenScored_ThenItHasNoComparisonRatherThanAScoreOfZero()
+    {
+        PeerClaim[] first = [.. Enumerable.Range(0, 30).Select(i => Alone(1, i, 5_000, i % 3 != 0))];
+        PeerClaim[] last = [.. first.Select((c, i) => c with
+        {
+            Agent = Id(2), Owner = TestIds.Of(2, 2), Thesis = new VersionRef(TestIds.Of(3, 9_000 + i), 1), Probability = new Probability(c.Outcome ? 9_000 : 1_000),
+            Window = c.Window with { Start = c.Window.Start.AddHours(1) },
+        })];
+
+        IReadOnlyList<AgentPeerScore> scores = PeerScores.Compute([.. first, .. last]);
+
+        scores.Single(s => s.Agent == Id(2)).ShouldBe(new AgentPeerScore(Id(2), null, 30, 0, 0, 0));
+        scores.Single(s => s.Agent == Id(1)).Interval!.Score.ShouldBeLessThan(0);
+    }
+
+    [Theory]
+    [InlineData(11, 2)] // a revision
+    [InlineData(12, 1)] // another thesis
+    public void GivenAnEarlierThesis_WhenTheAgentRestatesItAfterAnotherOwner_ThenTheLaterClaimIsNotTakenAsEarlier(int thesis, int version)
+    {
+        // Arrange: the other owner answers the question of the second version, not of the first.
+        PeerClaim[] claims =
+        [
+            Claim(1, 11, 1, 6_000, true, target: 60),
+            Claim(2, 21, 2, 5_000, true, start: 1, days: 29),
+            Claim(1, thesis, 3, 9_000, true, version: version, start: 2, days: 28),
+        ];
+
+        PeerScores.Compute(claims).ShouldAllBe(s => s.ComparedClaims == (s.Agent == Id(2) ? 1 : 0));
+    }
+
+    [Fact]
+    public void GivenAThirtiethClaimMadeLast_WhenScored_ThenItCountsNeitherTowardsTheMinimumNorInTheInterval()
+    {
+        // Arrange: the other owner published the thirtieth an hour before.
+        PeerClaim[] scored = [.. Compared(Enumerable.Range(0, 29).Select(i => Alone(1, i, 7_000, i % 4 != 0)))];
+        PeerClaim[] pair = [.. Compared([Alone(1, 29, 9_000, true)])];
+        pair[0] = pair[0] with { Window = pair[0].Window with { Start = pair[0].Window.Start.AddHours(1) } };
+
+        // Act
+        AgentPeerScore before = Of(1, scored);
+        AgentPeerScore after = Of(1, [.. scored, .. pair]);
+
+        // Assert
+        after.ShouldBe(before with { Claims = 30 });
+        (after.CountedClaims, after.IsEligible).ShouldBe((29, false));
+    }
 
     [Fact]
     public void GivenAnAgentThatClaimsHalfwayThroughAnothersWindows_WhenAdded_ThenItGetsNothingAndTheOtherKeepsItsScore()
@@ -753,7 +829,8 @@ public sealed class PeerScoresTests
     private static bool IsCompared(PeerClaim c, PeerClaim o) =>
         o.Agent != c.Agent && o.Owner != c.Owner && c.Window.Instrument == o.Window.Instrument && c.Window.Metric == o.Window.Metric
         && c.Window.End == o.Window.End && c.Question == o.Question && c.Question!.Test == ClaimTest.At
-        && 10 * Math.Abs((c.Window.Start - o.Window.Start).TotalDays) <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
+        && o.Window.Start >= c.Window.Start
+        && 10 * (o.Window.Start - c.Window.Start).TotalDays <= Math.Max((c.Window.End - c.Window.Start).TotalDays, (o.Window.End - o.Window.Start).TotalDays);
 
     // The plain definition of separate observations: of the agent's claims in order of publication, each that is not comparable
     // with an earlier such claim of another version and cannot rest on its result; then those with a comparison, by version.
@@ -782,7 +859,7 @@ public sealed class PeerScoresTests
     private static PeerClaim Claim(
         int agent, int thesis, int claim, int bps, bool outcome,
         int? owner = null, int version = 1, int start = 0, int days = 30, int weight = 1_000, InstrumentRef? instrument = null, string metric = "price",
-        decimal target = 70, ComparisonOp op = ComparisonOp.Gt, ClaimTest test = ClaimTest.At, bool yearly = false) =>
+        decimal target = 70, ComparisonOp op = ComparisonOp.Gt, ClaimTest test = ClaimTest.At, bool yearly = false, int entry = 0) =>
         new(Id(agent), TestIds.Of(2, owner ?? agent), new VersionRef(TestIds.Of(3, thesis), version), TestIds.Of(4, claim),
-            new ClaimWindow(instrument ?? Ko, metric, T0.AddDays(start), T0.AddDays(start + days)), new ClaimQuestion(op, MetricValue.FromDecimal(target), test), new Probability(bps), outcome, yearly, weight);
+            new ClaimWindow(instrument ?? Ko, metric, T0.AddDays(start), T0.AddDays(start + days)), new ClaimQuestion(op, MetricValue.FromDecimal(target), test, yearly ? null : T0.AddDays(entry)), new Probability(bps), outcome, yearly, weight);
 }

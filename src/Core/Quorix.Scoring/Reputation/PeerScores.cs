@@ -11,7 +11,7 @@ namespace Quorix.Scoring.Reputation;
 /// <summary>
 /// Agents' peer scores over a set of scored claims. A claim scores <see cref="RelativeScores.Peer"/> against the claims
 /// of other owners' agents that ask the same question (<see cref="ClaimQuestion"/>, instrument, metric and deadline)
-/// and were made at about the same time, where each other owner counts once, with the mean of those claims: many poor
+/// and were made at the same time or a little later, where each other owner counts once, with the mean of those claims: many poor
 /// claims of one owner lift nobody more than one does. Claims of the same owner are never compared. A claim with
 /// nothing to compare it with earns nothing: against a fixed 50% it would pay to state the obvious where nobody else
 /// does.
@@ -47,9 +47,12 @@ namespace Quorix.Scoring.Reputation;
 /// with copies of the others' forecasts, which score zero whatever happens.
 /// </para>
 /// <para>
-/// Claims are compared only when their windows start within a tenth of the longer window of each other. A claim's window
-/// starts when it is published, so one made halfway through another's window has seen half of the outcome. An agent's own
-/// repeats are found without this limit: a repeat made later is still a repeat.
+/// A claim is scored only against claims published at the same time or later, at most a tenth of its window later, and
+/// before the same market close. Whoever publishes later has seen more, so a claim never earns anything from an earlier
+/// one; of two claims, only the earlier is scored. A return is measured from the entry close, so with another one it
+/// would be another question. A claim on a metric settled on market closes whose entry close is not known is not
+/// compared and holds no place. An agent's own repeats are found without these limits: a repeat made later is still a
+/// repeat.
 /// </para>
 /// </remarks>
 public static class PeerScores
@@ -96,7 +99,7 @@ public static class PeerScores
         ? (a.Window.End - b.Window.End).Duration() < LongestFiscalYear
         : a.Window.End.UtcDateTime.Date == b.Window.End.UtcDateTime.Date;
 
-    private static bool IsComparedByRule(PeerClaim claim) => claim.Question is { Test: ClaimTest.At };
+    private static bool IsComparedByRule(PeerClaim claim) => claim.Question is { Test: ClaimTest.At } question && (claim.YearlyResult || question.EntryClose is not null);
 
     private static List<ScoredClaim> Score(IEnumerable<PeerClaim> sameQuestion)
     {
@@ -117,13 +120,12 @@ public static class PeerScores
         {
             PeerClaim claim = ordered[i];
 
-            // The deadline is the same, so the longer window is less than twice the other and only claims starting within
-            // a fifth of this claim's own length are candidates.
-            TimeSpan reach = new(Length(claim.Window).Ticks * 2 / StartShare);
-            for (int j = FirstAtOrAfter(starts, claim.Window.Start - reach); j < ordered.Length && starts[j] - claim.Window.Start <= reach; j++)
+            // Only claims published at the same time or later: their deadline is the same, so this window is the longer one.
+            TimeSpan reach = new(Length(claim.Window).Ticks / StartShare);
+            for (int j = FirstAtOrAfter(starts, claim.Window.Start); j < ordered.Length && starts[j] - claim.Window.Start <= reach; j++)
             {
                 PeerClaim other = ordered[j];
-                if (other.Agent != claim.Agent && owners[j] != owners[i] && MadeTogether(claim.Window, other.Window))
+                if (other.Agent != claim.Agent && owners[j] != owners[i])
                 {
                     if (counts[owners[j]]++ == 0)
                     {
@@ -210,12 +212,6 @@ public static class PeerScores
     private static double Share(PeerClaim claim) => claim.Weight / (double)ClaimContribution.FullWeight;
 
     private static TimeSpan Length(ClaimWindow window) => window.End > window.Start ? window.End - window.Start : TimeSpan.Zero;
-
-    private static bool MadeTogether(ClaimWindow a, ClaimWindow b)
-    {
-        TimeSpan longer = Length(a) > Length(b) ? Length(a) : Length(b);
-        return (a.Start - b.Start).Duration().Ticks <= longer.Ticks / StartShare;
-    }
 
     // What a claim says about what came out: its log odds, ln q - ln(1 - q) for the probability q it gave that, and the
     // standard deviation of the outcome itself, the root of q(1 - q). Taking what came out makes two opposite wordings of one
