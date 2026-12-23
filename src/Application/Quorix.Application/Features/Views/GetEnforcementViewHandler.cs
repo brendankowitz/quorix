@@ -287,6 +287,7 @@ public sealed partial class GetEnforcementViewHandler(
             }
 
             EnforcementAppealCounts counts = new(0, 0, 0, 0, 0);
+            DateTimeOffset? shownWith = null;
             foreach (EnforcementListEntry entry in rows.Where(r => r.Step == step))
             {
                 if (!MayCount(entry.Subject) || await HistoryAsync(entry.Subject) is not { } history)
@@ -297,7 +298,9 @@ public sealed partial class GetEnforcementViewHandler(
                 // A readable history without the action means that it was never recorded, so the ledger does not list it.
                 if (await OriginalAsync(entry) is { Action: { } original } recorded && !IsLate(recorded))
                 {
-                    if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
+                    // A row that joined rows already shown is known to be the new one, and the change of the counts would tell its appeal.
+                    DateTimeOffset closing = ClosingWeekOf(entry);
+                    if ((shownWith ??= closing) != closing || WithAppealOf(counts, original, Settled(history, original)) is not { } more)
                     {
                         return null;
                     }
@@ -307,6 +310,13 @@ public sealed partial class GetEnforcementViewHandler(
             }
 
             return counts;
+        }
+
+        // The week whose end first showed the row: its own, or the later one in which it was listed.
+        private static DateTimeOffset ClosingWeekOf(EnforcementListEntry entry)
+        {
+            DateTimeOffset own = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
+            return entry.ListedAt is { } listedAt && EnforcementListOrder.WeekOf(listedAt) is var listed && listed > own ? listed : own;
         }
 
         // False once the reads made only to count are used up.
