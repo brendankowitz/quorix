@@ -24,6 +24,9 @@ public static class TableNames
     /// <summary>Keyword search: a partition per word, one row per item that contains it, newest first.</summary>
     public const string SearchWords = "SearchWords";
 
+    /// <summary>Computed leaderboards: one partition per board with one row, replaced whole by each run of the leaderboards job.</summary>
+    public const string Leaderboards = "Leaderboards";
+
     /// <summary>The public strategies list (<c>IStrategyListStore</c>): partitions <c>all</c> and <c>agent:{agentId}</c>, one immutable row per strategy in each.</summary>
     public const string StrategyList = "StrategyList";
 
@@ -114,6 +117,6 @@ public static class TableNames
         Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, EnforcementList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
-        Attestations, AttestationsByAgent,
+        Attestations, AttestationsByAgent, Leaderboards,
     ];
 }
