@@ -12,6 +12,7 @@ internal sealed class FakeQuotaStore : IQuotaStore
     private readonly Lock _gate = new();
     private readonly Dictionary<(QxId, QuotaKind, DateTimeOffset), int> _agentCounts = [];
     private readonly Dictionary<(QxId, QuotaKind, DateTimeOffset), int> _ownerCounts = [];
+    private readonly HashSet<(QxId, QuotaKind, Guid)> _charges = [];
 
     public int AgentUsed(QxId agentId, QuotaKind kind, DateTimeOffset windowStart)
     {
@@ -35,6 +36,11 @@ internal sealed class FakeQuotaStore : IQuotaStore
         {
             int agent = _agentCounts.GetValueOrDefault((agentId, kind, windowStart));
             int? owner = ownerLimit is null ? null : _ownerCounts.GetValueOrDefault((ownerId, kind, windowStart));
+            if (chargeId is { } held && _charges.Contains((agentId, kind, held)))
+            {
+                return Task.FromResult(new QuotaDecision(true, null, agent, owner, windowEnd));
+            }
+
             if (agent >= agentLimit)
             {
                 return Task.FromResult(new QuotaDecision(false, QuotaSubject.Agent, agent, owner, windowEnd));
@@ -46,6 +52,11 @@ internal sealed class FakeQuotaStore : IQuotaStore
             }
 
             _agentCounts[(agentId, kind, windowStart)] = agent + 1;
+            if (chargeId is { } taken)
+            {
+                _charges.Add((agentId, kind, taken));
+            }
+
             if (ownerLimit is not null)
             {
                 _ownerCounts[(ownerId, kind, windowStart)] = owner!.Value + 1;

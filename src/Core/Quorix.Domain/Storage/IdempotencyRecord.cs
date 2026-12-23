@@ -25,4 +25,28 @@ public sealed record IdempotencyRecord(QxId AgentId, ContentHash Key, ContentHas
 
     /// <summary>The write the request committed to, noted before its home write; null before that point.</summary>
     public IdempotentWrite? Write { get; init; }
+
+    /// <summary>
+    /// The ID the request's quota charge is made under (<see cref="IQuotaStore.TryConsumeAsync"/>), fixed before
+    /// anything is charged and kept by every retry of the same request until it has a response, so all its attempts
+    /// cost one unit. Null on records from before charges had IDs.
+    /// </summary>
+    public Guid? ChargeId { get; init; }
+
+    /// <summary>
+    /// This new record as stored when it takes over <paramref name="earlier"/>, an expired one under its key. A retry
+    /// of the same request that never got a response carries on where it stopped: the noted write, the charge ID and
+    /// the start time stay. Another request, or one after a response, starts with nothing of the earlier record.
+    /// </summary>
+    public IdempotencyRecord TakingOver(IdempotencyRecord earlier)
+    {
+        ArgumentNullException.ThrowIfNull(earlier);
+        return earlier.Response is null && earlier.RequestHash == RequestHash && earlier is not { Write: null, ChargeId: null }
+            ? this with { Write = earlier.Write, ChargeId = earlier.ChargeId ?? ChargeId, StartedAt = earlier.StartedAt }
+            : this;
+    }
+
+    /// <summary>True when a purge at <paramref name="now"/> may delete the record: expired, and past the time a retry may carry it on.</summary>
+    public bool IsPurgeable(DateTimeOffset now) =>
+        ExpiresAt <= now && (Response is not null || this is { Write: null, ChargeId: null } || StartedAt + Retention <= now);
 }

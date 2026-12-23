@@ -16,7 +16,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// caller's key. Properties: <c>r</c> request hash, <c>t</c> started and <c>x</c> expiry ticks, and once
 /// complete <c>c</c> status, <c>ct</c> content type, <c>b</c> body (binary, at most 32 KiB), <c>l</c>
 /// Location and <c>ra</c> Retry-After. A noted write is <c>w</c> (the accepted-write message, as queued)
-/// and <c>wc</c> (its children, space-separated).
+/// and <c>wc</c> (its children, space-separated); <c>q</c> is the ID of its quota charge.
 /// </summary>
 public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencyStore
 {
@@ -51,9 +51,8 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
                 return new IdempotencyStart(false, new Versioned<IdempotencyRecord>(earlier, stored.Token()));
             }
 
-            // The earlier record has expired: take the key over, unless someone else does first. A noted write
-            // that never got a response stays on the record, so the retry resumes it.
-            IdempotencyRecord started = earlier is { Write: { } write, Response: null } ? pending with { Write = write, StartedAt = earlier.StartedAt } : pending;
+            // The earlier record has expired: take the key over, unless someone else does first.
+            IdempotencyRecord started = pending.TakingOver(earlier);
             if ((await _tables.Idempotency.TryReplaceAsync(Write(started), stored.Token(), cancellationToken)).Version is { } replaced)
             {
                 return new IdempotencyStart(true, new Versioned<IdempotencyRecord>(started, replaced));
@@ -80,10 +79,10 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
         long ticks = Values.Ticks(now);
         int deleted = 0;
         await foreach (TableEntity row in _tables.Idempotency.QueryAsync<TableEntity>(
-            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x", "t", "c", "w"], cancellationToken: cancellationToken))
+            TableClient.CreateQueryFilter($"PartitionKey eq {partition} and x le {ticks}"), maxPerPage: IIdempotencyStore.PurgeBatch, select: ["PartitionKey", "RowKey", "x", "t", "c", "w", "q"], cancellationToken: cancellationToken))
         {
-            // A noted write without a response is kept for the retention period, so a retry can resume it.
-            if (row.ContainsKey("w") && !row.ContainsKey("c") && Values.Time(row, "t") + IdempotencyRecord.Retention > now)
+            // As IdempotencyRecord.IsPurgeable, on the few properties read: a retry can still carry this one on.
+            if ((row.ContainsKey("w") || row.ContainsKey("q")) && !row.ContainsKey("c") && Values.Time(row, "t") + IdempotencyRecord.Retention > now)
             {
                 continue;
             }
@@ -121,6 +120,7 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
             entity["wc"] = string.Join(' ', write.Children);
         }
 
+        entity["q"] = record.ChargeId;
         return entity.Pruned();
     }
 
@@ -141,5 +141,6 @@ public sealed class AzureIdempotencyStore(StorageTables tables) : IIdempotencySt
                     Children = [.. (row.GetString("wc") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(NodeRef.Parse)],
                 }
                 : null,
+            ChargeId = row.GetGuid("q"),
         };
 }
