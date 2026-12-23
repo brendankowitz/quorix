@@ -45,6 +45,8 @@ public sealed class StorageTables
 
     public TableClient AgentList => Get(TableNames.AgentList);
 
+    public TableClient SearchWords => Get(TableNames.SearchWords);
+
     public TableClient Content => Get(TableNames.Content);
 
     public TableClient ByInstrument => Get(TableNames.ByInstrument);

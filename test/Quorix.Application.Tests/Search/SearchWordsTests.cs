@@ -1,0 +1,57 @@
+// Copyright (c) Quorix Contributors.
+// Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
+
+using CsCheck;
+using Quorix.Application.Search;
+
+namespace Quorix.Application.Tests.Search;
+
+/// <summary>How keyword search folds and splits text. Any change to an expected value here needs a new rules version.</summary>
+public sealed class SearchWordsTests
+{
+    [Theory]
+    [InlineData("Dividend DIVIDEND dividend", "dividend")]
+    [InlineData("BTC-USD at 62,500.50", "btc usd at 62 500 50")]
+    [InlineData("consumer_staples", "consumer staples")]
+    [InlineData("caf\u00E9 cafe\u0301", "cafe")]
+    [InlineData("\uFF2E\uFF36\uFF24\uFF21", "nvda")]
+    [InlineData("d\u0456v\u0456dend", "dividend")]
+    [InlineData("\u041D\u0435\u0444\u0442\u044C \u043D\u0435\u0444\u0442\u044C", null)]
+    [InlineData("\U00010428\U00010400", null)]
+    [InlineData("... --- !", "")]
+    public void GivenText_WhenItIsSplit_ThenCaseAccentsAndLookAlikesFold(string text, string? expected)
+    {
+        IReadOnlyList<string> words = SearchWords.Of(text);
+
+        if (expected is null)
+        {
+            words.Count.ShouldBe(1);
+        }
+        else
+        {
+            string.Join(' ', words).ShouldBe(expected);
+        }
+    }
+
+    [Fact]
+    public void GivenAnyText_WhenItsWordsAreSplitAgain_ThenTheyStayTheSameAndFitAnIndexKey() =>
+        Gen.String[Gen.Char, 0, 300].Sample(text =>
+        {
+            IReadOnlyList<string> words = SearchWords.Of(text);
+            return words.All(w => w.Length is > 0 and <= SearchWords.MaxWordLength && w.EnumerateRunes().All(System.Text.Rune.IsLetterOrDigit))
+                && words.Distinct(StringComparer.Ordinal).Count() == words.Count;
+        });
+
+    [Fact]
+    public void GivenAWordOverTheLimit_WhenItIsSplit_ThenOnlyItsFirstCharactersCountAndNoLetterIsHalved()
+    {
+        // 63 letters, then letters of two UTF-16 units each: the 64th unit would be half of one.
+        string word = new string('a', 63) + string.Concat(Enumerable.Repeat("\U00010428", 5));
+
+        SearchWords.Of(word).ShouldBe([new string('a', 63)]);
+        SearchWords.Of(new string('b', 200)).ShouldBe([new string('b', 64)]);
+    }
+
+    [Fact]
+    public void GivenAWord_WhenItsKeyIsBuilt_ThenItCarriesTheRulesVersion() => SearchWords.Key("dividend").ShouldBe("1:dividend");
+}

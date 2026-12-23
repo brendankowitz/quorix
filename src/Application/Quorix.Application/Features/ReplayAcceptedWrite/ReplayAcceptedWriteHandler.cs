@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Learnings;
 using Quorix.Application.Results;
+using Quorix.Application.Search;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -29,6 +30,8 @@ namespace Quorix.Application.Features.ReplayAcceptedWrite;
 /// acceptance, so a write that has not landed by then never will.
 /// A thesis's projection ends by reconciling its instrument listing with its author's standing
 /// (<see cref="Visibility.ListingReconciler"/>), which covers a thesis listed after a ban's walk had passed it.
+/// The search index comes last, and only for the queue's copy of the message, so nothing about search can delay or fail
+/// a publish: when it fails, everything before it is already stored and the redelivered message finds it so.
 /// </remarks>
 public sealed partial class ReplayAcceptedWriteHandler(
     IThesisStore theses,
@@ -41,6 +44,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IAcceptedQueue queue,
     EnforcementService enforcement,
     IContentQuarantineStore quarantines,
+    SearchIndexer search,
     TimeProvider timeProvider,
     ILogger<ReplayAcceptedWriteHandler> logger) : IRequestHandler<ReplayAcceptedWrite, QxResult<ReplayOutcome>>
 {
@@ -123,6 +127,11 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         await node.Project(cancellationToken);
         await log.AppendAsync(message.Node, message.Version, message.Hash, message.AcceptedAt, cancellationToken);
+        if (request.Requeue && SearchIndexer.Indexes(message.Node.Type))
+        {
+            await search.IndexAsync(message.Node, cancellationToken);
+        }
+
         return QxResult.Success(ReplayOutcome.Completed);
     }
 

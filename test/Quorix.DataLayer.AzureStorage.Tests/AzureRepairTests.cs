@@ -651,6 +651,27 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task GivenDamagedSearchRows_WhenTheirWordIsListed_ThenEachKeepsItsPlaceWithNoEntryAndTheRestAreRead()
+    {
+        AzureSearchWordStore store = new(fixture.Tables);
+        string word = "1:w" + Samples.Unique();
+        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any);
+        await store.SaveAsync(sound, [word], Ct);
+        string soundKey = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Position;
+        string NewKey() => new NodeRef(NodeType.Thesis, Samples.NewId()) is var node ? $"{StorageKeys.ReverseTime(node.Id)}:{node}" : string.Empty;
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = 7, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+
+        IReadOnlyList<SearchRow> rows = await store.ListAsync(word, null, 10, Ct);
+
+        rows.Count.ShouldBe(6);
+        rows.Where(r => r.Entry is not null).ShouldHaveSingleItem().ShouldBe(new SearchRow(soundKey, sound));
+    }
+
     /// <summary>A log over its own container and a fake clock at 2026-06-01 14:30 UTC.</summary>
     private sealed class LogScope : IAsyncDisposable
     {
