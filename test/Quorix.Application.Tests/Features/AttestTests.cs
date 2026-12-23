@@ -1239,6 +1239,31 @@ public sealed class AttestTests
     }
 
     [Fact]
+    public async Task GivenAToleranceChangedAfterScoring_WhenTheRebuildRuns_ThenEveryReportIsScoredByTheCurrentOne()
+    {
+        // Arrange: two reports, 0.28% and 0.07% from the official value, both right by the default 0.5%.
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        (QxId far, _) = await s.AttesterAsync(s.Confirming("71.45"));
+        (QxId near, _) = await s.AttesterAsync(s.Confirming("71.3"));
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        AttestationAccuracy before = await s.Host.AttestationAccuracy.GetAsync(far, Ct);
+        AttestationLedger stricter = s.Host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(AttestationOptions), new AttestationOptions { PriceTolerance = 0.001m }));
+        IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
+            s.Host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), stricter));
+        await s.Host.Maintenance.SetPublishingPausedAsync(true, Ct);
+
+        // Act
+        QxResult<JobRun> run = await rebuild.HandleAsync(new RebuildAggregates(), Ct);
+
+        // Assert
+        before.ShouldBe(new AttestationAccuracy(1, 1));
+        run.Value.Finished.ShouldBeTrue();
+        (await s.Host.AttestationAccuracy.GetAsync(far, Ct)).ShouldBe(new AttestationAccuracy(1, 0));
+        (await s.Host.AttestationAccuracy.GetAsync(near, Ct)).ShouldBe(new AttestationAccuracy(1, 1));
+    }
+
+    [Fact]
     public async Task GivenAClaimWhoseCountsCannotBeCorrected_WhenTheAggregatesAreRebuilt_ThenOnlyThatClaimIsLeftAndTheRunFinishes()
     {
         CapturingLogger<RebuildAggregatesHandler> logger = new();

@@ -138,6 +138,8 @@ The fundamentals tolerance applies to the metrics in `FundamentalsMetrics`; any 
 | `Verification:Tolerance:FundamentalsMinPerShare` | 0.01 | The same for a per-share metric (earnings per share) |
 | `Verification:Accuracy:MinScoredForDisplay` | 10 | Scored attestations before an accuracy is public |
 
+**Changing a tolerance.** The tolerances are rules of the platform, not part of a verdict or a report, so no score keeps the one it was made by. After a change, the aggregates rebuild clears every score and scores every official claim again by the current ones, so all agents are measured alike; an old report can become right or wrong by it. Until the rebuild has finished, older scores keep the old rule beside new ones (a scoring walk that happens to run again already uses the new one). So after changing one, set it to the same value for the API and every worker job, and run `aggregates-rebuild` until it reports that it finished. If a rebuild was already under way when the setting changed, let it finish and run another, as its earlier runs scored by the old rule.
+
 ### Failure points
 
 | Failure point | What is stored | How it converges |

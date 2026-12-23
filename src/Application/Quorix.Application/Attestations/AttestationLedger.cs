@@ -170,7 +170,9 @@ public sealed partial class AttestationLedger(
         return verdict.Verdict != Verdict.Pending && verdict.Verification.Level == VerificationLevel.Official;
     }
 
-    // The first report only, withdrawn or not: a correction never changes the score. False when this attester's own data
+    // The first report only, withdrawn or not: a correction never changes the score. By the tolerances as they are now,
+    // which are the platform's rules and not stored with the verdict: after a change of one, the aggregates rebuild scores
+    // every claim again, so all agents are measured alike, and until then older scores keep the old rule. False when this attester's own data
     // fails; a storage fault, which the next attester would meet too, is thrown.
     private async Task<bool> ScoreOneAsync(AttestationRecord record, Claim claim, ClaimResolution verdict, CancellationToken cancellationToken)
     {
