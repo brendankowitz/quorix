@@ -71,7 +71,7 @@ export function HomeView({ view }: { readonly view: MarketMapView }) {
             </h2>
             {view.shifts.length === 0 ? (
               <div className={styles.empty}>
-                <p className="muted">No consensus history yet.</p>
+                <p className="muted">No consensus moved this week.</p>
                 {sampleLink}
               </div>
             ) : null}

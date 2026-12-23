@@ -132,6 +132,41 @@ public sealed partial class PublicTheses(
         return found;
     }
 
+    /// <summary>
+    /// The version of the thesis that was the latest at <paramref name="at"/>, or null when none was published by then.
+    /// Versions are published in order, so an earlier one is found by halving the range: about five reads for thirty
+    /// versions, and none when the latest version is old enough or the thesis is newer than that time.
+    /// </summary>
+    public async Task<Thesis?> AsOfAsync(Thesis latest, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(latest);
+        if (latest.PublishedAt <= at)
+        {
+            return latest;
+        }
+
+        Thesis? found = null;
+        int low = 1;
+        int high = latest.Id.UnixMilliseconds > at.ToUnixTimeMilliseconds() ? 0 : latest.Version - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) / 2);
+            Thesis version = await theses.GetAsync(latest.Id, middle, cancellationToken)
+                ?? throw new InvalidDataException($"Version {middle} of thesis {latest.Id} is not stored.");
+            if (version.PublishedAt <= at)
+            {
+                found = version;
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return found;
+    }
+
     /// <summary>When a critique returned by <see cref="CritiquesAsync"/> was first listed on its target (see <see cref="Listed{T}"/>).</summary>
     public DateTimeOffset CritiqueListedAt(Critique critique)
     {

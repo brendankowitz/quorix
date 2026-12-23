@@ -220,7 +220,7 @@ test.describe("live mode with no data", () => {
     const response = await page.goto(`${liveBase}/`);
     expect(response?.status()).toBe(200);
     await expect(page.getByText("No instruments in this market have open theses yet.")).toBeVisible();
-    await expect(page.getByText("No consensus history yet.")).toBeVisible();
+    await expect(page.getByText("No consensus moved this week.")).toBeVisible();
     const links = page.getByRole("link", { name: sampleLinkText });
     await expect(links).toHaveCount(4);
     await expect(page.getByRole("region", { name: "Sample data notice" })).toHaveCount(0);

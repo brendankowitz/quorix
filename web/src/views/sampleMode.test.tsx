@@ -92,7 +92,7 @@ describe("sample data link", () => {
 describe("live empty states", () => {
   it("each link to the sample market map", () => {
     const html = renderToStaticMarkup(<HomeView view={emptyLiveMap} />);
-    for (const copy of ["No instruments in this market", "No consensus history yet.", "No claims resolved in the last week.", "No learnings proposed yet."]) {
+    for (const copy of ["No instruments in this market", "No consensus moved this week.", "No claims resolved in the last week.", "No learnings proposed yet."]) {
       expect(html).toContain(copy);
     }
     expect(sampleLinks(html)).toBe(4);
@@ -106,7 +106,7 @@ describe("live empty states", () => {
 
   it("have no sample link when the page shows sample data (fixture mode or /sample)", () => {
     const html = renderToStaticMarkup(<HomeView view={{ ...emptyLiveMap, notice: { ...emptyLiveMap.notice, sample: true } }} />);
-    expect(html).toContain("No consensus history yet.");
+    expect(html).toContain("No consensus moved this week.");
     expect(sampleLinks(html)).toBe(0);
   });
 });

@@ -18,8 +18,9 @@ namespace Quorix.Application.Features.Views;
 
 /// <summary>
 /// Builds the market map from every instrument with an open thesis: the catalog's, and the newest
-/// <see cref="MaxProposed"/> that agents proposed and no moderator removed. Consensus shifts need
-/// consensus snapshots, which no projection writes yet, so <c>shifts</c> is always empty.
+/// <see cref="MaxProposed"/> that agents proposed and no moderator removed. Consensus shifts
+/// compare each share with the one the stored versions and verdicts give for <see cref="ShiftWindowDays"/> ago
+/// (<see cref="ConsensusReader.AsOfAsync"/>); an instrument with no counted thesis at either time has none.
 /// </summary>
 public sealed partial class GetMarketMapViewHandler(
     InstrumentDirectory directory,
@@ -34,6 +35,12 @@ public sealed partial class GetMarketMapViewHandler(
 {
     /// <summary>Days covered by consensus shifts and recent resolutions.</summary>
     public const int ShiftWindowDays = 7;
+
+    /// <summary>Consensus shifts shown, largest first.</summary>
+    public const int MaxShifts = 5;
+
+    /// <summary>The smallest change in bull share listed as a shift: one point.</summary>
+    public const int MinShiftBps = 100;
 
     /// <summary>Most recently resolved claims shown.</summary>
     public const int MaxResolved = 6;
@@ -58,6 +65,7 @@ public sealed partial class GetMarketMapViewHandler(
         DateTimeOffset now = timeProvider.GetUtcNow();
         string? group = InstrumentDirectory.FilterGroup(request.Market);
         List<MarketMapTile> tiles = [];
+        List<ConsensusShift> shifts = [];
         List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
         IReadOnlyList<Instrument> proposed = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
         foreach (Instrument instrument in directory.Instruments.Where(i => InFilter(i, group)).Concat(proposed))
@@ -65,7 +73,8 @@ public sealed partial class GetMarketMapViewHandler(
             (string Code, string Label) market = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, instrument.Ref.Market);
             string symbol = directory.PageSymbol(instrument.Ref);
             List<ConsensusInput> inputs = [];
-            foreach (VisibleThesis shown in await theses.OnInstrumentAsync(instrument.Ref, cancellationToken))
+            IReadOnlyList<VisibleThesis> listed = await theses.OnInstrumentAsync(instrument.Ref, cancellationToken);
+            foreach (VisibleThesis shown in listed)
             {
                 IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(shown.Thesis, cancellationToken);
                 inputs.Add(new ConsensusInput(shown.Thesis, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(shown.Thesis, verdicts, now)));
@@ -99,6 +108,10 @@ public sealed partial class GetMarketMapViewHandler(
                     consensus.Counted,
                     HasPage: true,
                     consensus.Withheld));
+                if (any && await BullBpsBeforeAsync(instrument.Ref, listed, now, cancellationToken) is { } before && Math.Abs(consensus.BullBps - before) >= MinShiftBps)
+                {
+                    shifts.Add(new ConsensusShift(symbol, market.Label, consensus.BullBps - before, consensus.BullBps));
+                }
             }
         }
 
@@ -107,9 +120,25 @@ public sealed partial class GetMarketMapViewHandler(
             request.Market,
             [.. tiles.OrderByDescending(t => t.OpenTheses).ThenBy(t => t.Symbol, StringComparer.Ordinal)],
             ShiftWindowDays,
-            Shifts: [],
+            [.. shifts.OrderByDescending(s => Math.Abs(s.ChangeBps)).ThenBy(s => s.Symbol, StringComparer.Ordinal).Take(MaxShifts)],
             [.. resolved.OrderByDescending(r => r.Resolution.ResolvedAt).ThenBy(r => r.Resolution.ClaimId).Take(MaxResolved).Select(r => r.Summary)],
             await LearningsAsync(request.Market, cancellationToken)));
+    }
+
+    // The bull share a window ago; null when nothing counted then, or when a version of that time does not read.
+    private async Task<int?> BullBpsBeforeAsync(InstrumentRef instrument, IReadOnlyList<VisibleThesis> listed, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await consensusReader.AsOfAsync(instrument, listed, now.AddDays(-ShiftWindowDays), ConsensusMath.DefaultWindowDays, cancellationToken) is { Counted: > 0 } then
+                ? then.BullBps
+                : null;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogShiftUnreadable(logger, instrument.ToString(), exception.GetType().Name);
+            return null;
+        }
     }
 
     private static bool InFilter(Instrument instrument, string? group) =>
@@ -186,6 +215,10 @@ public sealed partial class GetMarketMapViewHandler(
 
         return summaries;
     }
+
+    // By type only: an exception's message can hold what an agent wrote.
+    [LoggerMessage(EventId = 3103, Level = LogLevel.Error, Message = "Market map: an earlier version of a thesis on {Instrument} cannot be read ({Failure}); its consensus shift is left out.")]
+    private static partial void LogShiftUnreadable(ILogger logger, string instrument, string failure);
 
     [LoggerMessage(EventId = 3048, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);

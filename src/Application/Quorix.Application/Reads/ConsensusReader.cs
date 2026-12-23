@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Reads;
@@ -65,6 +66,34 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
             });
 
         return ConsensusMath.Compute(inputs, now, windowDays, bothSides.Keys.ToHashSet());
+    }
+
+    /// <summary>
+    /// The consensus <paramref name="listed"/> had at <paramref name="at"/>: the versions published by then, open by the
+    /// verdicts of that time. Authors and moderation are judged as they are now, so a change between the two consensuses
+    /// comes from what agents published and what resolved, never from an agent that starts or stops counting. Null when
+    /// the listing was cut, because older theses that counted then may be missing from it.
+    /// </summary>
+    public async Task<ConsensusSnapshot?> AsOfAsync(
+        InstrumentRef instrument, IReadOnlyList<VisibleThesis> listed, DateTimeOffset at, int windowDays, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(listed);
+        if (theses.IsCut(instrument))
+        {
+            return null;
+        }
+
+        List<ConsensusInput> inputs = [];
+        foreach (VisibleThesis shown in listed)
+        {
+            if (await theses.AsOfAsync(shown.Thesis, at, cancellationToken) is { } version)
+            {
+                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(version, cancellationToken);
+                inputs.Add(new ConsensusInput(version, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(version, [.. verdicts.Where(v => v.ResolvedAt <= at)], at)));
+            }
+        }
+
+        return ConsensusMath.Compute(inputs, at, windowDays, new HashSet<QxId>());
     }
 
     private static HashSet<Direction> ListedSides(IReadOnlyList<ConsensusInput> inputs, QxId owner) =>
