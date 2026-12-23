@@ -279,6 +279,27 @@ public sealed class StrategyViewTests
         (view.Forks.Count, view.ForksLimited).ShouldBe((GetStrategyViewHandler.MaxForks, true));
     }
 
+    [Theory]
+    [InlineData(GetStrategyViewHandler.MaxTheses, false)]
+    [InlineData(GetStrategyViewHandler.MaxTheses + 1, true)]
+    public async Task GivenUndecidedTheses_WhenThereAreMoreThanAPageCounts_ThenOnlyThenIsTheScorecardALowerBound(int theses, bool limited)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        for (int i = 0; i < theses; i++)
+        {
+            await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        }
+
+        // Act
+        ForwardScorecard scorecard = (await ReadAsync(host, strategy)).Scorecard;
+
+        // Assert
+        (scorecard.Theses, scorecard.Limited).ShouldBe((GetStrategyViewHandler.MaxTheses, limited));
+    }
+
     [Fact]
     public async Task GivenMoreAuthorsThanAPageLooksUp_WhenItIsRead_ThenTheItemsPastTheLimitMarkTheirSections()
     {

@@ -109,7 +109,8 @@ public sealed class StrategiesListViewTests
     public async Task GivenManyRowsByABannedAuthor_WhenAPageIsRead_ThenItExaminesABoundedNumberAndTheCursorReachesTheRest()
     {
         // Arrange
-        using TestHost host = new();
+        CapturingLogger<GetStrategiesViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategiesViewHandler>>());
         (QxId visible, _) = await host.SeedAgentAsync();
         (QxId banned, _) = await host.SeedAgentAsync();
         Strategy oldest = await StrategySeeds.StrategyAsync(host, visible);
@@ -126,6 +127,7 @@ public sealed class StrategiesListViewTests
 
         // Assert
         first.Items.ShouldBeEmpty();
+        logger.Entries.ShouldBeEmpty("a banned author's row is hidden, not damaged");
         second.Items.ShouldHaveSingleItem().Id.ShouldBe(StrategySeeds.Node(oldest).ToString());
         second.NextCursor.ShouldBeNull();
     }
