@@ -14,8 +14,9 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <see cref="IAttestationAccuracyStore"/> over <c>Aggregates</c>, partition <c>aa:{agent}</c>: a <c>c:{claim}</c> row per
 /// scored attestation and the total <c>t</c>, changed together, conditional on both as read. When the total was lost, does
 /// not read, or cannot hold the contribution stored for the claim, the same transaction stores one added up again from the
-/// contributions. The rebuild needs that too: it applies the scores to a table it cleared, where a score applied while it
-/// was being cleared can be left without its total.
+/// contributions, or throws <see cref="InvalidDataException"/> when one of another claim does not read. The rebuild needs
+/// that too: it applies the scores to a table it cleared, where a score applied while it was being cleared can be left
+/// without its total.
 /// </summary>
 public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttestationAccuracyStore
 {
@@ -41,7 +42,12 @@ public sealed class AzureAttestationAccuracyStore(StorageTables tables) : IAttes
             {
                 // Every contribution is written with the total, so the write below fails if one lands after the total was read.
                 List<TableEntity> scored = await _tables.Aggregates.QueryPrefixAsync(partition, ContributionPrefix, cancellationToken);
-                // One that does not read is left out until its own claim is scored again.
+                if (scored.Find(r => IsRight(r) is null && r.RowKey != ContributionPrefix + claimId) is { } unreadable)
+                {
+                    // A total without it would read as whole, and nothing would add it later.
+                    throw new InvalidDataException($"Attestation score {partition}/{unreadable.RowKey} does not read, so the agent's total cannot be added up; run aggregates-rebuild.");
+                }
+
                 sum = new AttestationAccuracy(scored.Count(r => IsRight(r) is not null), scored.Count(r => IsRight(r) == true));
             }
 
