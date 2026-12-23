@@ -109,6 +109,8 @@ public sealed class InMemoryDatabase
 
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> Resolutions { get; } = [];
 
+    internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> ChosenResolutions { get; } = [];
+
     internal Dictionary<(VersionRef Thesis, QxId Claim), ClaimCheck> ClaimChecks { get; } = [];
 
     /// <summary>When each verdict was first recorded, by <see cref="Clock"/>; a replay never moves it.</summary>
@@ -220,6 +222,9 @@ public sealed class InMemoryDatabase
 
     /// <summary>What is derived about each attester of a claim, the input of the counts.</summary>
     internal Dictionary<(QxId Claim, QxId Agent), AttesterState> AttesterStates { get; } = [];
+
+    /// <summary>The last attester counted by each recount of a claim that is not finished.</summary>
+    internal Dictionary<QxId, QxId> RecountedTo { get; } = [];
 
     /// <summary>Claims an official result closed to attestations.</summary>
     internal HashSet<QxId> ClosedClaims { get; } = [];

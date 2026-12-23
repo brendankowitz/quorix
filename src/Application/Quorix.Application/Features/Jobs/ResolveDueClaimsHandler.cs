@@ -80,6 +80,8 @@ namespace Quorix.Application.Features.Jobs;
 /// row never leaves the schedule by a window: if reading it back, applying it or reviewing the author's tier fails, the
 /// row is looked at again daily whatever its age, with an error logged each time (3070), until a run finishes it. A
 /// verdict counts as possibly stored from before the run reads the claim's verdicts until that read shows none.
+/// An official verdict is kept (<see cref="IThesisStore.ChooseResolutionAsync"/>) before the claim is closed to
+/// attestations for it, and one kept but not stored yet is replayed as a stored one is, without its source.
 /// </para>
 /// <para>
 /// <b>Binding.</b> A thesis version with a fundamentals claim has a binding row (<see cref="DueClaim.BindsIssuer"/>)
@@ -333,11 +335,12 @@ public sealed partial class ResolveDueClaimsHandler(
     {
         DueClaim row = work.Row;
 
-        // First of all, before anything that can fail on the thesis's own data: a verdict may be stored until a read of
-        // the row's version shows it is not, so a failure up to that point (the read itself, a malformed verdict row)
+        // First of all, before anything that can fail on the thesis's own data: a verdict may be stored, or chosen and the
+        // claim closed for it, until a read of the row's version shows it is not, so a failure up to that point (the read itself, a malformed verdict row)
         // keeps the row whatever its age, and a verdict inserted but not yet counted is applied once its data is fixed.
         work.VerdictStored = true;
-        ClaimResolution? stored = (await theses.GetResolutionsAsync(row.Thesis, cancellationToken)).FirstOrDefault(r => r.ClaimId == row.ClaimId);
+        ClaimResolution? stored = await theses.GetResolutionAsync(row.Thesis, row.ClaimId, cancellationToken)
+            ?? await theses.GetChosenResolutionAsync(row.Thesis, row.ClaimId, cancellationToken);
         work.VerdictStored = stored is not null;
         (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);
         work.Author = thesis.AgentId;

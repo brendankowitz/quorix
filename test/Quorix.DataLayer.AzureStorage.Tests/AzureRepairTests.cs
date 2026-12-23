@@ -728,6 +728,38 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await fixture.Tables.ByAgent.GetEntityAsync<TableEntity>(partition, row, cancellationToken: Ct)).Value.GetBoolean("hx").ShouldBe(true);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAVerdictRowThatNamesAnotherClaim_WhenRead_ThenItIsRefusedAndTheOtherClaimsVerdictReads(bool chosen)
+    {
+        // Arrange
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        ClaimResolution verdict = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(4), null, null, ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", null));
+        ClaimResolution other = verdict with { ClaimId = thesis.Claims[1].Id };
+        foreach (ClaimResolution each in new[] { verdict, other })
+        {
+            await storage.Theses.ChooseResolutionAsync(each, Ct);
+            await storage.Theses.TryRecordResolutionAsync(each, Ct);
+        }
+
+        string row = chosen ? StorageKeys.ChosenRow(1, verdict.ClaimId) : StorageKeys.VerdictRow(1, verdict.ClaimId);
+        await fixture.Tables.Theses.UpdateEntityAsync(new TableEntity(StorageKeys.ObjectPartition(thesis.Id), row) { ["c"] = other.ClaimId.ToString() }, ETag.All, TableUpdateMode.Merge, Ct);
+
+        // Act
+        Func<QxId, Task<ClaimResolution?>> read = id => chosen ? storage.Theses.GetChosenResolutionAsync(thesis.Ref, id, Ct) : storage.Theses.GetResolutionAsync(thesis.Ref, id, Ct);
+
+        // Assert
+        await Should.ThrowAsync<InvalidDataException>(() => read(verdict.ClaimId));
+        (await read(other.ClaimId)).ShouldBe(other);
+        if (!chosen)
+        {
+            await Should.ThrowAsync<InvalidDataException>(() => storage.Theses.GetResolutionsAsync(thesis.Ref, Ct));
+        }
+    }
+
     [Fact]
     public async Task GivenAKillVerdictWhoseProjectionWasLost_WhenTheVerdictIsRecordedAgain_ThenTheKillIsVisibleFromTheRepairNotFromThePublication()
     {

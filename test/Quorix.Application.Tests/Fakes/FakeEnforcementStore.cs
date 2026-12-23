@@ -64,6 +64,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
     public Exception? FailNextList { get; set; }
 
+    /// <summary>Runs once just before the next read of one subject's history, as a change between two reads of a standing.</summary>
+    public (NodeRef Subject, Func<Task> Run)? BeforeNextListOf { get; set; }
+
     /// <summary>When set, every read of this subject's history fails as an unreachable store would.</summary>
     public NodeRef? FailListOf { get; set; }
 
@@ -171,8 +174,14 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     }
 
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
-    public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (BeforeNextListOf is { } hook && hook.Subject == subject)
+        {
+            BeforeNextListOf = null;
+            await hook.Run();
+        }
+
         if (FailListOf == subject)
         {
             throw new IOException("Storage is away.");
@@ -198,7 +207,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];
         int next = offset + items.Length;
-        return Task.FromResult(new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+        return new Page<EnforcementAction>(items, next < matching.Length ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null);
     }
 
     public Task<RecordedEnforcementAction?> GetRecordedAsync(NodeRef subject, QxId actionId, CancellationToken cancellationToken)

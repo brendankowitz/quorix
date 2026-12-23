@@ -62,6 +62,12 @@ internal sealed class FakeEdgeStore : IEdgeStore
         return page;
     }
 
+    /// <summary>How many empty pages, each with a token, every incoming listing starts with, as a store may answer.</summary>
+    public int EmptyIncomingPages { get; set; }
+
+    /// <summary>How many pages incoming listings have read.</summary>
+    public int IncomingReads { get; private set; }
+
     public async Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<Edge> page = await ListOutgoingAsync(from, type, limit, continuationToken, cancellationToken);
@@ -101,7 +107,17 @@ internal sealed class FakeEdgeStore : IEdgeStore
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         ThrowIfDamaged(type);
-        Page<Edge> page = Incoming(target, type, limit, continuationToken);
+        const string Empty = "empty:";
+        IncomingReads++;
+        int served = continuationToken is null ? 0
+            : continuationToken.StartsWith(Empty, StringComparison.Ordinal) ? int.Parse(continuationToken[Empty.Length..], System.Globalization.CultureInfo.InvariantCulture)
+            : int.MaxValue;
+        if (served < EmptyIncomingPages)
+        {
+            return Task.FromResult(new Page<Edge>([], Empty + (served + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        Page<Edge> page = Incoming(target, type, limit, served == int.MaxValue ? continuationToken : null);
         return page.Items.Any(e => DamagedFrom.Contains(e.From)) ? throw new InvalidDataException("An edge does not read.") : Task.FromResult(page);
     }
 

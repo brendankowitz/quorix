@@ -419,7 +419,8 @@ public sealed class AggregateTests
     [Fact]
     public async Task GivenExactlyTheItemBoundOfThesesAndFiftyLearnings_WhenTheRebuildRuns_ThenTheFirstRunStopsAtTheBoundWithTheLearningsPending()
     {
-        // Arrange: single-version theses up to exactly the item bound, and 50 learnings.
+        // Arrange: single-version theses up to exactly the item bound, and 50 learnings. The copies' claims are
+        // not due, so none takes a page to look for attestations.
         using TestHost host = CatalogHost();
         (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
         Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
@@ -429,6 +430,7 @@ public sealed class AggregateTests
         }
 
         Thesis template = host.Theses.AllVersions.First();
+        template = template with { Claims = [.. template.Claims.Select(c => c with { By = host.Time.GetUtcNow().AddYears(1) })] };
         while (host.Theses.AllVersions.Count < RebuildAggregatesHandler.MaxItemsPerRun)
         {
             await host.Theses.PublishAsync(template with { Id = TestHost.NewId(), Version = 1 }, ContentHash.Of("{}"u8), Ct);
@@ -459,7 +461,7 @@ public sealed class AggregateTests
     [Fact]
     public async Task GivenThePageBoundReachedAtTheEndOfTheTheses_WhenTheRebuildRuns_ThenTheLearningsPhaseStartsOnlyInTheNextRun()
     {
-        // Arrange: one clearing page and one page of theses use up the page bound.
+        // Arrange: one clearing page and one page of theses use up the page bound; their three due claims, without reports, take none.
         using TestHost host = new(b =>
         {
             b.RegisterInstance(Catalog);
@@ -469,6 +471,7 @@ public sealed class AggregateTests
         Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
         LearningEvidenceTally? incremental = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
         await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        host.Theses.AllVersions.SelectMany(t => t.Claims).Count(c => c.By <= host.Time.GetUtcNow()).ShouldBe(3);
 
         // Act
         int learningPages = host.Learnings.IdPageReads;

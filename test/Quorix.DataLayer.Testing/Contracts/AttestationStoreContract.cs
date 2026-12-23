@@ -301,9 +301,10 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         string? token = null;
         for (int i = 0; i < 3; i++)
         {
-            Page<AttestationRecord> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
+            Page<StoredAttestation> page = await Storage.Attestations.ListAsync(claim, 3, token, Ct);
             page.Items.Count.ShouldBeLessThanOrEqualTo(3);
-            read.AddRange(page.Items);
+            read.AddRange(page.Items.Select(a => a.Record.ShouldNotBeNull(a.Error)));
+            page.Items.ShouldAllBe(a => a.Agent == a.Record!.First.AgentId.ToString());
             token = page.ContinuationToken;
             if (token is null)
             {
@@ -367,6 +368,60 @@ public abstract class AttestationStoreContract(IStorageFactory factory) : Storag
         counts.ShouldBe(new AttestationCounts(5, 1, 24, false));
         (await Storage.Attestations.RecountAsync(claim, (_, _, _) => throw new InvalidOperationException("No decision was lost."), Ct)).ShouldBeTrue();
         (await CountsAsync(claim)).ShouldBe(counts);
+    }
+
+    [Fact]
+    public async Task GivenARecountThatIsNotFinished_WhenTheClaimIsWritten_ThenEveryChangeIsRefusedAndOnlyRepeatsAndAClosureAreAnswered()
+    {
+        // Arrange: four agents, one of which withdrew, and one step of a recount.
+        QxId claim = Samples.NewId();
+        Attestation[] reports = [.. Enumerable.Range(0, 4).Select(_ => Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Confirm))];
+        foreach (Attestation report in reports)
+        {
+            (await Storage.Attestations.TryAddAsync(report, true, 1, Ct)).ShouldBe(AttestationWrite.Written);
+        }
+
+        (Attestation first, Attestation withdrawn) = (reports[0], reports[1]);
+        Attestation late = Report(claim, Samples.NewId(), Samples.NewId(), AttestationStance.Dispute);
+        AttestationCorrection correction = new(first.Report, At, "s");
+        (await Storage.Attestations.TryCorrectAsync(claim, first.AgentId, 1, correction, Ct)).ShouldBe(AttestationWrite.Written);
+        (await Storage.Attestations.TryWithdrawAsync(claim, withdrawn.AgentId, At, "s", Ct)).ShouldBe(AttestationWrite.Written);
+        AttestationCounts before = await CountsAsync(claim);
+        AttestationRecount? step = await Storage.Attestations.RecountAsync(claim, 1, NeverLost, Ct);
+
+        // Act and assert: every change is refused, an unchanged decision too, as the state it repeats is not sure yet.
+        step.ShouldNotBeNull().Reports.ShouldBeNull();
+        await RefusedAsync(() => Storage.Attestations.TryAddAsync(late, true, 1, Ct));
+        await RefusedAsync(() => Storage.Attestations.TryCorrectAsync(claim, first.AgentId, 2, correction, Ct));
+        await RefusedAsync(() => Storage.Attestations.TryWithdrawAsync(claim, first.AgentId, At, "s", Ct));
+        await RefusedAsync(() => DecideAsync(first, false, 2));
+        await RefusedAsync(() => DecideAsync(first, true, 1));
+        await RefusedAsync(() => DecideAsync(late, true, 1));
+
+        // What needs no change is answered.
+        (await Storage.Attestations.TryAddAsync(first, true, 1, Ct)).ShouldBe(AttestationWrite.AlreadyExists);
+        (await Storage.Attestations.TryCorrectAsync(claim, first.AgentId, 1, correction, Ct)).ShouldBe(AttestationWrite.AlreadyExists);
+        (await Storage.Attestations.TryCorrectAsync(claim, late.AgentId, 1, correction, Ct)).ShouldBe(AttestationWrite.NotFound);
+        (await Storage.Attestations.TryWithdrawAsync(claim, withdrawn.AgentId, At, "s", Ct)).ShouldBe(AttestationWrite.AlreadyExists);
+        (await Storage.Attestations.TryWithdrawAsync(claim, late.AgentId, At, "s", Ct)).ShouldBe(AttestationWrite.NotFound);
+        (await CountsAsync(claim)).ShouldBe(before);
+
+        // A closure is stored, and then what a closed claim refuses is answered as ever.
+        (await Storage.Attestations.CloseAsync(claim, Ct)).ShouldBeTrue();
+        (await Storage.Attestations.TryAddAsync(late, true, 1, Ct)).ShouldBe(AttestationWrite.Closed);
+        (await CountsAsync(claim)).ShouldBe(before with { Closed = true });
+
+        // Once the recount is finished, changes are taken again.
+        (await Storage.Attestations.RecountAsync(claim, NeverLost, Ct, limit: 1)).ShouldBeTrue();
+        (await CountsAsync(claim)).ShouldBe(before with { Closed = true });
+        (await Storage.Attestations.TryWithdrawAsync(claim, first.AgentId, At, "s", Ct)).ShouldBe(AttestationWrite.Written);
+        (await DecideAsync(reports[2], false, 2)).ShouldNotBeNull();
+        (await CountsAsync(claim)).ShouldBe(new AttestationCounts(1, 0, 4, true));
+
+        static Task<(bool Counted, long Generation)> NeverLost(QxId agent, QxId? owner, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("No decision was lost.");
+
+        static async Task RefusedAsync(Func<Task> change) => await Should.ThrowAsync<DamagedAttestationsException>(change);
     }
 
     [Fact]

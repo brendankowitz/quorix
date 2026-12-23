@@ -7,6 +7,7 @@ using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Quorix.Application.Appeals;
+using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
@@ -374,9 +375,12 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Strategies,
             storage.Content,
             storage.Learnings,
+            storage.Attestations,
+            new AttestationLedger(
+                storage.Attestations, storage.AttestationAccuracy, storage.Theses, storage.VisibilityOutbox, storage.Visibility, standing, directory, new AttestationOptions(), clock, NullLogger<AttestationLedger>.Instance),
             storage.Instruments,
             new Projector(storage.Edges, storage.Due, listings, storage.LearningList, storage.StrategyList, new MarketRegistry([])),
-            new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.Enforcement, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
+            new LearningStateService(storage.Learnings, storage.LearningEvidence, storage.Content, storage.Edges, standing, storage.VisibilityOutbox, clock, NullLogger<LearningStateService>.Instance),
             storage.Log,
             storage.Accepted,
             enforcement,

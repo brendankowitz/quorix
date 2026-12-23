@@ -75,6 +75,7 @@ public static class ApplicationServicesRegistration
         // The calendar publishing uses, from which the leaderboards job derives a thesis' entry close.
         builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
+        builder.RegisterInstance(AttestationOptions.Read(key => configuration[key]));
 
         // The API's catalog: the search index keeps only the context tags its vocabulary lists, and its liquidity tiers
         // say which instruments the leaderboards job counts.

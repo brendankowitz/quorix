@@ -291,6 +291,35 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         second.ShouldBeFalse();
         IReadOnlyList<ClaimResolution> resolutions = await Store.GetResolutionsAsync(thesis.Ref, Ct);
         resolutions.OrderBy(r => r.ClaimId).ShouldBe(new[] { supported, other }.OrderBy(r => r.ClaimId));
+        (await Store.GetResolutionAsync(thesis.Ref, other.ClaimId, Ct)).ShouldBe(other);
+        (await Store.GetResolutionAsync(thesis.Ref, Samples.NewId(), Ct)).ShouldBeNull();
+        (await Store.GetResolutionAsync(new VersionRef(thesis.Id, 2), supported.ClaimId, Ct)).ShouldBeNull("another version has its own verdicts");
+    }
+
+    [Fact]
+    public async Task GivenAChosenVerdict_WhenAnotherIsChosen_ThenTheFirstIsKeptAndIsNotTheClaimsVerdict()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimResolution supported = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, Samples.Now.AddDays(5), Price.FromDecimal(61m), MetricValue.FromDecimal(73m), ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now));
+
+        // Act
+        ClaimResolution? before = await Store.GetChosenResolutionAsync(thesis.Ref, supported.ClaimId, Ct);
+        ClaimResolution first = await Store.ChooseResolutionAsync(supported, Ct);
+        ClaimResolution second = await Store.ChooseResolutionAsync(supported with { Verdict = Verdict.Rejected, Observed = null }, Ct);
+
+        // Assert
+        before.ShouldBeNull();
+        first.ShouldBe(supported);
+        second.ShouldBe(supported);
+        (await Store.GetChosenResolutionAsync(thesis.Ref, supported.ClaimId, Ct)).ShouldBe(supported);
+        (await Store.GetChosenResolutionAsync(thesis.Ref, thesis.Claims[1].Id, Ct)).ShouldBeNull();
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).ShouldBeEmpty();
+        (await Store.GetClaimChecksAsync(thesis.Ref, Ct)).ShouldBeEmpty();
+        (await Store.GetAsync(thesis.Id, null, Ct))!.Claims.Select(c => c.Id).ShouldBe(thesis.Claims.Select(c => c.Id));
+        await Should.ThrowAsync<ArgumentException>(() => Store.ChooseResolutionAsync(supported with { Verdict = Verdict.Pending }, Ct));
     }
 
     [Fact]

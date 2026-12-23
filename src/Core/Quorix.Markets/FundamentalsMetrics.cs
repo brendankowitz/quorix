@@ -27,6 +27,12 @@ public static class FundamentalsMetrics
     public static IReadOnlyList<string> All { get; } = [Revenue, NetIncome, OperatingIncome, EpsDiluted];
 
     /// <summary>
+    /// True for a metric stated per share (currency per share), false for one stated as a whole amount of the reporting
+    /// currency: the two differ in scale, so an absolute tolerance cannot be the same for both.
+    /// </summary>
+    public static bool IsPerShare(string metric) => metric == EpsDiluted;
+
+    /// <summary>
     /// Whether <paramref name="claim"/> states a test its metric can be judged by. A fundamentals metric has one value per
     /// fiscal year, and a claim on it is judged on the latest fiscal year ending by its date, so only
     /// <see cref="ClaimTest.At"/> fits; <see cref="ClaimTest.Touch"/> (met by any value by the date) is refused at publish,

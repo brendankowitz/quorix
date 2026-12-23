@@ -37,4 +37,7 @@ public enum QuotaKind
     /// proposals take the thesis limits.
     /// </summary>
     Instruments = 8,
+
+    /// <summary>Attestations, corrections and withdrawals (Amendment A1), per day; the endorsement limits, and none on probation.</summary>
+    Attestations = 9,
 }

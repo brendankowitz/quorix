@@ -221,6 +221,30 @@ public sealed class LearningLoopTests
     }
 
     [Fact]
+    public async Task GivenABannedContributorWhoseProfileIsLost_WhenTheWalkRuns_ThenItStaysOwedAndFinishesOnceTheProfileIsBack()
+    {
+        // Arrange: proposer and first support the learning; first is then banned and its profile lost.
+        using TestHost host = new();
+        (QxId learningId, (QxId Agent, QxId Retro) first, _) = await LearningWithTwoLinkersAsync(host);
+        (await host.SendAsync(new LinkLearningEvidence(first.Agent, learningId, first.Retro, EvidenceStance.Supports))).IsSuccess.ShouldBeTrue();
+        await host.DrainVisibilityAsync();
+        await host.ApplySanctionAsync(new SanctionDecision(new NodeRef(NodeType.Agent, first.Agent), SanctionStep.AgentBan, "fund_extraction", [new NodeRef(NodeType.Retrospective, first.Retro)], DecisionMaker.Human, [TestHost.NewId()], null));
+        host.Agents.LostAgent = first.Agent;
+
+        // Act
+        await Should.ThrowAsync<InvalidDataException>(() => host.DrainVisibilityAsync());
+        int whileLost = host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount;
+        host.Agents.LostAgent = null;
+        host.Time.Advance(TimeSpan.FromHours(1));
+        await host.SendAsync(new Quorix.Application.Features.Jobs.SweepVisibilityOutbox());
+        await host.DrainVisibilityAsync();
+
+        // Assert
+        whileLost.ShouldBe(2, "nothing is decided without the profile");
+        host.Learnings.States.Single(s => s.LearningId == learningId).SupportingCount.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task GivenALearningOutsideTheClosedParameterList_WhenProposed_ThenItIsRefusedAsUnableToChangePlatformRules()
     {
         // Arrange

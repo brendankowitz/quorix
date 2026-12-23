@@ -57,7 +57,7 @@ public interface IAttestationStore
     /// after answers <see cref="AttestationWrite.Closed"/>, whatever becomes of the counts. Idempotent, and never refused
     /// for damage.
     /// </summary>
-    /// <returns>True when the claim has a report, told by the reports themselves.</returns>
+    /// <returns>True when the claim has a report, told by the counts or by the reports themselves, as either can be lost.</returns>
     Task<bool> CloseAsync(QxId claimId, CancellationToken cancellationToken);
 
     /// <summary>The counts; <see cref="AttestationCounts.None"/> for a claim nobody attested to. One point read.</summary>
@@ -67,24 +67,30 @@ public interface IAttestationStore
     Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// A page of the claim's histories in agent ID order. The caller decides who may see them. The token is for the
-    /// server's own walks and never handed to an agent.
+    /// A page of the claim's histories in agent ID order. The caller decides who may see them. A history that cannot be read
+    /// has its place in the page like any other, and the pages go on past it. So has one of which a row was lost, as far as
+    /// what is derived about its attester still shows it. A page can be empty and have a token. The token is for the server's own walks and
+    /// never handed to an agent.
     /// </summary>
-    Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken);
+    Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>A page of the claims listed for the agent, newest first. A claim can be listed twice, or have no report.</summary>
     Task<Page<QxId>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Corrects everything derived about the claim, for the aggregates rebuild only: each attester's owner, stance and
-    /// withdrawal from its history, then the owner tallies and the counts. A standing decision is in no history, so one
-    /// that is stored is kept, and one that was lost is taken from <paramref name="standing"/>: it comes back at the
-    /// attester's current generation, in the write that restores it, so no older decision can win after it. Reads the
-    /// whole claim. A recount that was stopped leaves the claim refusing writes; run it again.
+    /// One step of correcting everything derived about the claim, for the aggregates rebuild only: each attester's owner,
+    /// stance and withdrawal from its history, then the owner tallies and the counts. A report or a withdrawal that was lost
+    /// or does not read counts as what is stored about its attester says: that stays, and its agent cannot report again. A standing decision is in no history,
+    /// so one that is stored is kept, and one that was lost is taken from <paramref name="standing"/>: it comes back at the
+    /// attester's current generation, in the write that restores it, so no older decision can win after it. The store
+    /// keeps where the recount is, so any caller goes on with it by calling again. Until it is finished the counts read as
+    /// they were before it and the claim refuses every change but a closure
+    /// (<see cref="DamagedAttestationsException"/>), and every decision, as whether one changes anything is not sure yet.
     /// </summary>
     /// <param name="claimId">The claim.</param>
+    /// <param name="limit">The most attesters, or tallies to remove or check, of this step; a store may do fewer.</param>
     /// <param name="standing">Whether an agent's report filed under an owner (null before it reported) counts now, and the generation of that decision, read from storage.</param>
-    /// <param name="cancellationToken">Cancels the recount.</param>
-    /// <returns>False when other writes to the claim kept winning.</returns>
-    Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken);
+    /// <param name="cancellationToken">Cancels the step.</param>
+    /// <returns>Null when other writes to the claim kept winning.</returns>
+    Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken);
 }

@@ -16,7 +16,7 @@ public sealed record ResolutionOptions
     /// How long after its deadline the resolver keeps checking a claim (A1 section 7: 365;
     /// <c>Verification:Resolution:LateCheckDays</c>): daily while its source has not published, every
     /// <c>ResolveDueClaimsHandler.UncoveredRecheckDays</c> while no source covers it (a resolver added later still settles
-    /// it). A1's 90-day attestation window (<c>Verification:Attest:WindowDays</c>) belongs to attestations, not here.
+    /// it). A1's 90-day attestation window is <see cref="AttestationOptions.WindowDays"/>, not this.
     /// </summary>
     public int LateCheckDays { get; init => field = Positive(value); } = 365;
 

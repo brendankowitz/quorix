@@ -98,6 +98,12 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
     public Func<QxId, bool>? HeadLost { get; set; }
 
+    /// <summary>The versions whose row is gone while others of their thesis are still stored.</summary>
+    public Func<VersionRef, bool>? VersionLost { get; set; }
+
+    /// <summary>The versions that do not read while others of their thesis do.</summary>
+    public Func<VersionRef, bool>? FailReadingVersion { get; set; }
+
     /// <summary>When set, every read of a thesis fails with this exception.</summary>
     public Exception? FailReadingWith { get; set; }
 
@@ -122,6 +128,16 @@ internal sealed class FakeThesisStore : IThesisStore
         if (version is not null)
         {
             Interlocked.Increment(ref _versionReads);
+            VersionRef asked = new(thesisId, version.Value);
+            if (FailReadingVersion?.Invoke(asked) == true)
+            {
+                throw new InvalidDataException($"Version {version} of thesis {thesisId} does not read.");
+            }
+
+            if (VersionLost?.Invoke(asked) == true)
+            {
+                return Task.FromResult<Thesis?>(null);
+            }
         }
 
         lock (_gate)
@@ -180,6 +196,11 @@ internal sealed class FakeThesisStore : IThesisStore
     {
         lock (_gate)
         {
+            if (agentId == UnlistableAuthor)
+            {
+                throw new InvalidDataException("Private text of a stored row.");
+            }
+
             Page<Listed<Thesis>> page = Paged([.. Latest().Where(t => t.AgentId == agentId && !_agentListingLost.Contains(t.Id))], limit, continuationToken);
             return Task.FromResult(page with
             {
@@ -187,6 +208,9 @@ internal sealed class FakeThesisStore : IThesisStore
             });
         }
     }
+
+    /// <summary>The agent whose theses cannot be listed, as when a row of the list does not read.</summary>
+    public QxId? UnlistableAuthor { get; set; }
 
     private readonly HashSet<QxId> _agentListingLost = [];
     private readonly Dictionary<QxId, DateTimeOffset> _agentListedAt = [];
@@ -486,6 +510,28 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and returning an exception for a verdict, recording it throws that, as a storage fault would.</summary>
     public Func<ClaimResolution, Exception?>? RecordingFault { get; set; }
 
+    /// <summary>When set, the next verdict is stored and its caller then stopped, as by a crash.</summary>
+    public bool StopsAfterRecording { get; set; }
+
+    private readonly Dictionary<(VersionRef Thesis, QxId Claim), ClaimResolution> _chosen = [];
+
+    public Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _chosen.TryAdd((resolution.Thesis, resolution.ClaimId), resolution);
+            return Task.FromResult(_chosen[(resolution.Thesis, resolution.ClaimId)]);
+        }
+    }
+
+    public Task<ClaimResolution?> GetChosenResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_chosen.GetValueOrDefault((thesis, claimId)));
+        }
+    }
+
     public Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         if (FailRecording?.Invoke(resolution) == true)
@@ -512,6 +558,12 @@ internal sealed class FakeThesisStore : IThesisStore
                 && !Triggers.Any(t => t.Thesis == kept.Thesis && t.Trigger == RetroTrigger.KillCriterionMet))
             {
                 Triggers.Add(new RetrospectiveTrigger(kept.Thesis, RetroTrigger.KillCriterionMet, kept.ResolvedAt, Clock.GetUtcNow()));
+            }
+
+            if (StopsAfterRecording)
+            {
+                StopsAfterRecording = false;
+                throw new TimeoutException();
             }
 
             return Task.FromResult(recorded);
@@ -551,6 +603,28 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
     {
+        IReadOnlyList<ClaimResolution> found = Resolutions(thesis);
+        return found.Any(r => r.ClaimId == DamagedResolution)
+            ? throw new InvalidDataException($"A verdict row of {thesis} does not read.")
+            : Task.FromResult(found);
+    }
+
+    /// <summary>The claim whose stored verdict is lost, for reads of that claim alone.</summary>
+    public QxId? LostResolution { get; set; }
+
+    /// <summary>The claim whose stored verdict does not read; those of the version's other claims do, one by one.</summary>
+    public QxId? DamagedResolution { get; set; }
+
+    public Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        ClaimResolution? found = claimId == LostResolution ? null : Resolutions(thesis).FirstOrDefault(r => r.ClaimId == claimId);
+        return found is not null && claimId == DamagedResolution
+            ? throw new InvalidDataException($"The verdict row of claim {claimId} does not read.")
+            : Task.FromResult(found);
+    }
+
+    private IReadOnlyList<ClaimResolution> Resolutions(VersionRef thesis)
+    {
         if (FailReadingResolutions?.Invoke(thesis) == true)
         {
             throw new InvalidDataException($"A verdict row of {thesis} does not read.");
@@ -560,7 +634,7 @@ internal sealed class FakeThesisStore : IThesisStore
         lock (_gate)
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
-            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))]);
+            return [.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))];
         }
     }
 

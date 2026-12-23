@@ -255,6 +255,26 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             ? ThesisEntities.ToEntry(row)
             : null;
 
+    public async Task<ClaimResolution> ChooseResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        if (resolution.Verdict == Verdict.Pending)
+        {
+            throw new ArgumentException("A pending verdict is the absence of a resolution; record only final verdicts.", nameof(resolution));
+        }
+
+        TableEntity row = new(ThesisEntities.Verdict(resolution)) { RowKey = StorageKeys.ChosenRow(resolution.Thesis.Version, resolution.ClaimId) };
+        return await _tables.Theses.TryAddAsync(row, cancellationToken) is not null
+            ? resolution
+            : await GetChosenResolutionAsync(resolution.Thesis, resolution.ClaimId, cancellationToken)
+                ?? throw new InvalidOperationException($"Row {row.PartitionKey}/{row.RowKey} reported as existing but cannot be read.");
+    }
+
+    public async Task<ClaimResolution?> GetChosenResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
+        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ChosenRow(thesis.Version, claimId), cancellationToken) is { } row
+            ? ThesisEntities.ToResolution(row, thesis)
+            : null;
+
     public async Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(resolution);
@@ -289,6 +309,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             cancellationToken);
         return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
     }
+
+    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
+        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken) is { } row
+            ? ThesisEntities.ToResolution(row, thesis)
+            : null;
 
     public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
     {

@@ -41,6 +41,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.Closed);
             }
 
+            ThrowIfUnfinished(attestation.ClaimId);
             if (_db.AttesterStates.GetValueOrDefault(key)?.Overrules(counted, generation) == true)
             {
                 return Task.FromResult(AttestationWrite.Outdated);
@@ -69,6 +70,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(refused);
             }
 
+            ThrowIfUnfinished(claimId);
             _db.Attestations[(claimId, agentId)] = stored with { Corrections = stored.Corrections.Add(correction) };
             return Task.FromResult(AttestationWrite.Written);
         }
@@ -89,6 +91,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
                 return Task.FromResult(AttestationWrite.AlreadyExists);
             }
 
+            ThrowIfUnfinished(claimId);
             _db.Attestations[key] = stored with { Withdrawal = new AttestationWithdrawal(at, salt) };
             _db.AttesterStates[key] = _db.AttesterStates[key] with { Withdrawn = true };
             return Task.FromResult(AttestationWrite.Written);
@@ -100,6 +103,7 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         lock (_db.Gate)
         {
             (QxId, QxId) key = (claimId, agentId);
+            ThrowIfUnfinished(claimId);
             _db.AttesterStates[key] = Decided(key, counted, generation);
             return Task.FromResult<AttesterState?>(_db.AttesterStates[key]);
         }
@@ -130,13 +134,13 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         }
     }
 
-    public Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<StoredAttestation>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
             return Task.FromResult(Paging.Read(
                 $"attestations:{claimId}",
-                _db.Attestations.Where(a => a.Key.Claim == claimId).Select(a => (a.Key.Agent.ToString(), a.Value)),
+                _db.Attestations.Where(a => a.Key.Claim == claimId).Select(a => (a.Key.Agent.ToString(), new StoredAttestation(a.Key.Agent.ToString(), a.Value))),
                 limit,
                 continuationToken));
         }
@@ -156,9 +160,38 @@ public sealed class InMemoryAttestationStore(InMemoryDatabase database) : IAttes
         }
     }
 
-    // The counts are computed from the states on every read, so there is nothing to correct.
-    public Task<bool> RecountAsync(QxId claimId, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken) =>
-        Task.FromResult(true);
+    // The counts are computed from the states on every read, so there is nothing to correct: a step only walks the
+    // attesters. Until the last, changes are refused as the interface says.
+    public Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(standing);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        lock (_db.Gate)
+        {
+            QxId[] left =
+            [
+                .. _db.AttesterStates.Keys.Where(k => k.Claim == claimId && (!_db.RecountedTo.TryGetValue(claimId, out QxId last) || k.Agent.CompareTo(last) > 0))
+                    .Select(k => k.Agent)
+                    .Order(),
+            ];
+            if (left.Length > limit)
+            {
+                _db.RecountedTo[claimId] = left[limit - 1];
+                return Task.FromResult<AttestationRecount?>(new AttestationRecount(limit, null));
+            }
+
+            _db.RecountedTo.Remove(claimId);
+            return Task.FromResult<AttestationRecount?>(new AttestationRecount(left.Length, Counts(claimId).Reports));
+        }
+    }
+
+    private void ThrowIfUnfinished(QxId claimId)
+    {
+        if (_db.RecountedTo.ContainsKey(claimId))
+        {
+            throw new DamagedAttestationsException(claimId);
+        }
+    }
 
     private AttesterState Decided((QxId, QxId) key, bool counted, long generation) =>
         _db.AttesterStates.GetValueOrDefault(key)?.Decide(counted, generation) ?? new AttesterState(null, null, counted, generation, false);

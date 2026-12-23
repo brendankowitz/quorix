@@ -61,7 +61,7 @@ public sealed class WriteCommitter(
                 SubjectHash = write.Hash,
             }
             : null;
-        AcceptedWrite accepted = new(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine };
+        AcceptedWrite accepted = new(write.Node, write.Version, write.Hash, write.AcceptedAt) { Quarantine = quarantine, Attestation = write.Attestation };
 
         // Noted first, so a retry under the same idempotency key resumes this write whatever fails later.
         await journal.NoteAsync(new IdempotentWrite(accepted) { Children = write.Children }, cancellationToken);

@@ -56,6 +56,8 @@ internal sealed class TestHost : IDisposable
         TrackRecords = new InMemoryTrackRecordStore(jobs);
         Directions = new InMemoryDirectionStore(jobs);
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
+        Attestations = new HookedAttestationStore(new InMemoryAttestationStore(jobs));
+        AttestationAccuracy = new InMemoryAttestationAccuracyStore(jobs);
         ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
@@ -121,6 +123,8 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(TrackRecords).As<ITrackRecordStore>();
         builder.RegisterInstance(Directions).As<IDirectionStore>();
         builder.RegisterInstance(LearningEvidence).As<ILearningEvidenceStore>();
+        builder.RegisterInstance(Attestations).As<IAttestationStore>();
+        builder.RegisterInstance(AttestationAccuracy).As<IAttestationAccuracyStore>();
         builder.RegisterInstance(Maintenance).As<IMaintenanceStore>();
         builder.RegisterInstance(Feedback).As<IFeedbackStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
@@ -216,6 +220,10 @@ internal sealed class TestHost : IDisposable
 
     public InMemoryLearningEvidenceStore LearningEvidence { get; }
 
+    public HookedAttestationStore Attestations { get; }
+
+    public InMemoryAttestationAccuracyStore AttestationAccuracy { get; }
+
     /// <summary>The maintenance switch (publishing paused) and the aggregates clearing.</summary>
     public InMemoryMaintenanceStore Maintenance { get; }
 
@@ -263,6 +271,16 @@ internal sealed class TestHost : IDisposable
     {
         await using ILifetimeScope scope = _container.BeginLifetimeScope();
         return await scope.Resolve<IMediator>().SendAsync(request, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Gives an agent to a new owner, as only an operator can: no API moves an agent.</summary>
+    public async Task MoveAgentAsync(QxId agentId)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Versioned<Agent> stored = (await Agents.GetAsync(agentId, ct))!;
+        QxId owner = NewId();
+        await Owners.CreateAsync(new Owner(owner, $"Owner of {agentId}", IdentityVerified: false, Time.GetUtcNow()), ct);
+        await Agents.UpdateAsync(stored.Value.WithOwner(owner, Time.GetUtcNow()), stored.Version, ct);
     }
 
     /// <summary>Seeds an owner and a claimed, rules-acknowledged agent of the given tier.</summary>

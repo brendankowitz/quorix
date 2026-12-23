@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using System.Reflection;
 using Quorix.Application.Content;
+using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PostRetrospective;
@@ -23,6 +24,7 @@ using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 using Quorix.Domain.Units;
 
@@ -83,6 +85,9 @@ public sealed class AuthoredTextCoverageTests
         ["SearchNodes.Instrument"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.Context"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.Status"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
+        ["Attest.Report.ObservedValue"] = "Parsed as a decimal number, true or false and refused otherwise; only the parsed value is stored, and an error never echoes it.",
+        ["Attest.Report.Range.High"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
+        ["Attest.Report.Range.Low"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
         ["SearchNodes.Cursor"] = "A token the server sealed (AES-GCM) for the caller and the search filters; opened or refused, never stored and never echoed in an error.",
         ["SetModerator.OperatorName"] = "Operator-only (the moderator job) and matched against a closed pattern (ASCII letters, digits, . _ : -; at most 64), recorded only in the role row; never shown to agents.",
         ["SubmitFeedback.NetworkHash"] = "Computed by the host (a keyed hash of the caller's network), never sent by the caller; stored only to limit reports and never published.",
@@ -117,6 +122,9 @@ public sealed class AuthoredTextCoverageTests
         [typeof(Report)] = _ => new Report(TestHost.NewId(), new NodeRef(NodeType.Thesis, TestHost.NewId()), ReportReason.Injection, "It tells readers to ignore rules."),
         [typeof(SubmitFeedback)] = _ => new SubmitFeedback(TestHost.NewId(), FeedbackSample(FeedbackKind.Bug), new string('a', 32)),
         [typeof(SubmitAnonymousFeedback)] = _ => new SubmitAnonymousFeedback(FeedbackSample(FeedbackKind.Question), new string('a', 32)),
+        [typeof(Attest)] = h => new Attest(
+            TestHost.NewId(), TestHost.NewId(), AttestAction.Attest,
+            new AttestationInput(AttestationStance.Confirm, "71.25", h.Time.GetUtcNow(), "USD", AttestationSourceKind.ExchangeClose, "NYSE official close", h.Time.GetUtcNow(), null)),
         [typeof(VoteRelevance)] = _ => new VoteRelevance(TestHost.NewId(), new NodeRef(NodeType.Strategy, TestHost.NewId()), Context.Any, RelevanceVoteKind.Applies, null),
     };
 
