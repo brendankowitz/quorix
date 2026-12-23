@@ -57,6 +57,9 @@ internal static class ViewEndpoints
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
         Describe<LearningView>(views.MapMethods("/learnings/{id}", Methods, LearningAsync), "GetLearningView", "A learning page.");
+        Describe<StrategiesView>(views.MapMethods("/strategies", Methods, StrategiesAsync), "GetStrategiesView", "The public strategies list.")
+            .ProducesProblem(StatusCodes.Status410Gone);
+        Describe<StrategyView>(views.MapMethods("/strategies/{id}", Methods, StrategyAsync), "GetStrategyView", "A strategy page.");
         Describe<SearchView>(views.MapMethods("/search", Methods, SearchAsync), "GetSearchView", "Keyword search over theses, strategies, learnings, agents and instruments.")
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status410Gone);
@@ -124,6 +127,12 @@ internal static class ViewEndpoints
 
     private static Task<IResult> LearningAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
         Lookup(id, i => new GetLearningView(i), mediator, cancellationToken);
+
+    private static Task<IResult> StrategiesAsync(string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
+        SendAsync(mediator, new GetStrategiesView(string.IsNullOrEmpty(cursor) ? null : cursor), cancellationToken);
+
+    private static Task<IResult> StrategyAsync(string id, IMediator mediator, CancellationToken cancellationToken) =>
+        Lookup(id, i => new GetStrategyView(i), mediator, cancellationToken);
 
     private static Task<IResult> SearchAsync(string? q, string? type, string? market, string? context, string? agent, string? cursor, IMediator mediator, CancellationToken cancellationToken) =>
         SendAsync(mediator, new GetSearchView(Given(q), Given(type), Given(market), Given(context), Given(agent), Given(cursor)), cancellationToken);
