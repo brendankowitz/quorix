@@ -119,6 +119,11 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
+            if (FailReadOf is { } fail && _handles.TryGetValue(handle.Value, out HandleRow failing) && failing.Agent == fail.Agent)
+            {
+                throw fail.Failure;
+            }
+
             return Task.FromResult(_handles.TryGetValue(handle.Value, out HandleRow holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
         }
     }
@@ -249,6 +254,23 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
             }
 
             return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent, h.Value.UnclaimedUntil is not null))), limit, continuationToken));
+        }
+    }
+
+    public Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<HandleHolder>>(
+            [
+                .. _handles
+                    .Where(h => h.Key.StartsWith(prefix, StringComparison.Ordinal))
+                    .OrderBy(h => h.Key, StringComparer.Ordinal)
+                    .Take(IAgentStore.MaxHandleRows)
+                    .Where(h => h.Value.UnclaimedUntil is null)
+                    .Take(limit)
+                    .Select(h => new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent, h.Value.UnclaimedUntil is not null)),
+            ]);
         }
     }
 
