@@ -10,7 +10,6 @@ using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
-using Quorix.Markets;
 
 namespace Quorix.Application.Attestations;
 
@@ -322,7 +321,7 @@ public sealed partial class AttestationLedger(
     {
         try
         {
-            if (AttestationRules.IsRight(record.First.Report, claim, verdict, await PriceCurrencyAsync(verdict, instrument, cancellationToken), options) is { } right)
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, await directory.QuoteCurrencyAsync(instrument, cancellationToken), options) is { } right)
             {
                 await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
             }
@@ -335,13 +334,6 @@ public sealed partial class AttestationLedger(
             return false;
         }
     }
-
-    // The currency of the price the verdict rests on. The ECB's is the pair's own, whatever the catalog or a listing says now.
-    // It is the only official source of prices; a new one whose currency is not fixed by the instrument must store it with the verdict.
-    private async Task<string> PriceCurrencyAsync(ClaimResolution verdict, InstrumentRef instrument, CancellationToken cancellationToken) =>
-        DataSource.EcbFx.Supplied(verdict.Verification.Attribution) && EcbFxResolver.QuoteCurrency(instrument) is { } currency
-            ? currency
-            : await directory.QuoteCurrencyAsync(instrument, cancellationToken);
 
     [LoggerMessage(EventId = 3106, Level = LogLevel.Error, Message = "Claim {ClaimId} was stored with {Stored} attestations but the walk that scores them found {Read}: the others were lost. The walk stays owed and runs again: put their rows back, or run the aggregates rebuild, which corrects the number.")]
     private static partial void LogReportsLost(ILogger logger, QxId claimId, int stored, int read);

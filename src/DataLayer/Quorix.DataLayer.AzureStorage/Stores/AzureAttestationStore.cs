@@ -426,7 +426,9 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     // A number that stands for one agent of an owner on a side. Their sum tells whose agents were counted, which the
     // totals do not: one owner's tally that is too low and another's that is too high leave those as they were.
     private static long Mark(QxId owner, AttestationStance side) =>
-        BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.ASCII.GetBytes($"{owner}:{(side == AttestationStance.Confirm ? 'c' : 'd')}")));
+        Number($"{owner}:{(side == AttestationStance.Confirm ? 'c' : 'd')}");
+
+    private static long Number(string text) => BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.ASCII.GetBytes(text)));
 
     // The next attesters after an agent in ID order, each with what its history and its state fix, its state row and its
     // marker; and whether they are the last. An attester has at least one of the three. Rows of history whose key names no
@@ -832,15 +834,21 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 owner,
                 owner is null ? 0 : Values.Count(row, "upc"),
                 owner is null ? 0 : Values.Count(row, "upd"));
-            return read.Confirming + read.Disputing + read.Confirm + read.Dispute <= read.Reports ? read : throw Values.Malformed(row, "un");
+            return read.Check != Values.Long(row, "uk") ? throw Values.Malformed(row, "uk")
+                : read.Confirming + read.Disputing + read.Confirm + read.Dispute <= read.Reports ? read
+                : throw Values.Malformed(row, "un");
         }
+
+        // Ties the columns together. A place moved to another agent or owner that exists would read well on its own, and the
+        // recount would pass over everyone between the two.
+        private long Check => Number(string.Create(CultureInfo.InvariantCulture, $"{Agent}:{Confirming}:{Disputing}:{Reports}:{Owners}:{Owner}:{Confirm}:{Dispute}"));
 
         public static void Write(TableEntity row, Recounted? to)
         {
             bool checking = to?.Owner is not null;
             foreach ((string column, object? value) in new (string, object?)[]
             {
-                ("ua", to?.Agent.ToString()), ("uc", to?.Confirming), ("ud", to?.Disputing), ("un", to?.Reports), ("us", to?.Owners),
+                ("ua", to?.Agent.ToString()), ("uc", to?.Confirming), ("ud", to?.Disputing), ("un", to?.Reports), ("us", to?.Owners), ("uk", to?.Check),
                 ("uo", to?.Owner?.ToString()), ("upc", checking ? to!.Confirm : null), ("upd", checking ? to!.Dispute : null),
             })
             {
