@@ -33,6 +33,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
     public Exception? FailNextList { get; set; }
 
+    /// <summary>When set, every listing read of this subject throws the exception.</summary>
+    public (NodeRef Subject, Exception Failure)? FailListOf { get; set; }
+
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
         Func<Task>? before = BeforeNextAppend;
@@ -138,6 +141,11 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         {
             FailNextList = null;
             throw failure;
+        }
+
+        if (FailListOf is { } broken && broken.Subject == subject)
+        {
+            throw broken.Failure;
         }
 
         lock (_gate)
