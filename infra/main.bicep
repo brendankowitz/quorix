@@ -628,6 +628,49 @@ resource rebuild 'Microsoft.App/jobs@2025-01-01' = {
   ]
 }
 
+// Started by an operator after the learnings list is first deployed, and again until the run finishes.
+// A run also finishes when it skipped a learning; each skip is logged as error 3038. If any run logged 3038,
+// fix the cause and run a new full pass. Inserts learnings missing from LearningList. Safe while publishing continues.
+resource learningListRebuild 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-learning-list-rebuild'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 1800
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'learning-list-rebuild'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+    queues
+  ]
+}
+
 // Started by the "Operator: moderator role" workflow, which replaces the arguments
 // (`job moderator --owner <owner ID> --action assign|revoke --operator github:<login>`); started as deployed, with no
 // flags, it exits 2 and changes nothing. It is the only way an owner account gains or loses the moderator role.

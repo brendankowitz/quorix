@@ -15,6 +15,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     public IReadOnlyList<EnforcementAction> All { get { lock (_gate) { return [.. _actions]; } } }
 
+    /// <summary>How many listing reads named each subject.</summary>
+    public Dictionary<NodeRef, int> Lists { get; } = [];
+
     public void Clear()
     {
         lock (_gate)
@@ -26,6 +29,9 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
     /// <summary>Runs once before the next append is written, as another decision landing first.</summary>
     public Func<Task>? BeforeNextAppend { get; set; }
+
+    /// <summary>When set, the next listing read throws this instead of returning a page.</summary>
+    public Exception? FailNextList { get; set; }
 
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
@@ -90,6 +96,17 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>Newest first, paged like the real stores: the token is the offset of the next item.</summary>
     public Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
+        if (FailNextList is { } failure)
+        {
+            FailNextList = null;
+            throw failure;
+        }
+
+        lock (_gate)
+        {
+            Lists[subject] = Lists.GetValueOrDefault(subject) + 1;
+        }
+
         EnforcementAction[] matching = [.. All.Where(a => a.Subject == subject).Reverse()];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         EnforcementAction[] items = [.. matching.Skip(offset).Take(limit)];

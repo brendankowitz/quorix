@@ -113,6 +113,7 @@ public sealed class ApplicationModule : Module
             .AsSelf()
             .SingleInstance();
 
+        builder.RegisterType<EnforcementHistoryReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<StandingReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();

@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { renderLearningsList } from "@/app/_routes/learningsList";
 
-export const metadata: Metadata = { title: plannedSections.learnings.title };
+export const metadata: Metadata = { title: "Learnings" };
+export const instant = false;
 
-export default function Page() {
-  return <ComingSoonView section={plannedSections.learnings} />;
+export default async function Page({ searchParams }: PageProps<"/learnings">) {
+  const params = await searchParams;
+  const status = typeof params.status === "string" ? params.status : undefined;
+  const cursor = typeof params.cursor === "string" ? params.cursor : undefined;
+  return renderLearningsList("configured", "/learnings", { status, cursor });
 }
