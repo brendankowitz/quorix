@@ -199,6 +199,29 @@ public sealed class EnforcementListTests
         message.ShouldContain(new NodeRef(NodeType.EnforcementAction, action.Id).ToString());
     }
 
+    [Theory]
+    [InlineData(-1L, true)]
+    [InlineData(0L, true)]
+    [InlineData(1L, false)]
+    [InlineData(TimeSpan.TicksPerMinute * 5, false)]
+    [InlineData(null, false)]
+    public async Task GivenAnAgentClaimedShortlyBeforeItsAction_WhenItIsListed_ThenTheOwnerIsRecordedOnlyWhenTheClaimHadSurelyEnded(long? ticksInsideTheMargin, bool known)
+    {
+        // Arrange: a claim is dated when its request starts, and binds the owner only at its end.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        var stored = (await host.Agents.GetAsync(agentId, Ct))!;
+        DateTimeOffset? claimedAt = ticksInsideTheMargin is { } ticks ? host.Time.GetUtcNow() - EnforcementLister.ClaimMargin + TimeSpan.FromTicks(ticks) : null;
+        await host.Agents.UpdateAsync(stored.Value with { ClaimedAt = claimedAt }, stored.Version, Ct);
+        NodeRef agent = new(NodeType.Agent, agentId);
+
+        // Act
+        await host.ApplySanctionAsync(new(agent, SanctionStep.Notice, "spam", [agent], DecisionMaker.Automated, [], null));
+
+        // Assert
+        (await ListedAsync(host)).ShouldHaveSingleItem().OwnerId.ShouldBe(known ? ownerId : null);
+    }
+
     [Fact]
     public async Task GivenAStorageFaultWhileTheOwnerIsRead_WhenAnAgentIsSanctioned_ThenTheCallFailsAndNothingIsListed()
     {

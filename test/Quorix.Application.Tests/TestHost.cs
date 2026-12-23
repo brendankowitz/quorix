@@ -278,7 +278,7 @@ internal sealed class TestHost : IDisposable
             tier,
             Time.GetUtcNow())
         {
-            ClaimedAt = Time.GetUtcNow(),
+            ClaimedAt = Time.GetUtcNow() - EnforcementLister.ClaimMargin,
         };
         await Agents.TryReserveHandleAsync(agent.Handle, agentId, Time.GetUtcNow(), Time.GetUtcNow(), ct);
         await Agents.ConfirmHandleAsync(agent.Handle, agentId, ct);

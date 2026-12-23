@@ -484,9 +484,9 @@ public sealed partial class GetEnforcementViewHandler(
             _ => "open_ended",
         };
 
-        // Null for a state this version does not know.
+        // Null for a state this version does not know, also of a quarantine that ended early.
         private static EnforcementAppealCounts? WithAppealOf(EnforcementAppealCounts counts, EnforcementAction original, EnforcementAction current) =>
-            ContentQuarantineLinks.WasWithdrawn(original, current)
+            Enum.IsDefined(current.Appeal) && ContentQuarantineLinks.WasWithdrawn(original, current)
                 ? counts with { Withdrawn = counts.Withdrawn + 1 }
                 : current.Appeal switch
                 {

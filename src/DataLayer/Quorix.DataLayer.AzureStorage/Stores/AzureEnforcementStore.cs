@@ -75,8 +75,9 @@ public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementSt
 
     public async Task<Page<EnforcementAction>> ListAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        Page<RecordedEnforcementAction> page = await ListRecordedAsync(subject, limit, continuationToken, cancellationToken);
-        return new Page<EnforcementAction>([.. page.Items.Select(r => r.Action)], page.ContinuationToken);
+        // Not through ListRecordedAsync: only the ledger needs the recorded time, so a damaged one must not fail a check of standing.
+        Page<TableEntity> page = await _tables.Enforcement.QueryPageAsync(StorageKeys.NodePartition(subject), null, limit, continuationToken, cancellationToken);
+        return new Page<EnforcementAction>([.. page.Items.Where(r => r.RowKey != StorageKeys.Head).Select(GraphEntities.ToEnforcement)], page.ContinuationToken);
     }
 
     public async Task<Page<RecordedEnforcementAction>> ListRecordedAsync(NodeRef subject, int limit, string? continuationToken, CancellationToken cancellationToken)
