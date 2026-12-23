@@ -1,8 +1,11 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -350,7 +353,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                     agentReached,
                     (at?.Confirming ?? 0) + states.Count(s => s.Side == AttestationStance.Confirm),
                     (at?.Disputing ?? 0) + states.Count(s => s.Side == AttestationStance.Dispute),
-                    (at?.Reports ?? 0) + reports)
+                    (at?.Reports ?? 0) + reports,
+                    states.Where(s => s.Side is not null).Aggregate(at?.Owners ?? 0, (sum, s) => unchecked(sum + Mark(s.OwnerId!.Value, s.Side!.Value))))
                 : null;
             return to is null && last && attesters.Count == 0
                 ? await SaveStepAsync(fixes, ToRow(partition, AttestationCounts.None with { Closed = closed }), new AttestationRecount(0, 0))
@@ -389,13 +393,14 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                     Owner = of,
                     Confirming = to.Confirming - tally.Confirming,
                     Disputing = to.Disputing - tally.Disputing,
+                    Owners = unchecked(to.Owners - (tally.Confirming * Mark(of, AttestationStance.Confirm)) - (tally.Disputing * Mark(of, AttestationStance.Dispute))),
                     Confirm = to.Confirm + Counted(tally, AttestationStance.Confirm),
                     Dispute = to.Dispute + Counted(tally, AttestationStance.Dispute),
                 };
             }
 
             return rows.Count > size ? await SaveStepAsync([], Unfinished(to), new AttestationRecount(size, null))
-                : (to.Confirming, to.Disputing) != (0, 0) ? await StartOverAsync()
+                : (to.Confirming, to.Disputing, to.Owners) != (0, 0, 0L) ? await StartOverAsync()
                 : await SaveStepAsync([], ToRow(partition, new AttestationCounts(to.Confirm, to.Dispute, to.Reports, closed)), new AttestationRecount(rows.Count, to.Reports));
         }
 
@@ -417,6 +422,11 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private static TableTransactionAction Delete(TableEntity row) => new(TableTransactionActionType.Delete, row, row.ETag);
 
     private static int Counted(OwnerTally tally, AttestationStance side) => tally.Side == side ? 1 : 0;
+
+    // A number that stands for one agent of an owner on a side. Their sum tells whose agents were counted, which the
+    // totals do not: one owner's tally that is too low and another's that is too high leave those as they were.
+    private static long Mark(QxId owner, AttestationStance side) =>
+        BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.ASCII.GetBytes($"{owner}:{(side == AttestationStance.Confirm ? 'c' : 'd')}")));
 
     // The next attesters after an agent in ID order, each with what its history and its state fix, its state row and its
     // marker; and whether they are the last. An attester has at least one of the three. Rows of history whose key names no
@@ -797,10 +807,11 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     /// <param name="Confirming">The agents in force that confirm and were counted, less those of the tallies checked.</param>
     /// <param name="Disputing">The same for those that dispute.</param>
     /// <param name="Reports">The reports counted.</param>
+    /// <param name="Owners">The sum of the marks (<see cref="Mark"/>) of the agents in force that were counted, less those of the tallies checked.</param>
     /// <param name="Owner">The owner of the last tally checked; null before the first.</param>
     /// <param name="Confirm">The owners that confirm, of the tallies checked.</param>
     /// <param name="Dispute">The owners that dispute, of the tallies checked.</param>
-    private sealed record Recounted(QxId Agent, int Confirming, int Disputing, int Reports, QxId? Owner = null, int Confirm = 0, int Dispute = 0)
+    private sealed record Recounted(QxId Agent, int Confirming, int Disputing, int Reports, long Owners, QxId? Owner = null, int Confirm = 0, int Dispute = 0)
     {
         // A place that is not an agent's or an owner's would end the recount too early, so it reads as none, like counts
         // that cannot be.
@@ -812,6 +823,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
                 Values.Count(row, "uc"),
                 Values.Count(row, "ud"),
                 Values.Count(row, "un"),
+                Values.Long(row, "us"),
                 owner,
                 owner is null ? 0 : Values.Count(row, "upc"),
                 owner is null ? 0 : Values.Count(row, "upd"));
@@ -823,7 +835,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
             bool checking = to?.Owner is not null;
             foreach ((string column, object? value) in new (string, object?)[]
             {
-                ("ua", to?.Agent.ToString()), ("uc", to?.Confirming), ("ud", to?.Disputing), ("un", to?.Reports),
+                ("ua", to?.Agent.ToString()), ("uc", to?.Confirming), ("ud", to?.Disputing), ("un", to?.Reports), ("us", to?.Owners),
                 ("uo", to?.Owner?.ToString()), ("upc", checking ? to!.Confirm : null), ("upd", checking ? to!.Dispute : null),
             })
             {
