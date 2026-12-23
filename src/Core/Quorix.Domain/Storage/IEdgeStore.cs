@@ -23,4 +23,14 @@ public interface IEdgeStore
 
     /// <summary>Edges arriving at <paramref name="target"/>, optionally of one type.</summary>
     Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ListIncomingAsync"/>, for a reader that can do without one edge: a stored edge that cannot be read is
+    /// null instead of failing the page. The caller reports it.
+    /// </summary>
+    async Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await ListIncomingAsync(target, type, limit, continuationToken, cancellationToken);
+        return new Page<Edge?>(page.Items, page.ContinuationToken);
+    }
 }

@@ -167,7 +167,7 @@ public sealed class StrategyViewTests
             NodeType.Thesis => StrategySeeds.Node(await StrategySeeds.ThesisAsync(host, banned, origin.Ref)),
             _ => await StrategySeeds.LearningAsync(host, banned, ownerId: formerOwner ? filingOwner : null),
         };
-        Strategy fork = await StrategySeeds.StrategyAsync(host, author, "Fork", origin.Ref, null, await StrategySeeds.CritiqueAsync(host, author, target));
+        Strategy fork = await StrategySeeds.StrategyAsync(host, author, "Fork", origin.Ref, null, await StrategySeeds.CritiqueAsync(host, author, target, $"Compare {target}."));
         StrategyReason before = (await ReadAsync(host, fork)).Versions[0].Reasons.ShouldHaveSingleItem();
 
         // Act
@@ -179,7 +179,7 @@ public sealed class StrategyViewTests
 
         // Assert
         before.Target.ShouldBe(new StrategyReasonTarget(ViewNames.Snake(type), target.ToString()));
-        view.Versions[0].Reasons.ShouldHaveSingleItem().ShouldBe(before with { Target = null });
+        view.Versions[0].Reasons.ShouldBeEmpty("the critique's own text can name its target");
         view.Versions[0].ReasonsLimited.ShouldBeFalse("a hidden author is not announced");
         System.Text.Json.JsonSerializer.Serialize(view).ShouldNotContain(target.ToString());
     }
@@ -187,7 +187,7 @@ public sealed class StrategyViewTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GivenACritiqueWhoseTargetIsNotLookedUp_WhenThePageIsRead_ThenTheCritiqueStaysWithoutItAndIsMarked(bool missing)
+    public async Task GivenACritiqueWhoseTargetIsNotLookedUp_WhenThePageIsRead_ThenTheCritiqueIsLeftOutAndThatIsMarked(bool missing)
     {
         // Arrange: the target does not exist, or the theses use up the authors a page looks up.
         using TestHost host = new();
@@ -205,7 +205,7 @@ public sealed class StrategyViewTests
         StrategyVersion version = (await ReadAsync(host, strategy)).Versions[0];
 
         // Assert
-        version.Reasons.ShouldHaveSingleItem().Target.ShouldBeNull();
+        version.Reasons.ShouldBeEmpty();
         version.ReasonsLimited.ShouldBeTrue();
     }
 
@@ -266,6 +266,102 @@ public sealed class StrategyViewTests
         (view.Versions[0].ReasonsLimited, view.ForksLimited, view.Scorecard.Limited).ShouldBe((true, true, true));
         logger.Entries.Select(e => e.EventId.Id).ShouldBe([3112, 3112, 3112]);
         logger.Exceptions.ShouldBeEmpty("an exception's message can hold what an agent wrote");
+    }
+
+    [Fact]
+    public async Task GivenDamagedEdgesAndAValueOutOfRange_WhenThePageIsRead_ThenTheSoundItemsAreShownAndTheSectionsMarked()
+    {
+        // Arrange
+        CapturingLogger<GetStrategyViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetStrategyViewHandler>>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy first = await StrategySeeds.StrategyAsync(host, author);
+        Strategy strategy = await StrategySeeds.AmendAsync(host, await StrategySeeds.AmendAsync(host, first));
+        Thesis lost = await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        Thesis sound = await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        Strategy lostFork = await StrategySeeds.StrategyAsync(host, author, "Lost", strategy.Ref);
+        await StrategySeeds.StrategyAsync(host, author, "Good fork", strategy.Ref);
+        host.Edges.DamagedFrom.Add(StrategySeeds.Node(lost));
+        host.Edges.DamagedFrom.Add(StrategySeeds.Node(lostFork));
+        host.Strategies.FailReadOfVersion = (new VersionRef(first.Id, 2), new ArgumentOutOfRangeException(nameof(strategy)));
+
+        // Act
+        StrategyView view = await ReadAsync(host, strategy);
+
+        // Assert
+        view.Scorecard.Items.ShouldHaveSingleItem().Id.ShouldBe(StrategySeeds.Node(sound).ToString());
+        view.Forks.ShouldHaveSingleItem().Name.ShouldBe("Good fork");
+        view.Versions.Select(v => v.Version).ShouldBe([3, 1]);
+        (view.Scorecard.Limited, view.ForksLimited, view.VersionsLimited).ShouldBe((true, true, true));
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe([3112, 3112, 3112]);
+    }
+
+    [Fact]
+    public async Task GivenARevisionDecidedWhileThePageIsRead_WhenTheScorecardIsCounted_ThenOnlyTheVersionReadCounts()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author);
+        Thesis thesis = await StrategySeeds.ThesisAsync(host, author, strategy.Ref);
+        host.Theses.BeforeNextResolutionsFrom = async () =>
+            await StrategySeeds.DecideAsync(host, await StrategySeeds.ReviseAsync(host, thesis), 0, Verdict.Rejected);
+
+        // Act
+        ForwardScorecard during = (await ReadAsync(host, strategy)).Scorecard;
+        ForwardScorecard after = (await ReadAsync(host, strategy)).Scorecard;
+
+        // Assert
+        during.Claims.ShouldBe(new VerdictCounts(Supported: 0, Rejected: 0, Pending: 1, Inconclusive: 0));
+        after.Claims.ShouldBe(new VerdictCounts(Supported: 0, Rejected: 1, Pending: 0, Inconclusive: 0));
+    }
+
+    [Fact]
+    public async Task GivenAListingRowWithoutAStrategy_WhenTheListAndTheAgentPageAreRead_ThenOnlyThatRowIsLeftOut()
+    {
+        // Arrange
+        CapturingLogger<GetStrategiesViewHandler> logger = new();
+        ScriptedList list = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(logger).As<ILogger<GetStrategiesViewHandler>>();
+            b.RegisterInstance(list).As<IStrategyListStore>();
+        });
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy older = await StrategySeeds.StrategyAsync(host, author, "Older");
+        Strategy newer = await StrategySeeds.StrategyAsync(host, author, "Newer");
+        list.Pages = [[new(newer.Id, author), new(null, author), new(older.Id, author)]];
+
+        // Act
+        StrategiesView view = (await host.SendAsync(new GetStrategiesView(null))).Value;
+        list.Pages = [[new(null, author), new(older.Id, author)]];
+        StrategySummary? summary = await SummaryAsync(host, author);
+
+        // Assert
+        view.Items.Select(i => i.Name).ShouldBe(["Newer", "Older"]);
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3111);
+        summary.ShouldBe(new StrategySummary(2, false, null));
+    }
+
+    [Theory]
+    [InlineData(GetAgentViewHandler.MaxStrategyPages - 1, true)]
+    [InlineData(GetAgentViewHandler.MaxStrategyPages, false)]
+    public async Task GivenEmptyListingPagesBeforeTheFirstRow_WhenTheAgentPageIsRead_ThenABoundedNumberIsPassed(int empty, bool found)
+    {
+        // Arrange
+        ScriptedList list = new();
+        using TestHost host = new(b => b.RegisterInstance(list).As<IStrategyListStore>());
+        (QxId author, _) = await host.SeedAgentAsync();
+        Strategy strategy = await StrategySeeds.StrategyAsync(host, author, "Newest");
+        list.Pages = [.. Enumerable.Repeat<StrategyListRow[]>([], empty), [new(strategy.Id, author)]];
+
+        // Act
+        StrategySummary? summary = await SummaryAsync(host, author);
+
+        // Assert: when the read stops early, the count is a lower bound and says so.
+        summary.ShouldBe(found
+            ? new StrategySummary(1, false, new FeaturedStrategy(StrategySeeds.Node(strategy).ToString(), "Newest"))
+            : new StrategySummary(0, true, null));
     }
 
     [Theory]
@@ -331,7 +427,9 @@ public sealed class StrategyViewTests
         // Assert
         (view.ForkOf, view.OriginUnreadable).ShouldBe((null, marked));
         (item.ForkOf, item.OriginUnreadable).ShouldBe((null, marked));
-        (page.Entries.Count, list.Entries.Count).ShouldBe(marked ? (1, 1) : (0, 0));
+
+        // A damaged origin is a listed strategy too, so the list also reports its own row.
+        (page.Entries.Count, list.Entries.Count).ShouldBe(marked ? (1, why == "damaged" ? 2 : 1) : (0, 0));
     }
 
     [Fact]
@@ -517,6 +615,24 @@ public sealed class StrategyViewTests
         QxResult<StrategyView> result = await host.SendAsync(new GetStrategyView(StrategySeeds.Node(strategy).ToString()));
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         return result.Value;
+    }
+
+    /// <summary>Answers each listing with these pages in turn; the token is the next page's number.</summary>
+    private sealed class ScriptedList : IStrategyListStore
+    {
+        public IReadOnlyList<StrategyListRow[]> Pages { get; set; } = [[]];
+
+        public Task<WriteOutcome> TryAddAsync(QxId strategyId, QxId agentId, CancellationToken cancellationToken) => Task.FromResult(WriteOutcome.Created);
+
+        public Task<Page<StrategyListRow>> ListAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+        {
+            int page = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+            string? next = page + 1 < Pages.Count ? (page + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+            return Task.FromResult(new Page<StrategyListRow>(Pages[page], next));
+        }
+
+        public Task<Page<StrategyListRow>> ListByAgentAsync(QxId agentId, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+            ListAsync(limit, continuationToken, cancellationToken);
     }
 
     /// <summary>Counts every call the handlers make to a store.</summary>

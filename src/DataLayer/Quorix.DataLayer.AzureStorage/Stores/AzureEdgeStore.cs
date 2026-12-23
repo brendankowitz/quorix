@@ -46,12 +46,29 @@ public sealed class AzureEdgeStore(StorageTables tables) : IEdgeStore
             : null;
 
     public Task<Page<Edge>> ListOutgoingAsync(NodeRef from, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        ListAsync(_tables.EdgesOut, from, type, limit, continuationToken, cancellationToken);
+        ListAsync(_tables.EdgesOut, from, type, limit, continuationToken, GraphEntities.ToEdge, cancellationToken);
 
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
-        ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, cancellationToken);
+        ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, GraphEntities.ToEdge, cancellationToken);
 
-    private static async Task<Page<Edge>> ListAsync(TableClient table, NodeRef node, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        ListAsync(_tables.EdgesIn, target, type, limit, continuationToken, ToEdgeOrNull, cancellationToken);
+
+    private static Edge? ToEdgeOrNull(TableEntity row)
+    {
+        try
+        {
+            return GraphEntities.ToEdge(row);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or ArgumentException)
+        {
+            // A property that is missing, of another type or out of range.
+            return null;
+        }
+    }
+
+    private static async Task<Page<T>> ListAsync<T>(
+        TableClient table, NodeRef node, EdgeType? type, int limit, string? continuationToken, Func<TableEntity, T> read, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await table.QueryPageAsync(
             StorageKeys.NodePartition(node),
@@ -59,6 +76,6 @@ public sealed class AzureEdgeStore(StorageTables tables) : IEdgeStore
             limit,
             continuationToken,
             cancellationToken);
-        return new Page<Edge>([.. page.Items.Select(GraphEntities.ToEdge)], page.ContinuationToken);
+        return new Page<T>([.. page.Items.Select(read)], page.ContinuationToken);
     }
 }

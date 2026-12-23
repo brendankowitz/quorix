@@ -70,10 +70,10 @@ public sealed class PublicStrategies(IStrategyStore strategies, ReadVisibility v
     }
 
     /// <summary>
-    /// True when <paramref name="exception"/> says one stored item cannot be shown (a damaged row, or an enforcement
-    /// history too long to tell whether it is banned), so a view may leave that item out and log it. Storage faults
+    /// True when <paramref name="exception"/> says one stored item cannot be shown (a damaged row, a stored value out of
+    /// its range, or an enforcement history too long to tell whether it is banned), so a view may leave that item out and log it. Storage faults
     /// are not: they fail the request.
     /// </summary>
     public static bool IsUnreadable(Exception exception) =>
-        exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException;
+        exception is EnforcementHistoryTooLongException or InvalidDataException or FormatException or ArgumentException;
 }

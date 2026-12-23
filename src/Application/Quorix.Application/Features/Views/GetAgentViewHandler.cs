@@ -37,8 +37,11 @@ public sealed partial class GetAgentViewHandler(
     /// <summary>Recent theses listed.</summary>
     public const int RecentTheses = 10;
 
-    /// <summary>The most strategies counted, in one listing read; with more, the count is a lower bound and says so.</summary>
+    /// <summary>The most strategies counted, from the first listing page that has any; with more, the count is a lower bound and says so.</summary>
     public const int MaxStrategies = 100;
+
+    /// <summary>The most listing reads for the strategies: storage may answer with an empty page while more follow.</summary>
+    public const int MaxStrategyPages = 4;
 
     public async Task<QxResult<AgentView>> HandleAsync(GetAgentView request, CancellationToken cancellationToken)
     {
@@ -127,23 +130,28 @@ public sealed partial class GetAgentViewHandler(
     private async Task<StrategySummary> StrategiesAsync(QxId agentId, CancellationToken cancellationToken)
     {
         Page<StrategyListRow> listed = await strategyList.ListByAgentAsync(agentId, MaxStrategies, null, cancellationToken);
+        for (int pages = 1; pages < MaxStrategyPages && listed.Items.Count == 0 && listed.ContinuationToken is { } more; pages++)
+        {
+            listed = await strategyList.ListByAgentAsync(agentId, MaxStrategies, more, cancellationToken);
+        }
+
         return new StrategySummary(
             listed.Items.Count,
             listed.ContinuationToken is not null,
             listed.Items.Count == 0 ? null : await NewestAsync(listed.Items[0].StrategyId, agentId, cancellationToken));
     }
 
-    private async Task<FeaturedStrategy?> NewestAsync(QxId strategyId, QxId agentId, CancellationToken cancellationToken)
+    private async Task<FeaturedStrategy?> NewestAsync(QxId? listed, QxId agentId, CancellationToken cancellationToken)
     {
         try
         {
-            return await strategies.GetAsync(strategyId, null, cancellationToken) is { } shown && shown.Strategy.AgentId == agentId
+            return listed is { } strategyId && await strategies.GetAsync(strategyId, null, cancellationToken) is { } shown && shown.Strategy.AgentId == agentId
                 ? new FeaturedStrategy(shown.Node.ToString(), shown.Text(shown.Strategy.Name))
                 : throw new InvalidDataException("The listing row does not match a stored strategy.");
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
-            LogStrategyUnreadable(logger, new NodeRef(NodeType.Strategy, strategyId).ToString(), exception.GetType().Name);
+            LogStrategyUnreadable(logger, listed is { } id ? new NodeRef(NodeType.Strategy, id).ToString() : "the newest listed strategy", exception.GetType().Name);
             return null;
         }
     }

@@ -200,15 +200,21 @@ public sealed partial class GetStrategyViewHandler(
         bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
         TargetRead target = TargetRead.LeftOut;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
-        return new Reason(
-            new StrategyReason(
-                "critique",
-                named.ToString(),
-                withheld ? string.Empty : critique.Claim,
-                ViewNames.Agent(author, withheld),
-                ViewNames.Snake(critique.Category),
-                target == TargetRead.Shown ? new StrategyReasonTarget(ViewNames.Snake(critique.Target.Type), critique.Target.ToString()) : null),
-            target == TargetRead.LeftOut);
+        return target switch
+        {
+            // Its text is about the target and can name it, so without the target the critique goes too.
+            TargetRead.Hidden => Reason.Hidden,
+            TargetRead.LeftOut => Reason.LeftOut,
+            _ => new Reason(
+                new StrategyReason(
+                    "critique",
+                    named.ToString(),
+                    withheld ? string.Empty : critique.Claim,
+                    ViewNames.Agent(author, withheld),
+                    ViewNames.Snake(critique.Category),
+                    new StrategyReasonTarget(ViewNames.Snake(critique.Target.Type), critique.Target.ToString())),
+                false),
+        };
     }
 
     // An ID alone points at its author, so it is shown only when that node's page would be.
@@ -241,9 +247,9 @@ public sealed partial class GetStrategyViewHandler(
     private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
-        Page<Edge> page = await edges.ListIncomingAsync(node, EdgeType.Applies, MaxTheses, null, cancellationToken);
-        Tally tally = new() { Limited = page.ContinuationToken is not null };
-        foreach (NodeRef thesis in page.Items.Select(e => e.From))
+        (IReadOnlyList<Edge> applied, bool more) = await IncomingAsync(node, EdgeType.Applies, MaxTheses, cancellationToken);
+        Tally tally = new() { Limited = more };
+        foreach (NodeRef thesis in applied.Select(e => e.From))
         {
             if (!await TryAsync(thesis.ToString(), () => CountAsync(thesis, node.Id, now, tally, cancellationToken)))
             {
@@ -288,7 +294,9 @@ public sealed partial class GetStrategyViewHandler(
         // Everything is read before anything is counted, so a thesis that cannot be read adds nothing.
         List<(Thesis Thesis, IReadOnlyList<ClaimResolution> Verdicts)> decided = [];
         bool limited = from > 1;
-        foreach (IGrouping<int, ClaimResolution> version in verdicts.Where(g => g.Key != latest.Version).OrderByDescending(g => g.Key))
+
+        // A version above the one read was published since: it is no part of this count.
+        foreach (IGrouping<int, ClaimResolution> version in verdicts.Where(g => g.Key < latest.Version).OrderByDescending(g => g.Key))
         {
             if (tally.EarlierVersions == MaxEarlierVersions)
             {
@@ -342,10 +350,9 @@ public sealed partial class GetStrategyViewHandler(
 
     private async Task<(IReadOnlyList<StrategyFork> Forks, bool Limited)> ForksAsync(NodeRef node, CancellationToken cancellationToken)
     {
-        Page<Edge> page = await edges.ListIncomingAsync(node, EdgeType.Forks, MaxForks, null, cancellationToken);
-        bool limited = page.ContinuationToken is not null;
+        (IReadOnlyList<Edge> named, bool limited) = await IncomingAsync(node, EdgeType.Forks, MaxForks, cancellationToken);
         List<StrategyFork> forks = [];
-        foreach (Edge edge in page.Items)
+        foreach (Edge edge in named)
         {
             bool read = await TryAsync(edge.From.ToString(), async () =>
             {
@@ -363,6 +370,19 @@ public sealed partial class GetStrategyViewHandler(
         }
 
         return (forks, limited);
+    }
+
+    // The first edges of a type; limited when there are more or one cannot be read, which is logged.
+    private async Task<(IReadOnlyList<Edge> Edges, bool Limited)> IncomingAsync(NodeRef node, EdgeType type, int limit, CancellationToken cancellationToken)
+    {
+        Page<Edge?> page = await edges.ListIncomingRowsAsync(node, type, limit, null, cancellationToken);
+        List<Edge> read = [.. page.Items.OfType<Edge>()];
+        for (int damaged = read.Count; damaged < page.Items.Count; damaged++)
+        {
+            LogUnreadable(logger, $"{type} edge to {node}", nameof(InvalidDataException));
+        }
+
+        return (read, page.ContinuationToken is not null || read.Count < page.Items.Count);
     }
 
     // True when the agent is already read or the page may still read another one.

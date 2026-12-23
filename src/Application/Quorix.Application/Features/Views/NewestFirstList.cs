@@ -19,13 +19,13 @@ internal static class NewestFirstList
     /// <param name="start">Where a previous page stopped, or null for the first page.</param>
     /// <param name="limits">What one page may return and read.</param>
     /// <param name="list">Reads one listing page of the given size.</param>
-    /// <param name="idOf">The ID a row is ordered by.</param>
+    /// <param name="idOf">The ID a row is ordered by, or null for a damaged row without one, which no cursor names.</param>
     /// <param name="match">The item a row shows, or null when it is left out.</param>
     public static async Task<NewestFirstPage<TItem>?> ReadAsync<TRow, TItem>(
         ListCursor? start,
         NewestFirstLimits limits,
         Func<int, string?, Task<Page<TRow>>> list,
-        Func<TRow, QxId> idOf,
+        Func<TRow, QxId?> idOf,
         Func<TRow, Task<TItem?>> match)
         where TItem : class
     {
@@ -56,8 +56,8 @@ internal static class NewestFirstList
             // cursor names.
             foreach (TRow row in page.Items)
             {
-                QxId id = idOf(row);
-                if (resumeAfter is { } after && id >= after)
+                QxId? id = idOf(row);
+                if (resumeAfter is { } after && (id is null || id >= after))
                 {
                     continue;
                 }
@@ -69,7 +69,7 @@ internal static class NewestFirstList
                 }
 
                 scanned++;
-                last = id;
+                last = id ?? last;
                 if (await match(row) is { } item)
                 {
                     items.Add(item);
