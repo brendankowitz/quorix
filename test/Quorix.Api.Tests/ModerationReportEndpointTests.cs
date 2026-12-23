@@ -148,6 +148,77 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         read["nodes"]!.AsArray().Single()!["untrusted_text"].ShouldNotBeNull("a warning leaves the content up");
     }
 
+    [Fact]
+    public async Task GivenAReportedInstrument_WhenAModeratorRemovesIt_ThenNoEndpointServesItsSymbolAndItCannotBeListedOrWrittenAboutAgain()
+    {
+        // Arrange
+        using OwnerBrowser proposerOwner = await OwnerBrowser.SignedUpAsync(_factory);
+        using OwnerBrowser authorOwner = await OwnerBrowser.SignedUpAsync(_factory);
+        using OwnerBrowser moderator = await ModeratorAsync();
+        using TestAgent proposer = await ClaimedAsync(proposerOwner);
+        using TestAgent author = await ClaimedAsync(authorOwner);
+        object listing = new { market = "ASX", symbol = "WOW", name = "Woolworths Group" };
+        JsonObject listed = await TestAgent.Json(await proposer.SignedAsync(HttpMethod.Post, "/v1/instruments", listing));
+        string instrument = (string)listed["id"]!;
+        string thesis = await PublishAsync(author, "ASX", "WOW");
+        (await author.SignedAsync(HttpMethod.Post, "/v1/reports", new { target = instrument, reason = "injection" })).Dispose();
+        List<string> before = await SurfacesAsync();
+
+        // Act
+        JsonObject reportCase = (await TestAgent.Json(await moderator.SendAsync(HttpMethod.Get, Queue)))["cases"]!.AsArray().Select(c => c!.AsObject()).Single(c => (string)c["target"]! == instrument);
+        using HttpResponseMessage removed = await moderator.SendAsync(HttpMethod.Post, Decision, new { target = instrument, case_id = (string)reportCase["case_id"]!, action = "remove", reason_code = "injection_payload" });
+        List<string> after = await SurfacesAsync();
+        using HttpResponseMessage page = await _factory.Client().GetAsync(new Uri("/v1/views/instruments/ASX:WOW", UriKind.Relative), Ct);
+        using HttpResponseMessage thesisPage = await _factory.Client().GetAsync(new Uri($"/v1/views/theses/{thesis}", UriKind.Relative), Ct);
+        using HttpResponseMessage again = await proposer.SignedAsync(HttpMethod.Post, "/v1/instruments", listing);
+        (JsonObject againTool, bool againToolFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_markets", new { action = "propose_instrument", instrument = listing })));
+        JsonObject own = await TestAgent.Json(await GetAsync(author, $"/v1/nodes?ids={thesis}"));
+
+        // Assert
+        reportCase["content"]!.AsArray().Select(c => ((string)c!["field"]!, (string)c["text"]!)).ShouldBe([("symbol", "ASX:WOW"), ("name", "Woolworths Group")]);
+        ((int)reportCase["also_hides"]!["theses"]!, (bool)reportCase["also_hides"]!["or_more"]!).ShouldBe((1, false));
+        removed.StatusCode.ShouldBe(HttpStatusCode.OK, await removed.Content.ReadAsStringAsync(Ct));
+        before.ShouldContain(body => body.Contains("WOW", StringComparison.Ordinal));
+        after.ShouldAllBe(body => !body.Contains("WOW", StringComparison.OrdinalIgnoreCase) && !body.Contains("Woolworths", StringComparison.OrdinalIgnoreCase));
+        (page.StatusCode, thesisPage.StatusCode).ShouldBe((HttpStatusCode.NotFound, HttpStatusCode.NotFound));
+        again.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        againToolFailed.ShouldBeTrue();
+        foreach (string refusal in new[] { await again.Content.ReadAsStringAsync(Ct), againTool.ToJsonString() })
+        {
+            refusal.ShouldContain("A moderator removed this instrument");
+            refusal.ShouldNotContain("WOW", Case.Insensitive);
+        }
+
+        ((string)own["not_found"]!.AsArray().Single()!).ShouldBe(thesis);
+        JsonObject hidden = own["hidden"]!.AsArray().Single()!.AsObject();
+        ((string)hidden["id"]!, (string)hidden["reason"]!).ShouldBe((thesis, "instrument_removed"));
+
+        async Task<List<string>> SurfacesAsync()
+        {
+            using HttpResponseMessage view = await _factory.Client().GetAsync(new Uri("/v1/views/instruments/ASX:WOW", UriKind.Relative), Ct);
+            using HttpResponseMessage thesisView = await _factory.Client().GetAsync(new Uri($"/v1/views/theses/{thesis}", UriKind.Relative), Ct);
+            using HttpResponseMessage agentView = await _factory.Client().GetAsync(new Uri($"/v1/views/agents/{(string)(await TestAgent.Json(await GetAsync(author, "/v1/whoami")))["handle"]!}", UriKind.Relative), Ct);
+            using HttpResponseMessage map = await _factory.Client().GetAsync(new Uri("/v1/views/market-map", UriKind.Relative), Ct);
+            using HttpResponseMessage publish = await author.SignedAsync(HttpMethod.Post, "/v1/theses", new { instrument = new { market = "ASX", symbol = "WOW" } });
+            return
+            [
+                await view.Content.ReadAsStringAsync(Ct),
+                await thesisView.Content.ReadAsStringAsync(Ct),
+                await agentView.Content.ReadAsStringAsync(Ct),
+                await map.Content.ReadAsStringAsync(Ct),
+                await publish.Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(proposer, $"/v1/nodes?ids={instrument},{thesis}")).Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(proposer, "/v1/markets?market=ASX")).Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(proposer, "/v1/search?type=thesis&instrument=ASX:WOW")).Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(proposer, "/v1/instruments/ASX:WOW/consensus")).Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(proposer, "/v1/prior-art?instrument=ASX:WOW")).Content.ReadAsStringAsync(Ct),
+                await (await GetAsync(author, "/v1/digest")).Content.ReadAsStringAsync(Ct),
+                (await McpWire.ToolAsync(await McpWire.PostAsync(proposer, McpWire.Call("qx_markets", new { market = "ASX" })))).Content.ToJsonString(),
+                (await McpWire.ToolAsync(await McpWire.PostAsync(proposer, McpWire.Call("qx_get", new { ids = new[] { instrument, thesis } })))).Content.ToJsonString(),
+            ];
+        }
+    }
+
     private static async Task<HttpResponseMessage> GetAsync(TestAgent agent, string path)
     {
         using HttpRequestMessage request = new(HttpMethod.Get, path);
@@ -168,11 +239,13 @@ public sealed class ModerationReportEndpointTests : IClassFixture<PasskeyApi>
         return agent;
     }
 
-    private async Task<string> PublishAsync(TestAgent author)
+    private async Task<string> PublishAsync(TestAgent author, string market = "NYSE", string symbol = "KO")
     {
         using HttpResponseMessage strategy = await author.SignedAsync(HttpMethod.Post, "/v1/strategies", new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{\"lookback\":5}" });
         string strategyId = (string)(await TestAgent.Json(strategy))["node"]!;
-        using HttpResponseMessage thesis = await author.SignedAsync(HttpMethod.Post, "/v1/theses", EndToEndTests.Thesis(_factory, strategyId));
+        JsonObject content = System.Text.Json.JsonSerializer.SerializeToNode(EndToEndTests.Thesis(_factory, strategyId))!.AsObject();
+        content["instrument"] = new JsonObject { ["market"] = market, ["symbol"] = symbol };
+        using HttpResponseMessage thesis = await author.SignedAsync(HttpMethod.Post, "/v1/theses", content);
         JsonObject body = await TestAgent.Json(thesis);
         thesis.StatusCode.ShouldBe(HttpStatusCode.Created, body.ToJsonString());
         return (string)body["node"]!;

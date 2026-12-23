@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Quorix.Application.Reads;
 using Quorix.Application.Configuration;
 using Quorix.Application.Markets;
 using Quorix.Application.Results;
@@ -19,7 +20,8 @@ namespace Quorix.Application.Features.ProposeInstrument;
 /// listing goes through the write path every node does (<see cref="WriteCommitter"/>), so it is finished after a crash
 /// and its hash is logged; a proposal that lists nothing is neither, and costs no quota, so a retry of one simply runs
 /// again. The one exception is a proposal that loses to another sent at the same time: it was charged before the insert
-/// decided, so the caps hold however many arrive at once.
+/// decided, so the caps hold however many arrive at once. A listing a moderator removed keeps its key: proposing it
+/// again is refused while the removal stands, and answered with the listing again once an appeal overturns it.
 /// </summary>
 public sealed class ProposeInstrumentHandler(
     StandingReader standing,
@@ -27,6 +29,7 @@ public sealed class ProposeInstrumentHandler(
     IInstrumentStore instruments,
     MarketVerifications verifications,
     QuotaCharger quota,
+    ReadVisibility visibility,
     WriteCommitter committer,
     IQxIdGenerator ids,
     TimeProvider timeProvider) : IRequestHandler<ProposeInstrument, QxResult<InstrumentListed>>
@@ -43,7 +46,13 @@ public sealed class ProposeInstrumentHandler(
         }
 
         // Read first, so a repeat leaves no trace; the insert decides when two arrive at once.
-        ProposedInstrument? winner = await instruments.GetAsync(proposed.Ref, cancellationToken);
+        ProposedInstrument? winner = await visibility.ProposalAsync(proposed.Ref, cancellationToken);
+        if (winner is not null && await visibility.IsRemovedAsync(winner.Node, cancellationToken))
+        {
+            // Not the answer for an unlisted symbol, which invites this very call; and the listing is not returned.
+            return QxResult.Failure<InstrumentListed>(QxError.Conflict(InstrumentDirectory.Removed));
+        }
+
         if (winner is null)
         {
             if (await quota.ChargeAsync(request.AgentId, QuotaKind.Instruments, cancellationToken) is { } refusal)

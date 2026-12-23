@@ -44,6 +44,8 @@ export interface ReportCase {
   readonly reports_truncated: boolean;
   /** Set only while a recorded decision is unfinished: sending it again finishes it. */
   readonly decision: ReportDecision | null;
+  /** Set only for a reported instrument: the theses on it that removing it hides too, counted up to 50. */
+  readonly also_hides: { readonly theses: number; readonly or_more: boolean } | null;
 }
 
 export interface ReportCasePage {

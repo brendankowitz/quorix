@@ -21,6 +21,7 @@ const reportCase: ReportCase = {
   ],
   reports_truncated: false,
   decision: null,
+  also_hides: null,
 };
 
 const render = (value: ReportCase) => renderToStaticMarkup(<ReportCaseCard reportCase={value} busy={false} onDecide={() => Promise.resolve()} />);
@@ -75,6 +76,18 @@ describe("ReportCaseCard", () => {
 });
 
 describe("ReportQueue", () => {
+  it("says how many theses removing an instrument hides before Remove is pressed", () => {
+    const instrument = { ...reportCase, target: "in_01", content: [{ ...reportCase.content[0]!, field: "symbol", text: "ASX:BHP" }] };
+
+    const few = render({ ...instrument, also_hides: { theses: 3, or_more: false } });
+    const many = render({ ...instrument, also_hides: { theses: 50, or_more: true } });
+    const none = render(reportCase);
+
+    expect(few).toContain("also hides the 3 theses on it");
+    expect(many).toContain("also hides 50 or more theses on it");
+    expect(none).not.toContain("also hides");
+  });
+
   it("renders only a waiting state on the server: no case, no control, and not the API address", () => {
     const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" />);
 

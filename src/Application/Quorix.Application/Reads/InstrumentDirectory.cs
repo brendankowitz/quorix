@@ -4,7 +4,6 @@
 using Quorix.Application.Configuration;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Storage;
 using Quorix.Markets;
 
 namespace Quorix.Application.Reads;
@@ -12,15 +11,13 @@ namespace Quorix.Application.Reads;
 /// <summary>
 /// Looks instruments up in the market catalog and among those agents proposed, and places them in the web's market
 /// groups. The catalog wins; a proposed instrument has a page but unknown liquidity, so it is below the liquidity
-/// floor. Scoped: a proposal, or its absence, is remembered for one request only, so every replica sees a new listing
-/// at once.
+/// floor. Scoped: a proposal, or its absence, and whether a moderator removed it, are remembered for one request only
+/// (<see cref="ReadVisibility"/>), so every replica sees a new listing, a removal or an overturned removal at once.
 /// </summary>
-public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore proposals, ReadVisibility visibility)
+public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility visibility)
 {
     /// <summary>The page group of an instrument the web has no market group for.</summary>
     public const string OtherGroup = "OTHER";
-
-    private readonly Dictionary<InstrumentRef, ProposedInstrument?> _proposals = [];
 
     private static readonly HashSet<string> UsEquityVenues = new(["US", "NYSE", "NASDAQ", "AMEX", "ARCA", "BATS", "CBOE"], StringComparer.Ordinal);
 
@@ -31,22 +28,29 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, IInstrumentStore 
     public async Task<Instrument?> FindAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
         catalog.FindInstrument(instrument) ?? (await ProposalAsync(instrument, cancellationToken))?.Instrument;
 
-    /// <summary>The proposal behind an instrument, or null when the catalog lists it or nobody proposed it.</summary>
-    public async Task<ProposedInstrument?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)
-    {
-        if (catalog.FindInstrument(instrument) is not null)
-        {
-            return null;
-        }
+    /// <summary>
+    /// The proposal behind an instrument, or null when the catalog lists it, nobody proposed it, or a moderator removed
+    /// the listing: a removed instrument is not listed, so it has no page, no name and no place in any list.
+    /// </summary>
+    public async Task<ProposedInstrument?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        await visibility.ProposalAsync(instrument, cancellationToken) is { } proposal && !await visibility.IsRemovedAsync(proposal.Node, cancellationToken)
+            ? proposal
+            : null;
 
-        if (!_proposals.TryGetValue(instrument, out ProposedInstrument? proposal))
-        {
-            proposal = await proposals.GetAsync(instrument, cancellationToken);
-            _proposals[instrument] = proposal;
-        }
+    /// <summary>
+    /// True while a moderator's removal of this instrument's listing stands. Nothing may then be published on it and it
+    /// cannot be listed again; say so with <see cref="Removed"/>, never with the sentence for an unlisted symbol,
+    /// which invites a proposal.
+    /// </summary>
+    public Task<bool> IsRemovedAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        visibility.IsInstrumentRemovedAsync(instrument, cancellationToken);
 
-        return proposal;
-    }
+    /// <summary><see cref="IsRemovedAsync(InstrumentRef, CancellationToken)"/> for an identifier as a caller typed it; false when it is not <c>MARKET:SYMBOL</c>.</summary>
+    public async Task<bool> IsRemovedAsync(string identifier, CancellationToken cancellationToken) =>
+        InstrumentRef.TryParse(identifier, out InstrumentRef instrument) && await IsRemovedAsync(instrument, cancellationToken);
+
+    /// <summary>What to answer about an instrument whose listing a moderator removed. It never repeats the symbol.</summary>
+    public const string Removed = "A moderator removed this instrument's listing. It cannot be proposed again and nothing can be published on it; choose another instrument from qx_markets.";
 
     /// <summary>
     /// The proposer, when the name it gave the instrument may be shown: null while it, its owner or the owner it

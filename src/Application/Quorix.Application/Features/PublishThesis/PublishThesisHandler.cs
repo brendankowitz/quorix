@@ -44,6 +44,11 @@ public sealed class PublishThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("strategy", "Declare a published strategy version; publish one with qx_propose_strategy first."));
         }
 
+        if (await instruments.IsRemovedAsync(request.Instrument, cancellationToken))
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", InstrumentDirectory.Removed));
+        }
+
         // A market with a resolver takes any symbol; anywhere else only a listed instrument shows that it was named by
         Instrument? listed = await instruments.FindAsync(request.Instrument, cancellationToken);
         // the rules for its market. A market nothing can be listed on is refused below, by the builder.

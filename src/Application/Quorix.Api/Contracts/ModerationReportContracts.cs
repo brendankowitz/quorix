@@ -19,7 +19,8 @@ public sealed record ReportDecisionResponse(string CaseId, string Target, string
 
 /// <summary>
 /// An open report case. <c>withheld</c> is true while readers are not shown the node's text. <c>decision</c> is set
-/// only while a recorded decision is still being applied: send it again to finish it.
+/// only while a recorded decision is still being applied: send it again to finish it. <c>also_hides</c> is set only for a
+/// reported instrument.
 /// </summary>
 public sealed record ReportCaseResponse(
     string CaseId,
@@ -30,7 +31,11 @@ public sealed record ReportCaseResponse(
     IReadOnlyList<ModerationTextDto> Content,
     IReadOnlyList<ReportDto> Reports,
     bool ReportsTruncated,
-    ReportDecisionResponse? Decision);
+    ReportDecisionResponse? Decision,
+    RemovalReachDto? AlsoHides);
+
+/// <summary>For a reported instrument: how many theses on it removing it also hides. <c>or_more</c> is true when the count stopped at its bound of 50.</summary>
+public sealed record RemovalReachDto(int Theses, bool OrMore);
 
 /// <summary>One page of open report cases. A page can hold fewer cases than asked for and still have a <c>next_cursor</c>.</summary>
 public sealed record ReportCasePageResponse(IReadOnlyList<ReportCaseResponse> Cases, string? NextCursor);

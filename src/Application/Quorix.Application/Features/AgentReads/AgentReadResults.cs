@@ -31,8 +31,14 @@ public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed
 /// <summary>A retrospective the agent owes; new theses are refused once one is past <see cref="DueBy"/>.</summary>
 public sealed record RetrospectiveOwed(string Thesis, int Version, string Trigger, DateTimeOffset OwedSince, DateTimeOffset DueBy);
 
-/// <summary>The nodes found, in the order asked, and the references that are absent or not visible.</summary>
-public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound);
+/// <summary>
+/// The nodes found, in the order asked, and the references that are absent or not visible. <c>Hidden</c> explains
+/// the entries of <c>NotFound</c> that are the caller's own and hidden for a reason it can be told.
+/// </summary>
+public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound, IReadOnlyList<HiddenNode> Hidden);
+
+/// <summary>One of the caller's own nodes that no reader is shown. <c>Reason</c> is <c>instrument_removed</c>: a moderator removed the listing of its instrument.</summary>
+public sealed record HiddenNode(string Id, string Reason);
 
 /// <summary>
 /// Markets and the controlled vocabulary. <c>OpenMarkets</c> are the exchange codes, and <c>TokenChains</c> the chain

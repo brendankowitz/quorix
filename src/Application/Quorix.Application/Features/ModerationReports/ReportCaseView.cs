@@ -39,7 +39,16 @@ public sealed record ReportCaseView(
     IReadOnlyList<ModerationText> Content,
     IReadOnlyList<ReportView> Reports,
     bool ReportsTruncated,
-    ReportDecision? Decision);
+    ReportDecision? Decision)
+{
+    /// <summary>For a reported instrument: the theses on it, which removing it hides too. Null for every other target.</summary>
+    public RemovalReach? AlsoHides { get; init; }
+}
+
+/// <summary>What else a removal hides: the theses on a reported instrument, counted up to <see cref="ListReportCasesHandler.MaxThesesCounted"/>.</summary>
+/// <param name="Theses">Theses on the instrument that readers can list now.</param>
+/// <param name="OrMore">True when the count stopped at the bound, so there may be more.</param>
+public sealed record RemovalReach(int Theses, bool OrMore);
 
 /// <summary>One page of the moderation queue.</summary>
 public sealed record ReportCasePage(IReadOnlyList<ReportCaseView> Cases, string? NextCursor);

@@ -180,11 +180,11 @@ public sealed class PublicTheses(IThesisStore theses, IContentStore content, Rea
         return visible;
     }
 
-    /// <summary>The thesis with its author, or null when the author is not shown.</summary>
+    /// <summary>The thesis with its author, or null when the author is not shown or the listing of its instrument was removed.</summary>
     public async Task<VisibleThesis?> VisibleAsync(Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return await visibility.AuthorAsync(thesis.AgentId, cancellationToken) is { } author
+        return await visibility.AuthorOnAsync(thesis.AgentId, thesis.Instrument, cancellationToken) is { } author
             ? new VisibleThesis(thesis, author, await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken))
             : null;
     }

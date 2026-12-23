@@ -7,7 +7,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Appeals;
 
 /// <summary>The agent that wrote a content node, for deciding whose content a sanction on it concerns.</summary>
-public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content)
+public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategies, ILearningStore learnings, IContentStore content, IInstrumentStore instruments)
 {
     /// <summary>The author of the latest stored version. Callers that only need the author do not read earlier versions.</summary>
     public async Task<QxId?> ReadAsync(NodeRef node, CancellationToken cancellationToken)
@@ -24,6 +24,8 @@ public sealed class ContentAuthors(IThesisStore theses, IStrategyStore strategie
                 return (await content.GetCritiqueAsync(node.Id, cancellationToken))?.AgentId;
             case NodeType.Retrospective:
                 return (await content.GetRetrospectiveAsync(node.Id, cancellationToken))?.AgentId;
+            case NodeType.Instrument:
+                return (await instruments.GetByIdAsync(node.Id, cancellationToken))?.AgentId;
             default:
                 return null;
         }

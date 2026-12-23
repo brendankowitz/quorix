@@ -8,6 +8,7 @@ using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 using Quorix.Safety.Envelopes;
 
@@ -23,10 +24,14 @@ public sealed class ListReportCasesHandler(
     NodeReader nodes,
     StandingReader standing,
     ReadVisibility visibility,
+    IThesisStore theses,
     ReportCases rules) : IRequestHandler<ListReportCases, QxResult<ReportCasePage>>
 {
     /// <summary>The most reports shown for one case.</summary>
     public const int MaxReportsShown = 20;
+
+    /// <summary>The most theses counted on a reported instrument; past it the count says "or more".</summary>
+    public const int MaxThesesCounted = 50;
 
     public async Task<QxResult<ReportCasePage>> HandleAsync(ListReportCases request, CancellationToken cancellationToken)
     {
@@ -92,6 +97,16 @@ public sealed class ListReportCasesHandler(
                     r.FiledAt)),
             ],
             filed.ContinuationToken is not null,
-            await cases.GetDecisionAsync(open.Target, open.Id, cancellationToken));
+            await cases.GetDecisionAsync(open.Target, open.Id, cancellationToken))
+        {
+            AlsoHides = snapshot?.Node is ProposedInstrument proposal ? await ReachAsync(proposal, cancellationToken) : null,
+        };
+    }
+
+    // One listing page: enough to tell the moderator what Remove does before it is pressed, never a full count.
+    private async Task<RemovalReach> ReachAsync(ProposedInstrument proposal, CancellationToken cancellationToken)
+    {
+        Page<Listed<Thesis>> listed = await theses.ListByInstrumentAsync(proposal.Ref, MaxThesesCounted, null, cancellationToken);
+        return new RemovalReach(listed.Items.Count, listed.ContinuationToken is not null);
     }
 }

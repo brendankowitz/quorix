@@ -52,7 +52,7 @@ public sealed class LearningEvidenceReader(ILearningEvidenceStore evidence, ICon
 
             if (candidate.At <= asOf
                 && await content.GetRetrospectiveAsync(candidate.RetrospectiveId, cancellationToken) is { } retrospective
-                && await visibility.AuthorAsync(retrospective.AgentId, cancellationToken) is { } author
+                && await visibility.AuthorOnAsync(retrospective.AgentId, retrospective.Instrument, cancellationToken) is { } author
                 && (author.Agent.OwnerId == retrospective.OwnerId || !await visibility.IsOwnerBannedAsync(retrospective.OwnerId, cancellationToken)))
             {
                 bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Retrospective, retrospective.Id), author, cancellationToken);

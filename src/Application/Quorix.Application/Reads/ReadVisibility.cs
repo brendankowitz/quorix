@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Quorix.Application.Configuration;
+using Quorix.Application.Enforcement;
 using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -21,10 +23,17 @@ namespace Quorix.Application.Reads;
 /// </list>
 /// Not thread-safe; a scope serves one request.
 /// </summary>
-public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryReader histories, IOwnerStore owners, TimeProvider timeProvider)
+public sealed class ReadVisibility(
+    StandingReader standing,
+    EnforcementHistoryReader histories,
+    IOwnerStore owners,
+    MarketCatalog catalog,
+    IInstrumentStore instruments,
+    TimeProvider timeProvider)
 {
     private readonly Dictionary<QxId, PublicAuthor?> _authors = [];
-    private readonly Dictionary<NodeRef, bool> _quarantined = [];
+    private readonly Dictionary<NodeRef, (bool Withheld, bool Removed)> _content = [];
+    private readonly Dictionary<InstrumentRef, ProposedInstrument?> _listings = [];
     private readonly Dictionary<QxId, Owner?> _owners = [];
     private readonly Dictionary<QxId, bool> _bannedOwners = [];
 
@@ -116,17 +125,62 @@ public sealed class ReadVisibility(StandingReader standing, EnforcementHistoryRe
     /// True while a content quarantine or a content removal on <paramref name="node"/> itself is in force. A removal
     /// has no end, so its text stays withheld unless an appeal overturns it.
     /// </summary>
-    public async Task<bool> IsQuarantinedAsync(NodeRef node, CancellationToken cancellationToken)
+    public async Task<bool> IsQuarantinedAsync(NodeRef node, CancellationToken cancellationToken) =>
+        (await ContentStateAsync(node, cancellationToken)).Withheld;
+
+    /// <summary>True while a moderator's removal of <paramref name="node"/> stands. Shares one history read with <see cref="IsQuarantinedAsync"/>.</summary>
+    public async Task<bool> IsRemovedAsync(NodeRef node, CancellationToken cancellationToken) =>
+        (await ContentStateAsync(node, cancellationToken)).Removed;
+
+    /// <summary>
+    /// The proposal that lists <paramref name="instrument"/>, removed or not; null when the catalog lists it (the
+    /// catalog wins) or nobody proposed it. Read once a request for each instrument, and never for a catalog one.
+    /// </summary>
+    public async Task<ProposedInstrument?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)
     {
-        if (_quarantined.TryGetValue(node, out bool cached))
+        if (catalog.FindInstrument(instrument) is not null)
+        {
+            return null;
+        }
+
+        if (!_listings.TryGetValue(instrument, out ProposedInstrument? proposal))
+        {
+            proposal = await instruments.GetAsync(instrument, cancellationToken);
+            _listings[instrument] = proposal;
+        }
+
+        return proposal;
+    }
+
+    /// <summary>
+    /// True while a moderator's removal of the listing of <paramref name="instrument"/> stands: its symbol is then
+    /// served nowhere, so the listing, and every thesis and retrospective on it, reads as absent. At most one listing
+    /// read and one enforcement read a request for each instrument; a read that fails throws, so a failure never shows
+    /// the symbol.
+    /// </summary>
+    public async Task<bool> IsInstrumentRemovedAsync(InstrumentRef instrument, CancellationToken cancellationToken) =>
+        await ProposalAsync(instrument, cancellationToken) is { } proposal && await IsRemovedAsync(proposal.Node, cancellationToken);
+
+    /// <summary>
+    /// The author to show with a thesis or retrospective on <paramref name="instrument"/>: <see cref="AuthorAsync"/>,
+    /// or null while the instrument's listing is removed. Every read that serves one of these decides here.
+    /// </summary>
+    public async Task<PublicAuthor?> AuthorOnAsync(QxId agentId, InstrumentRef instrument, CancellationToken cancellationToken) =>
+        await IsInstrumentRemovedAsync(instrument, cancellationToken) ? null : await AuthorAsync(agentId, cancellationToken);
+
+    private async Task<(bool Withheld, bool Removed)> ContentStateAsync(NodeRef node, CancellationToken cancellationToken)
+    {
+        if (_content.TryGetValue(node, out (bool Withheld, bool Removed) cached))
         {
             return cached;
         }
 
         IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(node, cancellationToken);
-        bool quarantined = StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Step is SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval);
-        _quarantined[node] = quarantined;
-        return quarantined;
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        bool removed = ContentRemovals.InForce(history, now);
+        (bool Withheld, bool Removed) state = (removed || StandingPolicy.InForce(history, now).Any(a => a.Step == SanctionStep.ContentQuarantine), removed);
+        _content[node] = state;
+        return state;
     }
 
     private async Task<Owner?> OwnerAsync(QxId ownerId, CancellationToken cancellationToken)

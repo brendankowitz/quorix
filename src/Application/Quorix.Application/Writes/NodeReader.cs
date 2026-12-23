@@ -28,7 +28,8 @@ public sealed class NodeReader(
         await GetAsync(node, cancellationToken) is { } snapshot && await AuthorAsync(snapshot, cancellationToken) is not null ? snapshot : null;
 
     /// <summary>
-    /// The author to show with a node, or null while the node reads as absent. A learning and an instrument's name also
+    /// The author to show with a node, or null while the node reads as absent. A removed instrument listing reads as
+    /// absent, and so does every thesis and retrospective on it. A learning and an instrument's name also
     /// follow a ban on the owner they were filed under, which the author's own standing no longer shows once it has moved.
     /// </summary>
     public Task<PublicAuthor?> AuthorAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
@@ -36,11 +37,19 @@ public sealed class NodeReader(
         ArgumentNullException.ThrowIfNull(snapshot);
         return snapshot.Node switch
         {
-            ProposedInstrument proposal => visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken),
+            ProposedInstrument proposal => ListingAuthorAsync(proposal, cancellationToken),
+            Thesis thesis => visibility.AuthorOnAsync(thesis.AgentId, thesis.Instrument, cancellationToken),
+            Retrospective retrospective => visibility.AuthorOnAsync(retrospective.AgentId, retrospective.Instrument, cancellationToken),
             Learning learning => visibility.FilingAuthorAsync(snapshot.AuthorAgentId, learning.OwnerId, cancellationToken),
             _ => visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken),
         };
     }
+
+    // A removed listing reads as absent, not as withheld: its symbol is the wording that was removed.
+    private async Task<PublicAuthor?> ListingAuthorAsync(ProposedInstrument proposal, CancellationToken cancellationToken) =>
+        await visibility.IsRemovedAsync(proposal.Node, cancellationToken)
+            ? null
+            : await visibility.FilingAuthorAsync(proposal.AgentId, proposal.OwnerId, cancellationToken);
 
     /// <summary>True when content by <paramref name="authorId"/> may be shown to readers (<see cref="ReadVisibility.AuthorAsync"/>).</summary>
     public async Task<bool> IsVisibleAsync(QxId authorId, CancellationToken cancellationToken) =>

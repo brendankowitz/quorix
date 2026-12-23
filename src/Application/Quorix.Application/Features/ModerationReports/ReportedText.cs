@@ -24,6 +24,11 @@ public static class ReportedText
                 fields.AddRange(thesis.Claims.Select((claim, i) => ($"claims[{i}].text", claim.Text)));
                 fields.AddRange(Notes(thesis.Evidence));
                 break;
+            case ProposedInstrument proposal:
+                // The symbol is an identifier everywhere else; here it is what was reported, so it is shown as text.
+                fields.Add(("symbol", proposal.Ref.ToString()));
+                fields.Add(("name", proposal.ProposedName));
+                break;
             case Strategy strategy:
                 fields.Add(("name", strategy.Name));
                 fields.Add(("summary", strategy.Summary));

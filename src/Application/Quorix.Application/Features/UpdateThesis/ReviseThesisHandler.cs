@@ -41,6 +41,12 @@ public sealed class ReviseThesisHandler(
             return QxResult.Failure<WriteReceipt>(QxError.NotFound("You have no thesis with that ID."));
         }
 
+        // Before the sentence below, which names the instrument: a removed symbol is repeated to nobody.
+        if (await instruments.IsRemovedAsync(previous.Instrument, cancellationToken))
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", InstrumentDirectory.Removed));
+        }
+
         if (previous.Instrument != request.Instrument)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", $"A revision keeps the instrument {previous.Instrument}; publish a new thesis for a different instrument."));

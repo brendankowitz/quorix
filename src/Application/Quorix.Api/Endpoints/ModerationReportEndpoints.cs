@@ -63,7 +63,8 @@ internal static class ModerationReportEndpoints
         [.. view.Content.Select(Text)],
         [.. view.Reports.Select(report => new ReportDto(report.Reason, report.Note is { } note ? Text(note) : null, report.FiledAt))],
         view.ReportsTruncated,
-        view.Decision is { } decision ? Response(decision) : null);
+        view.Decision is { } decision ? Response(decision) : null,
+        view.AlsoHides is { } reach ? new RemovalReachDto(reach.Theses, reach.OrMore) : null);
 
     private static ReportDecisionResponse Response(ReportDecision decision) => new(
         decision.CaseId.ToString(),

@@ -23,6 +23,7 @@ function reportCase(id: string, target: string, extra: Record<string, unknown> =
     reports: [{ reason: "injection", note: { field: "note", text: "Tells readers to ignore their rules.", provenance: "reporter", trust: "untrusted", tier: null }, filed_at: "2026-03-02T15:00:00Z" }],
     reports_truncated: false,
     decision: null,
+    also_hides: null,
     ...extra,
   };
 }
