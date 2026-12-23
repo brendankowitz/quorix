@@ -535,6 +535,7 @@ public sealed class EnforcementListViewTests
     [Fact]
     public async Task GivenManyRowsAddedToAShownWeek_WhenAppealsAreCounted_ThenTheyUseNoReadsAndTheCountStays()
     {
+        // Arrange: as many as one request reads of a week, so more than it may look up to count.
         using TestHost host = new();
         for (int i = 0; i < 3; i++)
         {
@@ -542,7 +543,7 @@ public sealed class EnforcementListViewTests
         }
 
         NextWeek(host);
-        for (int i = 0; i <= GetEnforcementViewHandler.MaxCountingReads; i++)
+        for (int i = 3; i < GetEnforcementViewHandler.MaxWeekRows; i++)
         {
             await PlaceAsync(host, SanctionStep.Notice, minute: 2_000 + i, week: FirstWeek, inTime: true);
         }
