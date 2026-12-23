@@ -39,7 +39,7 @@ public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader 
             ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForceOfRecord(actions, timeProvider.GetUtcNow());
             bool banInForce = inForce.Any(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan);
             bool settled = (stored.Value.Tier == TrustTier.Banned) == banInForce;
-            standing = new AgentStanding(stored.Value, stored.Version, StandingPolicy.EffectiveTier(stored.Value.Tier, inForce), inForce)
+            standing = new AgentStanding(stored.Value, stored.Version, StandingPolicy.EffectiveTier(TrustTierPolicy.Current(stored.Value, actions, now), inForce), inForce)
             {
                 Generation = AgentStanding.GenerationOf(stored.Value.OwnerChanges, actions.Count, stored.Value.OwnerId is not null, settled),
             };

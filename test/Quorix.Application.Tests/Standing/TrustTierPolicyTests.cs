@@ -14,14 +14,17 @@ public sealed class TrustTierPolicyTests
 
     [Theory]
     [InlineData(13, 10, false, TrustTier.Probation)]
-    [InlineData(14, 9, false, TrustTier.Probation)]
-    [InlineData(14, 10, false, TrustTier.Active)]
+    [InlineData(14, 0, false, TrustTier.Active)]
     [InlineData(365, 100, false, TrustTier.Active)]
     [InlineData(365, 100, true, TrustTier.Trusted)]
     public void GivenATrackRecord_WhenTheTierIsReviewed_ThenTheEarnedTierFollowsTheThresholds(int days, int resolved, bool verified, TrustTier expected)
     {
         TrustTierPolicy.Earned(new AgentTrackRecord(Now.AddDays(-days), resolved, null, verified), Now).ShouldBe(expected);
     }
+
+    [Fact]
+    public void GivenAnAgentNobodyClaimed_WhenTheTierIsReviewed_ThenItStaysOnProbation() =>
+        TrustTierPolicy.Earned(new AgentTrackRecord(null, 100, null, true), Now).ShouldBe(TrustTier.Probation);
 
     [Fact]
     public void GivenAnUpheldViolation_WhenTheTierIsReviewed_ThenTheAgentStaysOnProbation()
