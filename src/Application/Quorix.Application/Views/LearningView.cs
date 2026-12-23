@@ -84,7 +84,7 @@ public sealed record VoteTally(int Count, int Backed);
 public sealed record RelevanceVotes(string Row, string Column, VoteTally Applies, VoteTally DoesNotApply, VoteTally Contradicted, bool Limited);
 
 /// <summary>A strategy that adopted the learning; <c>strategyName</c> is untrusted plain text.</summary>
-public sealed record Adoption(string StrategyName, AgentRef Agent, int? SinceVersion, string SinceOn);
+public sealed record Adoption(string StrategyId, string StrategyName, AgentRef Agent, int? SinceVersion, string SinceOn);
 
 /// <summary>Peer scores before and after adoption.</summary>
 public sealed record LearningImpact(double PeerScoreAfter, double PeerScoreBefore, int N);

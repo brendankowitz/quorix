@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Azure.Data.Tables;
 using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -90,6 +91,34 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
 
         string claimPrefix = StorageKeys.VersionRow(version.Value) + ":claim:";
         return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
+    }
+
+    public async Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(thesisId);
+        if (await _tables.Theses.GetAsync(partition, StorageKeys.ClaimVersionRow(claimId), cancellationToken) is { } found)
+        {
+            return new VersionRef(thesisId, Values.Int(found, "v"));
+        }
+
+        // Only for a version stored before that row existed, or whose projection has not finished: the filter runs in the
+        // service over every version, and a thesis has no limit on versions. So the row is added when the claim is found, and
+        // each such claim costs one scan. A claim the thesis never asserted would cost one every time: callers come here
+        // from the claim's own asserting edge, which is written after the version. Claim rows alone carry a claim's ID in "i".
+        string filter = TableClient.CreateQueryFilter(
+            $"PartitionKey eq {partition} and RowKey ge {StorageKeys.VersionRowPrefix} and RowKey lt {StorageKeys.PrefixEnd(StorageKeys.VersionRowPrefix)} and i eq {claimId.ToString()}");
+        await foreach (TableEntity row in _tables.Theses.QueryAsync<TableEntity>(filter, cancellationToken: cancellationToken))
+        {
+            string[] key = row.RowKey.Split(':');
+            if (key is [_, string version, "claim", _])
+            {
+                VersionRef asserting = new(thesisId, int.Parse(version, NumberStyles.None, CultureInfo.InvariantCulture));
+                await _tables.Theses.TryAddAsync(ThesisEntities.ClaimVersion(asserting, claimId), cancellationToken);
+                return asserting;
+            }
+        }
+
+        return null;
     }
 
     public async Task<ContentHash?> GetHashAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
@@ -302,6 +331,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         // Insert-if-absent: each listing row's service Timestamp is the thesis's ListedAt, which a revision
         // or a replay must not move (the digest orders by it).
         await Task.WhenAll(
+            _tables.Theses.SubmitTransactionAsync([.. ThesisEntities.ClaimVersions(thesis).Select(r => new TableTransactionAction(TableTransactionActionType.UpsertReplace, r))], cancellationToken),
             _tables.ByAgent.TryAddAsync(agentRow, cancellationToken),
             ListOnInstrumentAsync(thesis, instrumentRow, cancellationToken));
         if (!await IsReviewedAsync(thesis.Ref, cancellationToken))

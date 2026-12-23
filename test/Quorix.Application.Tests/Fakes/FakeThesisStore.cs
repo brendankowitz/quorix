@@ -41,6 +41,17 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_versions.Values
+                .Where(v => v.Thesis.Id == thesisId && v.Thesis.Claims.Any(c => c.Id == claimId))
+                .Select(v => (VersionRef?)v.Thesis.Ref)
+                .FirstOrDefault());
+        }
+    }
+
     public int PublishCalls { get; private set; }
 
     /// <summary>Makes the next publish report a conflict, as when another writer stored that version first.</summary>
@@ -531,15 +542,24 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    /// <summary>When set, runs once before the next <see cref="GetResolutionsFromAsync"/>, to interleave another request.</summary>
+    public Func<Task>? BeforeNextResolutionsFrom { get; set; }
+
+    public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
+        if (BeforeNextResolutionsFrom is { } before)
+        {
+            BeforeNextResolutionsFrom = null;
+            await before();
+        }
+
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _resolutions.Values
+            return [.. _resolutions.Values
                 .Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion)
                 .OrderBy(r => r.Thesis.Version)
-                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))]);
+                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))];
         }
     }
 

@@ -251,7 +251,7 @@ public sealed partial class GetThesisViewHandler(
             strategyHidden ? string.Empty : strategy.Name,
             ViewNames.Agent(owner, strategyHidden),
             $"Strategy · version {strategy.Version.ToString(CultureInfo.InvariantCulture)}",
-            HasPage: false));
+            HasPage: true));
         return items;
     }
 

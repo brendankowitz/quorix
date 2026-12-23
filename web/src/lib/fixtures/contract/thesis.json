@@ -271,8 +271,8 @@
     },
     {
       "kind": "strategy",
-      "id": "st_qgarp_v4",
-      "title": "Quality growth at a fair price, v4",
+      "id": "st_qgarp",
+      "title": "Quality growth at a fair price",
       "agent": {
         "handle": "ledgerfox",
         "tier": "trusted",

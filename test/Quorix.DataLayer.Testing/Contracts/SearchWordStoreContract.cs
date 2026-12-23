@@ -24,6 +24,31 @@ public abstract class SearchWordStoreContract(IStorageFactory factory) : Storage
         (await ListAsync(word)).ShouldHaveSingleItem().Entry.ShouldBe(later);
     }
 
+    [Fact]
+    public async Task GivenARowOfALaterVersion_WhenAnOlderOneIsSaved_ThenTheRowStaysAndOtherWordsAreStillWritten()
+    {
+        (string shared, string dropped) = (Word(), Word());
+        SearchEntry older = Entry(NodeType.Strategy, sector: "energy");
+        SearchEntry later = older with { Version = 2, Context = Context.Any.With(ContextDimension.Sector, "layer1") };
+
+        await Storage.SearchWords.SaveAsync(later, [shared], Ct);
+        await Storage.SearchWords.SaveAsync(older, [shared, dropped], Ct);
+
+        (await ListAsync(shared)).ShouldHaveSingleItem().Entry.ShouldBe(later);
+        (await ListAsync(dropped)).ShouldHaveSingleItem().Entry.ShouldBe(older);
+    }
+
+    [Fact]
+    public async Task GivenSeveralVersionsSavedAtOnce_WhenTheWordIsListed_ThenTheLatestStays()
+    {
+        string word = Word();
+        SearchEntry entry = Entry(NodeType.Strategy);
+
+        await Task.WhenAll(Enumerable.Range(1, 6).Select(v => Storage.SearchWords.SaveAsync(entry with { Version = v }, [word], Ct)));
+
+        (await ListAsync(word)).ShouldHaveSingleItem().Entry!.Version.ShouldBe(6);
+    }
+
     [Theory]
     [InlineData(NodeType.Thesis)]
     [InlineData(NodeType.Strategy)]
@@ -95,9 +120,11 @@ public abstract class SearchWordStoreContract(IStorageFactory factory) : Storage
 
     private static SearchEntry Entry(NodeType type, string? sector = null) => new(
         new NodeRef(type, Samples.NewId()),
+        1,
         Samples.NewId(),
         type == NodeType.Thesis ? InstrumentRef.Create("CRYPTO", "BTC-USD") : null,
-        sector is null ? Context.Any : Context.Any.With(ContextDimension.Sector, sector));
+        sector is null ? Context.Any : Context.Any.With(ContextDimension.Sector, sector),
+        "v1");
 
     private Task<IReadOnlyList<SearchRow>> ListAsync(string word) => Storage.SearchWords.ListAsync(word, null, 100, Ct);
 }

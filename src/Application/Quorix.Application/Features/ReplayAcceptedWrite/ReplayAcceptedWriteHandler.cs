@@ -127,9 +127,10 @@ public sealed partial class ReplayAcceptedWriteHandler(
 
         await node.Project(cancellationToken);
         await log.AppendAsync(message.Node, message.Version, message.Hash, message.AcceptedAt, cancellationToken);
-        if (request.Requeue && SearchIndexer.Indexes(message.Node.Type))
+        if (request.Requeue && SearchIndexer.Indexes(message.Node.Type) && !await search.IndexAsync(message.Node, cancellationToken))
         {
-            await search.IndexAsync(message.Node, cancellationToken);
+            // This version is stored and the item's latest is not: leave the message, so that a repair is followed by indexing.
+            return QxResult.Failure<ReplayOutcome>(QxError.DataIntegrity($"The latest version of {message.Node} is not stored, so it cannot be indexed; operators must investigate."));
         }
 
         return QxResult.Success(ReplayOutcome.Completed);
