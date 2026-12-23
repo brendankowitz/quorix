@@ -207,4 +207,13 @@ internal sealed class FakeReportStore : IReportStore
 
     public Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken) =>
         Task.FromResult(new Page<ContentReport>([.. All.Where(r => r.Target == target).Reverse()], null));
+
+    public Task<Page<ContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        // The token is the number of reports already returned, so a rebuild can be followed across runs.
+        int skip = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        IReadOnlyList<ContentReport> all = All;
+        int next = Math.Min(all.Count, skip + limit);
+        return Task.FromResult(new Page<ContentReport>([.. all.Skip(skip).Take(limit)], next < all.Count ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
+    }
 }

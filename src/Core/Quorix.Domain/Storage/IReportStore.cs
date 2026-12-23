@@ -13,4 +13,10 @@ public interface IReportStore
 
     /// <summary>Reports against a target, newest first.</summary>
     Task<Page<ContentReport>> ListAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One page of every stored report, in no set order, for the moderation-queue rebuild. A page may be empty
+    /// while a token is still returned. Not used by a request.
+    /// </summary>
+    Task<Page<ContentReport>> ListAllAsync(int limit, string? continuationToken, CancellationToken cancellationToken);
 }

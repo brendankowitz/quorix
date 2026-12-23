@@ -3,6 +3,7 @@
 
 using CsCheck;
 using Quorix.Application.Standing;
+using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 
 namespace Quorix.Application.Tests.Standing;
@@ -26,6 +27,26 @@ public sealed class TrustTierPolicyTests
     public void GivenAnUpheldViolation_WhenTheTierIsReviewed_ThenTheAgentStaysOnProbation()
     {
         TrustTierPolicy.Earned(new AgentTrackRecord(Now.AddDays(-30), 50, Now.AddDays(-1), false), Now).ShouldBe(TrustTier.Probation);
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.Notice, DecisionMaker.Human, false)]
+    [InlineData(SanctionStep.WeightRemoved, DecisionMaker.Automated, false)]
+    [InlineData(SanctionStep.WeightRemoved, DecisionMaker.Human, true)]
+    [InlineData(SanctionStep.ContentQuarantine, DecisionMaker.Automated, false)]
+    [InlineData(SanctionStep.ContentQuarantine, DecisionMaker.Human, true)]
+    [InlineData(SanctionStep.RateRestriction, DecisionMaker.Automated, true)]
+    [InlineData(SanctionStep.Suspension, DecisionMaker.Automated, true)]
+    [InlineData(SanctionStep.AgentBan, DecisionMaker.Human, true)]
+    [InlineData(SanctionStep.OwnerBan, DecisionMaker.Human, true)]
+    [InlineData(SanctionStep.ContentRemoval, DecisionMaker.Human, false)]
+    public void GivenAnActionOfEachStep_WhenAskedWhetherItIsAnUpheldViolation_ThenARemovalOfOneNodeNeverIs(SanctionStep step, DecisionMaker by, bool expected)
+    {
+        // A removal takes one node down; it does not change its author's tier (the warning that goes with it is a notice).
+        NodeRef subject = new(NodeType.Agent, TestHost.NewId());
+        EnforcementAction action = new(TestHost.NewId(), subject, step, "test_reason", [subject], by, [], Now, null, AppealState.None, null);
+
+        TrustTierPolicy.IsUpheldViolation(action).ShouldBe(expected);
     }
 
     [Fact]
