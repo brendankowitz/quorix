@@ -337,21 +337,39 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         NodeRef subject = new(NodeType.Agent, Samples.NewId());
         EnforcementAction appealed = Samples.Enforcement(subject) with { Appeal = AppealState.Requested };
         await storage.Enforcement.AppendAsync(appealed, Ct);
-        EnforcementAction upheld = appealed with { Id = Samples.NewId(), Supersedes = appealed.Id, Appeal = AppealState.Upheld, DecidedBy = DecisionMaker.Human, ReviewerIds = [Samples.NewId()] };
+        QxId lastWeek = QxId.Create(DateTimeOffset.UtcNow.AddDays(-7).ToUnixTimeMilliseconds(), 1, 1);
+        EnforcementAction upheld = appealed with { Id = lastWeek, Supersedes = appealed.Id, Appeal = AppealState.Upheld, DecidedBy = DecisionMaker.Human, ReviewerIds = [Samples.NewId()] };
         await storage.Enforcement.AppendSuccessorAsync(upheld, Ct);
         await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(new NodeRef(NodeType.EnforcementAction, upheld.Id)), StorageKeys.Head, ETag.All, Ct);
         await fixture.Tables.Enforcement.DeleteEntityAsync(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), ETag.All, Ct);
-
-        DateTimeOffset crashed = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single().RecordedAt;
-        await Task.Delay(20, Ct);
 
         // Act
         EnforcementAction winner = (await storage.Enforcement.AppendSuccessorAsync(upheld with { Id = Samples.NewId(), Appeal = AppealState.Overturned }, Ct)).Winner;
 
         // Assert
         winner.ShouldBeEquivalentJson(upheld);
-        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.Select(a => a.Id).ShouldBe([upheld.Id, appealed.Id]);
-        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items[0].RecordedAt.ShouldBeGreaterThan(crashed, "it is dated by the call that completed it");
+        (await storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.Select(a => a.Id).ShouldBe([upheld.Id, appealed.Id], ignoreOrder: true);
+        TableEntity row = await fixture.Tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(subject), StorageKeys.EnforcementRow(upheld.Id), cancellationToken: Ct);
+        DateTimeOffset recorded = (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.Single(r => r.Action.Id == upheld.Id).RecordedAt;
+        recorded.ShouldBe(row.Timestamp!.Value, "storage dates it when the retry completes it");
+        recorded.ShouldBeGreaterThan(lastWeek.Timestamp.AddDays(6), "not by its ID, which is a week older");
+    }
+
+    [Fact]
+    public async Task GivenAnInsertThatStorageCompletesLate_WhenTheHistoryIsRead_ThenTheActionIsDatedByStorageAndNotByTheCall()
+    {
+        // Arrange: the request waits on its way to the table, as one does that starts just before a week ends.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        TimeSpan delay = TimeSpan.FromMilliseconds(600);
+        (TableServiceClient slow, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.Enforcement, () => Thread.Sleep(delay));
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        DateTimeOffset called = DateTimeOffset.UtcNow;
+
+        // Act: the anchor and the history row are one request each.
+        await new AzureEnforcementStore(new StorageTables(slow, fixture.Prefix)).AppendAsync(Samples.Enforcement(subject), Ct);
+
+        // Assert
+        (await storage.Enforcement.ListRecordedAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().RecordedAt.ShouldBeGreaterThanOrEqualTo(called + (2 * delay));
     }
 
     [Fact]

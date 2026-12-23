@@ -14,13 +14,15 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <see cref="IEnforcementStore"/> over the <c>Enforcement</c> table. Each action is first inserted under
 /// its own reference (<c>ea_{id}</c>/<c>head</c>), which makes it unique by ID; then it is listed under its
 /// subject with a reverse-time row key, newest first. A replay adds a missing list row and repairs one that
-/// differs, but never moves the time it was first listed (<c>lt</c>). A successor is first reserved, whole, in the superseded
+/// differs, but never moves the time it was first listed (<see cref="ToRecorded"/>). A successor is first reserved, whole, in the superseded
 /// action's partition (<c>ea_{id}</c>/<c>successor</c>) with an insert that fails if the row exists, so one successor wins per action.
 /// </summary>
-public sealed class AzureEnforcementStore(StorageTables tables, TimeProvider? timeProvider = null) : IEnforcementStore
+public sealed class AzureEnforcementStore(StorageTables tables) : IEnforcementStore
 {
+    // On a row whose service Timestamp is that of its first insert, until a repair moves that time to "lt".
+    private const string InsertedOnce = "io";
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
-    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     public async Task<WriteOutcome> AppendAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
@@ -85,17 +87,18 @@ public sealed class AzureEnforcementStore(StorageTables tables, TimeProvider? ti
             page.ContinuationToken);
     }
 
-    // "lt" is when this row was first written, by this process's clock. A row without it was written by an earlier build,
-    // which replaced rows on every replay: its service time tells nothing, so it counts from when it was decided.
+    // The service dates the insert itself, so a call that runs past the end of a week cannot date its row before it. A row
+    // with neither property was written by an earlier build, which replaced rows on every replay: its service time tells
+    // nothing, so it counts from when it was decided.
     private static RecordedEnforcementAction ToRecorded(TableEntity row)
     {
         EnforcementAction action = GraphEntities.ToEnforcement(row);
-        return new RecordedEnforcementAction(action, Values.OptionalTime(row, "lt") ?? action.Id.Timestamp);
+        return new RecordedEnforcementAction(action, row.ContainsKey("lt") || row.ContainsKey(InsertedOnce) ? Values.ListedAt(row) : action.Id.Timestamp);
     }
 
     private async Task ListOnceAsync(TableEntity listed, CancellationToken cancellationToken)
     {
-        listed["lt"] = Values.Ticks(_time.GetUtcNow());
+        listed[InsertedOnce] = true;
         if (await _tables.Enforcement.TryAddAsync(listed, cancellationToken) is not null)
         {
             return;
@@ -103,17 +106,22 @@ public sealed class AzureEnforcementStore(StorageTables tables, TimeProvider? ti
 
         TableEntity stored = await _tables.Enforcement.GetAsync(listed.PartitionKey, listed.RowKey, cancellationToken)
             ?? throw new InvalidOperationException($"{listed.PartitionKey}/{listed.RowKey} reported as existing but cannot be read.");
-        if (stored.TryGetValue("lt", out object? first))
+        listed.Remove(InsertedOnce);
+        foreach (string property in new[] { "lt", InsertedOnce })
         {
-            listed["lt"] = first;
-        }
-        else
-        {
-            listed.Remove("lt");
+            if (stored.TryGetValue(property, out object? kept))
+            {
+                listed[property] = kept;
+            }
         }
 
         if (!TableOperations.SameContent(stored, listed))
         {
+            if (listed.Remove(InsertedOnce))
+            {
+                listed["lt"] = Values.Ticks(Values.ListedAt(stored));
+            }
+
             await _tables.Enforcement.UpsertEntityAsync(listed, TableUpdateMode.Replace, cancellationToken);
         }
     }
