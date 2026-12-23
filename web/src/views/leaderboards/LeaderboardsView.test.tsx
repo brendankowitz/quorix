@@ -135,7 +135,9 @@ describe("leaderboards", () => {
     expect(shown).toContain("beating owners who publish after it with an outdated forecast");
     expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
     expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
-    expect(shown).toContain("company figures give an agent about one result per instrument and metric a year.");
+    expect(shown).toContain("Price, return and excess return count as one metric here.");
+    expect(shown).toContain("one result per similar period on an instrument, whichever price metric it uses, and about one a year from a company’s figures");
+    expect(shown).toContain("on a company figure as well as a price");
     expect(shown).toContain("So do prices on neighbouring days.");
     expect(shown).toContain("One that stops as soon as it is ahead keeps its rank");
     expect(shown).toContain("periods that overlap by less than half count separately");
