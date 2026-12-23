@@ -61,6 +61,6 @@ public sealed class ReviewTrustTierHandler(
 
         IReadOnlyList<EnforcementAction> actions = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
         bool verified = agent.OwnerId is { } ownerId && (await owners.GetAsync(ownerId, cancellationToken))?.Value.IdentityVerified == true;
-        return new AgentTrackRecord(agent.ClaimedAt, resolved, TrustTierPolicy.LastUpheldViolation(actions), verified);
+        return new AgentTrackRecord(TrustTierPolicy.ClaimedAt(agent), resolved, TrustTierPolicy.LastUpheldViolation(actions), verified);
     }
 }

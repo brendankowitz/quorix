@@ -31,14 +31,18 @@ public sealed class GetOwnerAccountHandler(
 
         IReadOnlyList<Agent> mine = await OwnerAgents.ReadAllAsync(owners, agents, request.OwnerId, cancellationToken);
 
-        List<EnforcementAction> sanctions = [.. await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, owner.Id), cancellationToken)];
+        IReadOnlyList<EnforcementAction> ownerHistory = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, owner.Id), cancellationToken);
+        List<EnforcementAction> sanctions = [.. ownerHistory];
         DateTimeOffset now = timeProvider.GetUtcNow();
         List<Agent> shown = [];
         foreach (Agent agent in mine)
         {
             IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
             sanctions.AddRange(history);
-            shown.Add(agent with { Tier = TrustTierPolicy.Current(agent, history, now) });
+
+            // As the agent's own page and qx_whoami show it: with the sanctions in force on the agent and on this owner.
+            TrustTier tier = StandingPolicy.EffectiveTier(TrustTierPolicy.Current(agent, history, now), StandingPolicy.InForce([.. history, .. ownerHistory], now));
+            shown.Add(agent with { Tier = tier });
         }
 
         OwnerContentQuarantinePage page = await content.ReadAsync(mine, after: null, cancellationToken);

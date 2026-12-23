@@ -69,10 +69,20 @@ public static class TrustTierPolicy
         ArgumentNullException.ThrowIfNull(agent);
         ArgumentNullException.ThrowIfNull(history);
         return agent.Tier == TrustTier.Probation
-            && now - agent.ClaimedAt >= ProbationPeriod
+            && now - ClaimedAt(agent) >= ProbationPeriod
             && LastUpheldViolation(history.Where(a => a.Subject == new NodeRef(NodeType.Agent, agent.Id))) is null
             ? TrustTier.Active
             : agent.Tier;
+    }
+
+    /// <summary>
+    /// When probation started: the claim, or for an owned agent whose claim time was not recorded its creation, as its
+    /// profile shows. Null while nobody owns the agent.
+    /// </summary>
+    public static DateTimeOffset? ClaimedAt(Agent agent)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        return agent.OwnerId is null ? null : agent.ClaimedAt ?? agent.CreatedAt;
     }
 
     /// <summary>When the most recent upheld violation in one subject's history started, or null when there is none.</summary>

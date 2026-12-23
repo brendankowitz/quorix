@@ -74,6 +74,7 @@ public sealed class ProbationTests
 
         // Assert
         (await StandingAsync(host, agentId)).EffectiveTier.ShouldBe(TrustTier.Suspended);
+        (await host.SendAsync(new GetOwnerAccount(ownerId))).Value.Agents.ShouldHaveSingleItem().Tier.ShouldBe(TrustTier.Suspended);
     }
 
     [Fact]
@@ -91,6 +92,25 @@ public sealed class ProbationTests
         // Assert
         (await StandingAsync(host, agentId)).EffectiveTier.ShouldBe(TrustTier.Probation);
         (await host.SendAsync(new ReviewTrustTier(agentId))).Value.After.ShouldBe(TrustTier.Probation);
+    }
+
+    [Theory]
+    [InlineData(TrustTier.Probation)]
+    [InlineData(TrustTier.Active)]
+    public async Task GivenAnOwnedAgentWithoutAClaimTime_WhenItIsOldEnough_ThenItIsActiveAndStaysSo(TrustTier stored)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await SeedAsync(host);
+        Versioned<Agent> agent = (await host.Agents.GetAsync(agentId, Ct))!;
+        await host.Agents.UpdateAsync(agent.Value with { Tier = stored, ClaimedAt = null, CreatedAt = host.Time.GetUtcNow() }, agent.Version, Ct);
+
+        // Act
+        host.Time.Advance(TrustTierPolicy.ProbationPeriod);
+
+        // Assert
+        (await StandingAsync(host, agentId)).EffectiveTier.ShouldBe(TrustTier.Active);
+        (await host.SendAsync(new ReviewTrustTier(agentId))).Value.After.ShouldBe(TrustTier.Active);
     }
 
     // On probation, claimed at the host's present moment.
