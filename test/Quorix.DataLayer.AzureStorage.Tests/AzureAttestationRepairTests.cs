@@ -223,6 +223,27 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         (reported, corrected, withdrawn).ShouldBe((AttestationWrite.AlreadyExists, AttestationWrite.AlreadyExists, AttestationWrite.AlreadyExists));
     }
 
+    [Fact]
+    public async Task GivenABanDecidedBeforeTheReportWhoseStateWasLost_WhenTheReportArrives_ThenItIsRefusedUntilTheRecountAndNeverCounts()
+    {
+        // Arrange: the claim is listed for the agent, which is banned at generation 2 before its report lands.
+        AzureAttestationStore store = new(fixture.Tables);
+        Attestation other = await ReportedAsync(store);
+        Attestation late = other with { AgentId = Samples.NewId(), OwnerId = Samples.NewId() };
+        await store.DecideAsync(late.ClaimId, late.AgentId, false, 2, Ct);
+        await DamageAsync(late, "state lost");
+
+        // Act: the report was decided at the standing before the ban.
+        await Should.ThrowAsync<DamagedAttestationsException>(() => store.TryAddAsync(late, true, 1, Ct));
+        bool recounted = await store.RecountAsync(late.ClaimId, (_, _, _) => Task.FromResult((false, 2L)), Ct);
+        AttestationWrite written = await store.TryAddAsync(late, true, 1, Ct);
+
+        // Assert
+        recounted.ShouldBeTrue();
+        written.ShouldBe(AttestationWrite.Written);
+        (await store.GetCountsAsync(late.ClaimId, Ct)).ShouldBe(new AttestationCounts(1, 0, 2, false));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

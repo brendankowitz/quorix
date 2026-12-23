@@ -17,7 +17,8 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 /// <see cref="IAttestationStore"/> over <c>Attestations</c>, one partition per claim, and <c>AttestationsByAgent</c>.
 /// History rows are insert-only and sort by agent (<c>{agent}</c>, <c>{agent}:c:{n}</c>, <c>{agent}:w</c>). <c>closed</c>,
 /// after every ID, is insert-only too: it stands for an official result, and its presence closes the claim. Derived rows
-/// start with <c>~</c>: an attester's state <c>~s:{agent}</c>, an owner's tally <c>~o:{owner}</c> and the counts <c>~n</c>,
+/// start with <c>~</c>: an attester's state <c>~s:{agent}</c>, <c>~d:{agent}</c> when that was first stored before any
+/// report (no history would show that it was lost), an owner's tally <c>~o:{owner}</c> and the counts <c>~n</c>,
 /// with a copy of the closure. A change to what counts, or the closure, is one transaction conditional on the state,
 /// tally and counts rows it read, so no write makes a derived row wrong. Only damage from outside can, and no write heals
 /// it: one that finds the rows it read contradicting each other or the agent's history changes nothing and throws
@@ -30,6 +31,7 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private const string CountsRow = "~n";
     private const string StatePrefix = "~s:";
     private const string OwnerPrefix = "~o:";
+    private const string DecidedPrefix = "~d:";
     private const string ClosedRow = "closed";
     private const string FirstAgent = "0";
     private const string WithdrawalSuffix = ":w";
@@ -200,7 +202,8 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         Dictionary<string, TableEntity> stateRows = (await Claims.QueryPrefixAsync(partition, StatePrefix, cancellationToken)).ToDictionary(r => r.RowKey, StringComparer.Ordinal);
         Dictionary<string, Reported> reports = await ReportedAsync(partition, cancellationToken);
         Dictionary<string, AttesterState> states = new(StringComparer.Ordinal);
-        foreach (string key in stateRows.Keys.Union(reports.Keys, StringComparer.Ordinal))
+        IEnumerable<string> decidedFirst = (await Claims.QueryPrefixAsync(partition, DecidedPrefix, cancellationToken)).Select(r => StatePrefix + r.RowKey[DecidedPrefix.Length..]);
+        foreach (string key in stateRows.Keys.Union(reports.Keys, StringComparer.Ordinal).Union(decidedFirst, StringComparer.Ordinal))
         {
             Reported? report = reports.GetValueOrDefault(key);
             (bool counted, long generation) = Values.TryRead(stateRows.GetValueOrDefault(key), r => (Values.Bool(r, "c"), Values.Long(r, "g")), out (bool, long) kept)
@@ -332,7 +335,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     private async Task<Submission> SubmitAsync(Derived read, Change change, CancellationToken cancellationToken)
     {
         // The first report of a claim makes the counts row, so without one there must be no other report either.
-        if (!read.Agrees || (change.NewReport && read.CountsRow is null && await HasReportsAsync(read.Partition, cancellationToken)))
+        // Nor may a decision have been stored for the agent when its state is not there.
+        if (!read.Agrees
+            || (change.NewReport && read.CountsRow is null && await HasReportsAsync(read.Partition, cancellationToken))
+            || (change.NewReport && read.StateRow is null && await Claims.GetAsync(read.Partition, DecidedPrefix + read.AgentId, cancellationToken) is not null))
         {
             return Submission.Contradiction;
         }
@@ -344,6 +350,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         if (change.History is not null)
         {
             actions.Add(new TableTransactionAction(TableTransactionActionType.Add, change.History));
+        }
+        else if (read.StateRow is null && read.History is null)
+        {
+            actions.Add(new TableTransactionAction(TableTransactionActionType.UpsertReplace, new TableEntity(read.Partition, DecidedPrefix + read.AgentId)));
         }
 
         AttestationStance? from = read.State?.Side;
