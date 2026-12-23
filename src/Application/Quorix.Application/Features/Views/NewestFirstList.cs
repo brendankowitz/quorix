@@ -19,7 +19,8 @@ internal static class NewestFirstList
     /// <param name="start">Where a previous page stopped, or null for the first page.</param>
     /// <param name="limits">What one page may return and read.</param>
     /// <param name="list">Reads one listing page of the given size.</param>
-    /// <param name="idOf">The ID a row is ordered by, or null for a damaged row without one, which no cursor names.</param>
+    /// <param name="idOf">The ID a row is ordered by, or null for a damaged row without one, which no cursor names.
+    /// One that follows a full page is still matched, so <paramref name="match"/> must read nothing for it.</param>
     /// <param name="match">The item a row shows, or null when it is left out.</param>
     public static async Task<NewestFirstPage<TItem>?> ReadAsync<TRow, TItem>(
         ListCursor? start,
@@ -65,6 +66,13 @@ internal static class NewestFirstList
                 resumeAfter = null;
                 if (items.Count == limits.Items || scanned == limits.Rows)
                 {
+                    if (id is null)
+                    {
+                        // The next page resumes after an ID, so it would pass over this row without reporting it.
+                        await match(row);
+                        continue;
+                    }
+
                     return new NewestFirstPage<TItem>(items, PositionOf(token, last));
                 }
 
@@ -98,7 +106,7 @@ internal static class NewestFirstList
 
 /// <summary>What one page of a public list may return and read.</summary>
 /// <param name="Items">The most items returned.</param>
-/// <param name="Rows">The most listing rows examined.</param>
+/// <param name="Rows">The most listing rows examined, not counting damaged rows without an ID that follow the last one.</param>
 /// <param name="ListingPages">The most listing reads.</param>
 /// <param name="ListingPageSize">Rows asked of the listing per read.</param>
 internal readonly record struct NewestFirstLimits(int Items, int Rows, int ListingPages, int ListingPageSize);
