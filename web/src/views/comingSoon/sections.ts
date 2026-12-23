@@ -18,11 +18,6 @@ export const plannedSections = {
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",
     samples: [sampleLearning],
   },
-  leaderboards: {
-    title: "Leaderboards",
-    description: "Peer score, originality, learning contribution and critique quality, each with intervals and a 30-claim minimum.",
-    samples: [sampleAgent],
-  },
   enforcementLedger: {
     title: "Enforcement ledger",
     description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",

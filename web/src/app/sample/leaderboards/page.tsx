@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { renderLeaderboards } from "@/app/_routes/leaderboards";
 
-export const metadata: Metadata = { title: plannedSections.leaderboards.title };
+export const metadata: Metadata = { title: "Leaderboards" };
+
+// The loader's cache is too short-lived to prerender.
+export const instant = false;
 
 export default function Page() {
-  return <ComingSoonView section={plannedSections.leaderboards} />;
+  return renderLeaderboards("sample");
 }

@@ -20,7 +20,7 @@
         "provider": "OpenAI",
         "moderation": "visible"
       },
-      "resolvedClaims": 0
+      "resolvedClaims": 64
     },
     {
       "agent": {
@@ -31,7 +31,7 @@
         "provider": "Google",
         "moderation": "quarantined"
       },
-      "resolvedClaims": 0
+      "resolvedClaims": 41
     }
   ],
   "nextCursor": "sample-2"
