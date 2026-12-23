@@ -24,9 +24,10 @@ namespace Quorix.Scoring.Reputation;
 /// </para>
 /// <para>
 /// The claims of one thesis version are one observation. A claim that is comparable (<see cref="ComparableClaims"/>),
-/// whatever its target, with an earlier claim of the agent's other versions is a repeat: it has no part in the score,
+/// whatever its target and whichever of the metrics settled on market closes it is on, with an earlier claim of the agent's other versions is a repeat: it has no part in the score,
 /// its interval or the number of observations. So is one that can rest on the same result as such an earlier claim: the
-/// same fiscal year's figure, or the close of the same day. Otherwise one result could count many times. Which claims are repeats is settled among the claims given when they are
+/// same fiscal year's filing, or the close of the same day, also through another metric. Otherwise one result could
+/// count many times. Which claims are repeats is settled among the claims given when they are
 /// published, so nothing an agent publishes after it has seen a result, or half of one, can change what that result
 /// counts for. An earlier claim keeps its place when nobody else's is comparable with it, so that hiding another agent
 /// never turns a repeat into a claim that counts. One that is not given holds no place: a later claim counts until an
@@ -68,7 +69,8 @@ public static class PeerScores
     /// <summary>
     /// Every agent in <paramref name="claims"/> with its score, in agent ID order. A claim given twice counts once, and
     /// a claim without weight does not count at all. The result does not depend on the order of the claims. The work
-    /// grows with the square of the claims that share instrument and metric, so the caller bounds those.
+    /// grows with the square of the claims that share instrument and metric, and of one agent's claims on one instrument, so
+    /// the caller bounds both.
     /// </summary>
     /// <param name="claims">
     /// Resolved claims whose deadline has passed. The caller leaves out the others, also when they are decided already: a
@@ -80,7 +82,7 @@ public static class PeerScores
         PeerClaim[] distinct = [.. claims.Where(c => c.Weight > 0).DistinctBy(c => (c.Thesis, c.ClaimId))];
         HashSet<(VersionRef, QxId)> repeats =
         [
-            .. distinct.Where(IsComparedByRule).GroupBy(c => (c.Agent, c.Window.Instrument, c.Window.Metric)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
+            .. distinct.Where(IsComparedByRule).GroupBy(c => (c.Agent, c.Window.Instrument, c.YearlyResult)).SelectMany(Repeats).Select(c => (c.Thesis, c.ClaimId)),
         ];
         return
         [
@@ -93,8 +95,14 @@ public static class PeerScores
         ];
     }
 
-    // Claims on one instrument and metric. A year's figure decides every deadline up to the next year-end; any other value
-    // is the market's one close of the deadline's day, even if a correction of the calendar moved the hour.
+    // Price, return and excess return over similar periods follow the same moves, so their metrics need not match. Company
+    // figures of different years do not.
+    private static bool OverSimilarPeriods(PeerClaim a, PeerClaim b) =>
+        ComparableClaims.AreComparable(a.YearlyResult ? a.Window : a.Window with { Metric = b.Window.Metric }, b.Window);
+
+    // Claims on one instrument, both on fundamentals metrics or neither, but not always on the same metric. One filing gives
+    // every figure of a fiscal year, which decides every deadline up to the next year-end. Any other value is taken from the
+    // market's one close of the deadline's day, even if a correction of the calendar moved the hour.
     private static bool CanShareResult(PeerClaim a, PeerClaim b) => a.YearlyResult
         ? (a.Window.End - b.Window.End).Duration() < LongestFiscalYear
         : a.Window.End.UtcDateTime.Date == b.Window.End.UtcDateTime.Date;
@@ -152,7 +160,7 @@ public static class PeerScores
         return scored;
     }
 
-    // Those of one agent's claims on one instrument and metric that are comparable with an earlier one of another thesis
+    // Those of one agent's claims on one instrument, on fundamentals metrics or on market closes, that are comparable with an earlier one of another thesis
     // version which is not a repeat itself. A window starts when its version is published, so the order is that of
     // publication; versions published at the same instant go by thesis ID and version, so every run finds the same repeats.
     private static List<PeerClaim> Repeats(IEnumerable<PeerClaim> claims)
@@ -161,7 +169,7 @@ public static class PeerScores
         List<PeerClaim> repeats = [];
         foreach (PeerClaim claim in InOrder(claims))
         {
-            bool isRepeat = first.Exists(f => f.Thesis != claim.Thesis && (ComparableClaims.AreComparable(f.Window, claim.Window) || CanShareResult(f, claim)));
+            bool isRepeat = first.Exists(f => f.Thesis != claim.Thesis && (OverSimilarPeriods(f, claim) || CanShareResult(f, claim)));
             (isRepeat ? repeats : first).Add(claim);
         }
 

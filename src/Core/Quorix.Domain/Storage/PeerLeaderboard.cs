@@ -17,7 +17,7 @@ public sealed record PeerLeaderboard
     /// <summary>The most agents <see cref="MostClaims"/> names.</summary>
     public const int MaxMostClaims = 10;
 
-    /// <exception cref="ArgumentException">There are too many entries, an agent is listed twice, or the totals contradict the lists.</exception>
+    /// <exception cref="ArgumentException">There are too many entries, an agent is listed twice, the entries are not in board order, or the totals contradict the lists.</exception>
     public PeerLeaderboard(
         DateTimeOffset computedAt, int agentsWithClaims, int agentsEligible, ImmutableArray<PeerLeaderboardEntry> entries, ImmutableArray<AgentClaimCount> mostClaims)
     {
@@ -34,6 +34,12 @@ public sealed record PeerLeaderboard
         if (entries.DistinctBy(e => e.AgentId).Count() != entries.Length)
         {
             throw new ArgumentException("A board lists an agent once.", nameof(entries));
+        }
+
+        // An entry out of place would take the rank from those after it.
+        if (!entries.SequenceEqual(entries.OrderByDescending(e => Math.Max(e.Low, 0)).ThenBy(e => e.AgentId)))
+        {
+            throw new ArgumentException("A board lists the entries whose low end is above zero first, by low end, then the others by agent ID.", nameof(entries));
         }
 
         if (mostClaims.DistinctBy(c => c.AgentId).Count() != mostClaims.Length)
