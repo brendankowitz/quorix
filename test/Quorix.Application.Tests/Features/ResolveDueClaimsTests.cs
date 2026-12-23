@@ -1214,18 +1214,14 @@ public sealed class ResolveDueClaimsTests
     }
 
     [Fact]
-    public async Task GivenAProbationAgentWithNineDecidedClaims_WhenTheJobRecordsItsTenth_ThenItsStoredTierIsActiveWithoutARequestedReview()
+    public async Task GivenAnAgentPastProbation_WhenTheJobRecordsAVerdict_ThenItsStoredTierIsActiveWithoutARequestedReview()
     {
-        // Arrange: past the probation period, nine verdicts already counted.
+        // Arrange: past the probation period, no verdict counted yet.
         using TestHost host = new();
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync(TrustTier.Probation);
         VersionRef strategy = await host.SeedStrategyAsync(agentId, ownerId);
         QxResult<WriteReceipt> receipt = await host.SendAsync(new PublishThesis(agentId, Btc, host.Thesis(strategy, TestHost.MetricClaim(new DateOnly(2026, 3, 12)))));
         receipt.IsSuccess.ShouldBeTrue(receipt.Error?.ToString());
-        for (int i = 0; i < Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims - 1; i++)
-        {
-            await host.TrackRecords.ApplyToAgentAsync(agentId, new VersionRef(TestHost.NewId(), 1), TestHost.NewId(), Quorix.Application.Resolutions.ResolutionRecorder.ContributionOf(Verdict.Supported, new Probability(6_000)), Ct);
-        }
 
         host.Prices.Set(Btc, DailyCloses(80m), Deadline.AddDays(5));
         host.Time.SetUtcNow(Deadline.AddDays(5).AddHours(1));
@@ -1235,7 +1231,7 @@ public sealed class ResolveDueClaimsTests
         await RunAsync(host);
 
         // Assert
-        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided.ShouldBe(Quorix.Application.Standing.TrustTierPolicy.ActiveResolvedClaims);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided.ShouldBe(1);
         (await host.Agents.GetAsync(agentId, Ct))!.Value.Tier.ShouldBe(TrustTier.Active);
     }
 

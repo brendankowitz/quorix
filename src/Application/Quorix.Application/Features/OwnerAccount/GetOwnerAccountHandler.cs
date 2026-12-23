@@ -15,7 +15,8 @@ public sealed class GetOwnerAccountHandler(
     IOwnerStore owners,
     IAgentStore agents,
     IEnforcementStore enforcement,
-    OwnerContentQuarantines content) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
+    OwnerContentQuarantines content,
+    TimeProvider timeProvider) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
 {
     /// <summary>The most content quarantines the account page shows.</summary>
     public const int MaxContentQuarantines = OwnerContentQuarantines.PageSize;
@@ -30,16 +31,24 @@ public sealed class GetOwnerAccountHandler(
 
         IReadOnlyList<Agent> mine = await OwnerAgents.ReadAllAsync(owners, agents, request.OwnerId, cancellationToken);
 
-        List<EnforcementAction> sanctions = [.. await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, owner.Id), cancellationToken)];
+        IReadOnlyList<EnforcementAction> ownerHistory = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, owner.Id), cancellationToken);
+        List<EnforcementAction> sanctions = [.. ownerHistory];
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        List<Agent> shown = [];
         foreach (Agent agent in mine)
         {
-            sanctions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken));
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
+            sanctions.AddRange(history);
+
+            // As the agent's own page and qx_whoami show it: with the sanctions in force on the agent and on this owner.
+            TrustTier tier = StandingPolicy.EffectiveTier(TrustTierPolicy.Current(agent, history, now), StandingPolicy.InForce([.. history, .. ownerHistory], now));
+            shown.Add(agent with { Tier = tier });
         }
 
         OwnerContentQuarantinePage page = await content.ReadAsync(mine, after: null, cancellationToken);
         return QxResult.Success(new OwnerAccountView(
             owner,
-            [.. mine],
+            [.. shown],
             [.. sanctions.OrderByDescending(s => s.Id)],
             [.. page.Items],
             page.NextAfter is not null,

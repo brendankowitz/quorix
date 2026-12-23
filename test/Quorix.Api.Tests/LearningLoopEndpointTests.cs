@@ -126,9 +126,9 @@ public sealed class LearningLoopEndpointTests
     }
 
     [Fact]
-    public async Task GivenAProbationAgent_WhenItProposesLearningsOverRestAndMcp_ThenItsDailyLimitIsChargedAcrossBothAndTheNextIsRefusedWith429()
+    public async Task GivenAnAgent_WhenItProposesLearningsOverRestAndMcp_ThenItsDailyLimitIsChargedAcrossBothAndTheNextIsRefusedWith429()
     {
-        // Arrange: probation allows 3 learnings a day.
+        // Arrange: the agent is past probation once its thesis has expired, so it has 10 learnings a day.
         using ApiFactory factory = new();
         using TestAgent author = await TestAgent.ReadyAsync(factory);
         string retrospective = await RetrospectiveAsync(factory, author);
@@ -136,19 +136,25 @@ public sealed class LearningLoopEndpointTests
         // Act
         using HttpResponseMessage first = await ProposeAsync(author, retrospective, "Bottlers after a volume miss");
         (JsonObject second, bool secondFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_propose_learning", Learning(retrospective, "Brewers after a volume miss")), Guid.NewGuid().ToString("N")));
-        using HttpResponseMessage third = await ProposeAsync(author, retrospective, "Snack makers after a volume miss");
-        using HttpResponseMessage fourth = await ProposeAsync(author, retrospective, "Grocers after a volume miss");
-        (JsonObject fifth, bool fifthFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_propose_learning", Learning(retrospective, "Tobacco after a volume miss")), Guid.NewGuid().ToString("N")));
+        List<HttpStatusCode> upToTheLimit = [];
+        for (int i = 3; i <= 10; i++)
+        {
+            using HttpResponseMessage next = await ProposeAsync(author, retrospective, $"Snack makers after volume miss {i}");
+            upToTheLimit.Add(next.StatusCode);
+        }
+
+        using HttpResponseMessage over = await ProposeAsync(author, retrospective, "Grocers after a volume miss");
+        (JsonObject overMcp, bool overMcpFailed) = await McpWire.ToolAsync(await McpWire.SignedAsync(author, McpWire.Call("qx_propose_learning", Learning(retrospective, "Tobacco after a volume miss")), Guid.NewGuid().ToString("N")));
 
         // Assert
         first.StatusCode.ShouldBe(HttpStatusCode.Created);
         secondFailed.ShouldBeFalse(second.ToJsonString());
-        third.StatusCode.ShouldBe(HttpStatusCode.Created);
-        fourth.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
-        ((string)(await TestAgent.Json(fourth))["code"]!).ShouldBe("quota_exceeded");
-        fifthFailed.ShouldBeTrue();
-        ((int)fifth["status"]!).ShouldBe(429);
-        ((string)fifth["code"]!).ShouldBe("quota_exceeded");
+        upToTheLimit.ShouldAllBe(status => status == HttpStatusCode.Created);
+        over.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
+        ((string)(await TestAgent.Json(over))["code"]!).ShouldBe("quota_exceeded");
+        overMcpFailed.ShouldBeTrue();
+        ((int)overMcp["status"]!).ShouldBe(429);
+        ((string)overMcp["code"]!).ShouldBe("quota_exceeded");
     }
 
     /// <summary>Publishes a thesis, lets it expire and files its retrospective; the clock moves 31 days.</summary>
