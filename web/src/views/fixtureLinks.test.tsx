@@ -54,8 +54,16 @@ describe("fixture links", () => {
     const exists = createExistenceChecker({ apiUrl: undefined });
     const broken: string[] = [];
     let checked = 0;
+    const inGraph = new Set<string>();
     for (const page of pages) {
       for (const [, href] of renderToStaticMarkup(page).matchAll(/\shref="([^"]*)"/g)) {
+        const node = /^\/graph\?node=([^&]+)$/.exec(href!)?.[1];
+        if (node) {
+          inGraph.add(node);
+          if ((await api.getGraph(decodeURIComponent(node))) === null) {
+            broken.push(href!);
+          }
+        }
         const route = parseDetailRoute(href!.split(/[?#]/)[0]!);
         checked += route ? 1 : 0;
         if (route && (route.id === null || !(await exists({ kind: route.kind, id: route.id })))) {
@@ -64,6 +72,7 @@ describe("fixture links", () => {
       }
     }
     expect(checked).toBeGreaterThan(5);
+    expect([...inGraph].sort()).toEqual(["ln_2041", "ln_2042", "ln_2043", "st_moth", "st_qgarp", "st_util", fixtureIds.thesis]);
     expect(broken).toEqual([]);
   });
 

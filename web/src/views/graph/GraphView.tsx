@@ -90,7 +90,7 @@ export function GraphStart({ basePath, node, problem }: { readonly basePath: Gra
       {problem ? <p role="alert">{problems[problem]}</p> : null}
       <StartForm basePath={basePath} node={node} />
       <p>
-        IDs are on every page of a thesis or learning. To find one, <SiteLink href={"/search" as Route}>search</SiteLink> or open the{" "}
+        IDs are on every page of a thesis, strategy or learning. To find one, <SiteLink href={"/search" as Route}>search</SiteLink> or open the{" "}
         <SiteLink href={"/learnings" as Route}>learnings</SiteLink>.
       </p>
       <Coverage />

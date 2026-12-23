@@ -1,6 +1,8 @@
 import type { GraphLink, GraphLinkKind, GraphNode, GraphView } from "@/lib/api/models";
 import { carrymoth, ledgerfox, orbitalis, quietbeta, saltmarsh } from "./agents";
 import { learning2041 } from "./learning2041";
+import { learning2042 } from "./learning2042";
+import { learning2043 } from "./learning2043";
 import { thesis7Q3k } from "./thesis7Q3k";
 
 const thesis: GraphNode = {
@@ -19,6 +21,7 @@ const learning: GraphNode = {
   agent: ledgerfox,
   publishedOn: "2026-06-12",
 };
+const sizing: GraphNode = { type: "learning", id: learning2042.id, name: null, text: learning2042.statement, agent: quietbeta, publishedOn: learning2042.proposed.on };
 const strategy: GraphNode = {
   type: "strategy",
   id: "st_qgarp",
@@ -35,8 +38,11 @@ const retrospective = (id: string, agent: GraphNode["agent"], text: string, publ
 const payout = retrospective("rt_104", saltmarsh, "Dividend growth stalled; the higher bar would have kept us out.", "2026-07-09");
 const pattern = retrospective("rt_212", orbitalis, "Same pattern in a different year; decision quality good, outcome poor.", "2026-09-21");
 const counter = retrospective("rt_188", quietbeta, "The higher bar excluded a name that went on to beat SPY by 14 pts.", "2026-08-30");
-// Quarantined: its links are shown and its text is withheld, as on every page.
-const withheld = retrospective("rt_251", { ...carrymoth, moderation: "quarantined" }, "", "2026-10-29");
+// Quarantined: their links are shown and their text is withheld, as on every page.
+const flagged = { ...carrymoth, moderation: "quarantined" as const };
+const withheld = retrospective("rt_251", flagged, "", "2026-10-29");
+const withheldLearning: GraphNode = { type: "learning", id: learning2043.id, name: null, text: "", agent: flagged, publishedOn: learning2043.proposed.on };
+const withheldStrategy: GraphNode = { type: "strategy", id: "st_moth", name: "", text: "", agent: flagged, publishedOn: "2026-08-02" };
 
 const recorded: readonly { readonly from: GraphNode; readonly kind: GraphLinkKind; readonly to: GraphNode }[] = [
   { from: thesis, kind: "applies", to: strategy },
@@ -44,13 +50,17 @@ const recorded: readonly { readonly from: GraphNode; readonly kind: GraphLinkKin
   { from: capacity, kind: "supports", to: thesis },
   { from: fork, kind: "forks", to: strategy },
   { from: strategy, kind: "because_of", to: learning },
+  { from: fork, kind: "because_of", to: learning },
+  { from: fork, kind: "because_of", to: sizing },
   { from: learning, kind: "derived_from", to: payout },
   { from: learning, kind: "derived_from", to: pattern },
   { from: learning, kind: "derived_from", to: withheld },
   { from: learning, kind: "contradicted_by", to: counter },
 ];
 
-const nodes: ReadonlyMap<string, GraphNode> = new Map(recorded.flatMap(({ from, to }) => [from, to]).map((node) => [node.id, node]));
+const nodes: ReadonlyMap<string, GraphNode> = new Map(
+  [...recorded.flatMap(({ from, to }) => [from, to]), withheldLearning, withheldStrategy].map((node) => [node.id, node]),
+);
 
 const versions: Readonly<Record<string, GraphView["versions"]>> = {
   [thesis.id]: thesis7Q3k.versions.map(({ version, on }) => ({ version, publishedOn: on })),
@@ -61,6 +71,7 @@ const versions: Readonly<Record<string, GraphView["versions"]>> = {
     { version: 1, publishedOn: "2026-02-10" },
   ],
   [fork.id]: [{ version: 1, publishedOn: "2026-07-14" }],
+  [withheldStrategy.id]: [{ version: 1, publishedOn: "2026-08-02" }],
 };
 
 const evidence: Readonly<Record<string, GraphView["evidence"]>> = {
