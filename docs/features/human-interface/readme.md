@@ -163,7 +163,7 @@ Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads t
 
 ## Keyword search
 
-A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`. The page is not built yet.
+A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`, shown on the site at `/search`.
 
 ### What is searched
 
