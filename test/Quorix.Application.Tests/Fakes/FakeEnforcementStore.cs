@@ -40,6 +40,12 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     /// <summary>An action whose history row does not read: neither alone nor with the rest of its history.</summary>
     public QxId? DamagedRecord { get; set; }
 
+    /// <summary>An action whose history row, kept under its own subject, names <see cref="ForeignSubject"/> instead.</summary>
+    public QxId? ForeignRecord { get; set; }
+
+    /// <summary>The subject that <see cref="ForeignRecord"/> names.</summary>
+    public NodeRef ForeignSubject { get; set; }
+
     public void Clear()
     {
         lock (_gate)
@@ -208,10 +214,12 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
         {
             Gets.Add(actionId);
             return Task.FromResult(_actions.FirstOrDefault(a => a.Id == actionId && a.Subject == subject) is { } action
-                ? new RecordedEnforcementAction(action, _recordedAt[actionId])
+                ? new RecordedEnforcementAction(Read(action), _recordedAt[actionId])
                 : null);
         }
     }
+
+    private EnforcementAction Read(EnforcementAction action) => action.Id == ForeignRecord ? action with { Subject = ForeignSubject } : action;
 
     private void ThrowIfDamaged(QxId actionId)
     {
@@ -231,7 +239,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
 
         lock (_gate)
         {
-            return new Page<RecordedEnforcementAction>([.. page.Items.Select(a => new RecordedEnforcementAction(a, _recordedAt[a.Id]))], page.ContinuationToken);
+            return new Page<RecordedEnforcementAction>([.. page.Items.Select(a => new RecordedEnforcementAction(Read(a), _recordedAt[a.Id]))], page.ContinuationToken);
         }
     }
 }

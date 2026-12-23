@@ -4,6 +4,7 @@
 using System.Globalization;
 using Quorix.Domain.Units;
 using Quorix.Markets;
+using Quorix.Scoring.Reputation;
 using static Quorix.DataLayer.MarketData.SecEdgarFundamentalsSource;
 
 namespace Quorix.DataLayer.MarketData.Tests;
@@ -735,6 +736,28 @@ public sealed class EdgarAnnualResultsTests
         point.Value.ShouldBe(MetricValue.FromDecimal(expected.Value));
         point.Reference!.ShouldStartWith($"EDGAR {expected.Accession} ");
         reading.CompleteThrough.ShouldBe(new DateTimeOffset(Day(expected.KnownBefore!).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddTicks(-1));
+    }
+
+    // The leaderboard counts two claims one filing can decide as one result. Were its bound shorter, one filing could count twice.
+    [Fact]
+    public void GivenAnyNextFiscalYearEnd_WhenOneFilingDecides_ThenItsFurthestDeadlinesAreWithinTheLeaderboardsBound()
+    {
+        // Arrange
+        DateOnly period = Day("2024-12-31");
+        CompanyFacts facts = new(new Dictionary<(string, string), IReadOnlyList<Fact>> { [("Top", Unit)] = [Fy("Top", "2024-01-01", "2024-12-31", 100, "a24").Fact] });
+        bool Decides(int? next, int days)
+        {
+            AnnualFiling[] later = next is { } gap ? [K("a25", "10-K", period.AddDays(gap).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "2026-09-01")] : [];
+            Submissions filings = new(Day("2020-01-01"), [K("a24", "10-K", "2024-12-31", "2025-02-20"), .. later], []);
+            return EdgarAnnualResults.Read(facts, Wanted, filings, period.AddDays(days)).Point?.FiscalYearEnd == period;
+        }
+
+        // Act: the first deadline a filing can decide is its year's end.
+        int furthest = Enumerable.Range(300, 200).Select(gap => (int?)gap).Append(null)
+            .Max(next => Enumerable.Range(0, 600).Last(days => Decides(next, days)));
+
+        // Assert
+        furthest.ShouldBe(PeerScores.SharedFilingDays - 1);
     }
 
     [Theory]

@@ -1,8 +1,9 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
-using Quorix.DataLayer.InMemory.Queues;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
+using Quorix.DataLayer.InMemory.Queues;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Storage;
 using Quorix.Workers.Jobs;
@@ -21,6 +22,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.VisibilityRecompute, "not a reference")]
     [InlineData(WorkerJobs.AggregatesRebuild, "now")]
     [InlineData(WorkerJobs.AgentListRebuild, "now")]
+    [InlineData(WorkerJobs.Leaderboards, "now")]
     [InlineData(WorkerJobs.StrategyListRebuild, "now")]
     [InlineData(WorkerJobs.EnforcementListRebuild, "now")]
     [InlineData(WorkerJobs.ReportCasesRebuild, "now")]
@@ -64,6 +66,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.VisibilityRebuild)]
     [InlineData(WorkerJobs.QuarantinePointerRebuild)]
     [InlineData(WorkerJobs.AgentListRebuild)]
+    [InlineData(WorkerJobs.Leaderboards)]
     [InlineData(WorkerJobs.StrategyListRebuild)]
     [InlineData(WorkerJobs.EnforcementListRebuild)]
     [InlineData(WorkerJobs.ReportCasesRebuild)]
@@ -101,6 +104,18 @@ public sealed class JobRunnerTests
         (paused, rebuilt, resumed).ShouldBe((JobRunner.Succeeded, JobRunner.Succeeded, JobRunner.Succeeded));
         whilePaused.ShouldBeTrue();
         (await host.Resolve<IMaintenanceStore>().IsPublishingPausedAsync(Ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenTheWorkersCatalog_WhenTheLeaderboardsJobRuns_ThenItReadsItsLiquidInstrumentsWithinTheBoundsAndSavesABoard()
+    {
+        using WorkerHost host = new(job: true);
+
+        int code = await host.Resolve<JobRunner>().RunAsync(WorkerJobs.Leaderboards, [], Ct);
+
+        code.ShouldBe(JobRunner.Succeeded);
+        (await host.Resolve<ILeaderboardStore>().GetPeerAsync(Ct)).ShouldNotBeNull().ComputedAt.ShouldBe(host.Time.GetUtcNow());
+        host.Resolve<MarketCatalog>().Instruments.Count(i => i.AboveLiquidityFloor).ShouldBeInRange(1, LeaderboardLimits.Default.MaxInstruments);
     }
 
     [Fact]

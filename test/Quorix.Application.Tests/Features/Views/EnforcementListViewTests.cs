@@ -909,6 +909,57 @@ public sealed class EnforcementListViewTests
         logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3126);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task GivenAnActionThatNamesAnotherSubject_WhenTheLedgerIsRead_ThenItIsLoggedAndNeitherShowsNorCounts(int sound)
+    {
+        // Arrange: one more owner's row, whose action is stored under that owner's agent but names somebody else.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        await SuspendAsync(host, sound);
+        EnforcementAction damaged = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        host.Enforcement.ForeignRecord = damaged.Id;
+        host.Enforcement.ForeignSubject = new NodeRef(NodeType.Agent, TestHost.NewId());
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count.ShouldBe(sound);
+        view.Items.ShouldAllBe(i => i.Withheld == (sound < 3));
+        view.Appeals.ShouldBe(sound < 3 ? [] : [Tally(FirstWeek, "suspension", none: 3)]);
+        logger.Entries.ShouldHaveSingleItem().EventId.Id.ShouldBe(3126);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnAppealDecisionWithoutItsRequest_WhenAppealsAreCounted_ThenTheCountIsNotAvailable(bool requestThisWeek)
+    {
+        // Arrange: the row of the request is lost, or was put back this week, so it is there but does not count yet.
+        CapturingLogger<GetEnforcementViewHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetEnforcementViewHandler>>());
+        await SuspendAsync(host, 2);
+        EnforcementAction action = await RecordAsync(host, SanctionStep.Suspension, TimeSpan.FromDays(3));
+        EnforcementAction request = action with { Id = IdNow(host), Supersedes = action.Id, Appeal = AppealState.Requested };
+        await host.Enforcement.AppendAsync(request with { Id = TestHost.NewId(), Supersedes = request.Id, Appeal = AppealState.Overturned }, Ct);
+        NextWeek(host);
+        if (requestThisWeek)
+        {
+            await host.Enforcement.AppendAsync(request, Ct);
+        }
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.Count(i => i.Step == "suspension").ShouldBe(3);
+        view.Appeals.ShouldBe([requestThisWeek ? Tally(FirstWeek, "suspension", none: 3) : new EnforcementAppeals(FirstWeek, "suspension", null)]);
+        logger.Entries.Select(e => e.EventId.Id).ShouldBe(requestThisWeek ? [] : [3125]);
+    }
+
     [Fact]
     public async Task GivenAHistoryAtItsLimit_WhenAnActionIsRecordedThisWeek_ThenTheLedgerDoesNotChange()
     {

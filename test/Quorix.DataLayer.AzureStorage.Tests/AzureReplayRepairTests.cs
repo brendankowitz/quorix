@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Security.Cryptography;
 using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,11 +11,13 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Features.Views;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
 using Quorix.Application.Standing;
+using Quorix.Application.Views;
 using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.AzureStorage.Stores;
@@ -143,6 +146,51 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             run.Value.ShouldBe(new JobRun(1, true));
             (await list.ListAsync(10, null, Ct)).Items.ShouldBe([row]);
             (await list.ListByAgentAsync(strategy.AgentId, 10, null, Ct)).Items.ShouldBe([row]);
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAHistoryRowThatNamesAnotherSubject_WhenTheLedgerIsRead_ThenItIsNoThirdOwner(bool damaged)
+    {
+        // Arrange: three owners' suspensions of this week, in tables of their own, because the ledger lists every one.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            EnforcementAction action = null!;
+            for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+            {
+                action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = now, EndsAt = now.AddDays(3) };
+                await enforcement.AppendAsync(action, Ct);
+                await list.TryAddAsync(new EnforcementListEntry(QxId.Create(now, 1, i), 0, action.Id, action.Subject, action.Step, Samples.NewId(), now), Ct);
+            }
+
+            if (damaged)
+            {
+                TableEntity row = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+                row["sj"] = new NodeRef(NodeType.Agent, Samples.NewId()).ToString();
+                await tables.Enforcement.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+            }
+
+            FakeTimeProvider clock = new(EnforcementListOrder.WeekOf(now).AddDays(7) + GetEnforcementViewHandler.SettleTime);
+            CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+
+            // Act
+            EnforcementView view = (await new GetEnforcementViewHandler(list, enforcement, cursors, clock, NullLogger<GetEnforcementViewHandler>.Instance)
+                .HandleAsync(new GetEnforcementView(null), Ct)).Value;
+
+            // Assert
+            view.Items.Select(i => (i.Withheld, i.Step)).ShouldBe(damaged ? [(true, null), (true, null)] : Enumerable.Repeat<(bool, string?)>((false, "suspension"), 3));
         }
         finally
         {

@@ -364,7 +364,7 @@ public sealed partial class GetEnforcementViewHandler(
         private bool IsSettled(RecordedEnforcementAction recorded) => recorded.RecordedAt < thisWeek;
 
         // Null also when the row and the action disagree: a damaged row must not show an action in another week, nor let
-        // its owner count for a step the owner had no action of.
+        // its owner count for a step the owner had no action of, or for an action against somebody else.
         private RecordedEnforcementAction? OriginalOf(EnforcementListEntry entry, RecordedEnforcementAction recorded)
         {
             EnforcementAction original = recorded.Action;
@@ -373,7 +373,7 @@ public sealed partial class GetEnforcementViewHandler(
                 return null;
             }
 
-            if (original.Step == entry.Step && EnforcementListOrder.WeekOf(original.StartsAt) == EnforcementListOrder.WeekOf(entry.ListingId.Timestamp))
+            if (original.Subject == entry.Subject && original.Step == entry.Step && EnforcementListOrder.WeekOf(original.StartsAt) == EnforcementListOrder.WeekOf(entry.ListingId.Timestamp))
             {
                 return recorded;
             }
@@ -416,6 +416,7 @@ public sealed partial class GetEnforcementViewHandler(
         private async Task<IReadOnlyList<RecordedEnforcementAction>?> ReadHistoryAsync(NodeRef subject)
         {
             List<RecordedEnforcementAction> history = [];
+            HashSet<QxId> stored = [];
             string? token = null;
             do
             {
@@ -426,6 +427,7 @@ public sealed partial class GetEnforcementViewHandler(
 
                 _historyPages++;
                 Page<RecordedEnforcementAction> page = await enforcement.ListRecordedAsync(subject, EnforcementHistory.PageSize, token, cancellationToken);
+                stored.UnionWith(page.Items.Select(r => r.Action.Id));
                 history.AddRange(page.Items.Where(IsSettled));
                 if (history.Count > EnforcementHistory.MaxActions)
                 {
@@ -435,6 +437,13 @@ public sealed partial class GetEnforcementViewHandler(
                 token = page.ContinuationToken;
             }
             while (token is not null);
+
+            // Without the link it follows, a decision would be lost and its action counted as not appealed. Known only now that
+            // the history is whole; a link recorded this week is there, though it does not count yet.
+            if (history.Any(r => r.Action.Supersedes is { } earlier && !stored.Contains(earlier)))
+            {
+                throw new InvalidDataException($"The enforcement history of {subject} lacks an action that another supersedes.");
+            }
 
             return history;
         }
@@ -571,7 +580,7 @@ public sealed partial class GetEnforcementViewHandler(
     [LoggerMessage(EventId = 3124, Level = LogLevel.Error, Message = "Enforcement ledger: the row with key {Row} cannot be read; it is left out.")]
     private static partial void LogRowUnreadable(ILogger logger, string row);
 
-    [LoggerMessage(EventId = 3126, Level = LogLevel.Error, Message = "Enforcement ledger: the row of action {Action} names another step or week than the action has; it is left out.")]
+    [LoggerMessage(EventId = 3126, Level = LogLevel.Error, Message = "Enforcement ledger: the row of action {Action} names another subject, step or week than the action has; it is left out.")]
     private static partial void LogRowMismatched(ILogger logger, string action);
 
     [LoggerMessage(EventId = 3127, Level = LogLevel.Error, Message = "Enforcement ledger: action {Action} cannot be read ({Failure}); it is left out.")]
