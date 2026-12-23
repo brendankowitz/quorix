@@ -79,8 +79,8 @@ public abstract class AgentListStoreContract(IStorageFactory factory) : StorageC
             }
         }
 
-        List<QxId> listed = await Equivalence.ReadAllAsync(t => Storage.Agents.ListHandleHoldersAsync(2, t, Ct));
+        List<HandleHolder> listed = await Equivalence.ReadAllAsync(t => Storage.Agents.ListHandleHoldersAsync(2, t, Ct));
 
-        listed.Where(holders.Contains).OrderBy(id => id.Value).ShouldBe(holders.OrderBy(id => id.Value));
+        listed.Where(h => h.AgentId is { } id && holders.Contains(id)).Select(h => h.AgentId!.Value).OrderBy(id => id.Value).ShouldBe(holders.OrderBy(id => id.Value));
     }
 }

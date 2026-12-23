@@ -226,10 +226,13 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     /// <summary>Handle-holder listings answered so far.</summary>
     public int HolderListings { get; private set; }
 
+    /// <summary>When set, the row of this handle no longer names its agent.</summary>
+    public string? DamagedHandle { get; set; }
+
     /// <summary>When set, reading this agent throws the exception.</summary>
     public (QxId Agent, Exception Failure)? FailReadOf { get; set; }
 
-    public Task<Page<QxId>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
+    public Task<Page<HandleHolder>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -239,10 +242,10 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
                 EmptyHolderPages--;
 
                 // "!" sorts before every handle, so it resumes from the start.
-                return Task.FromResult(new Page<QxId>([], continuationToken ?? "!"));
+                return Task.FromResult(new Page<HandleHolder>([], continuationToken ?? "!"));
             }
 
-            return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, h.Value.Agent)), limit, continuationToken));
+            return Task.FromResult(FakePaging.Read(_handles.Select(h => (h.Key, new HandleHolder(h.Key, h.Key == DamagedHandle ? null : h.Value.Agent))), limit, continuationToken));
         }
     }
 

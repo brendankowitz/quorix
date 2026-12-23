@@ -44,10 +44,16 @@ public sealed partial class RebuildAgentListHandler(
             do
             {
                 pages++;
-                Page<QxId> page = await agents.ListHandleHoldersAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
-                foreach (QxId id in page.Items)
+                Page<HandleHolder> page = await agents.ListHandleHoldersAsync(Math.Min(PageSize, MaxPerRun - examined), token, cancellationToken);
+                foreach (HandleHolder holder in page.Items)
                 {
                     examined++;
+                    if (holder.AgentId is not { } id)
+                    {
+                        LogHandleDamaged(logger, holder.Handle);
+                        continue;
+                    }
+
                     try
                     {
                         if ((await agents.GetAsync(id, cancellationToken))?.Value.OwnerId is not null)
@@ -78,4 +84,7 @@ public sealed partial class RebuildAgentListHandler(
 
     [LoggerMessage(EventId = 3073, Level = LogLevel.Error, Message = "Agents directory rebuild: agent {Agent} failed on its own data; skipped, the rebuild goes on.")]
     private static partial void LogAgentFailed(ILogger logger, string agent, Exception exception);
+
+    [LoggerMessage(EventId = 3075, Level = LogLevel.Error, Message = "Agents directory rebuild: the row of handle {Handle} names no agent that can be read; skipped, the rebuild goes on.")]
+    private static partial void LogHandleDamaged(ILogger logger, string handle);
 }

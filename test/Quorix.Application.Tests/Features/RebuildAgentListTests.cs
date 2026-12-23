@@ -90,6 +90,25 @@ public sealed class RebuildAgentListTests
     }
 
     [Fact]
+    public async Task GivenAHandleRowThatNamesNoAgent_WhenTheRebuildRuns_ThenItIsLoggedAndTheRestIsListed()
+    {
+        CapturingLogger<RebuildAgentListHandler> logger = new();
+        using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<RebuildAgentListHandler>>());
+        (QxId damaged, _) = await host.SeedAgentAsync();
+        (QxId sound, _) = await host.SeedAgentAsync();
+        string handle = host.Agents.All.Single(a => a.Id == damaged).Handle.Value;
+        host.Agents.DamagedHandle = handle;
+
+        JobRun run = (await host.SendAsync(new RebuildAgentList())).Value;
+
+        run.ShouldBe(new JobRun(2, true));
+        (await ListedAsync(host)).ShouldBe([sound]);
+        (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
+        (level, eventId.Id).ShouldBe((LogLevel.Error, 3075));
+        message.ShouldContain(handle);
+    }
+
+    [Fact]
     public async Task GivenAStorageFaultPartWay_WhenTheRebuildIsStartedAgain_ThenItGoesOnFromThePageItStoppedOn()
     {
         using TestHost host = new();

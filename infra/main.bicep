@@ -672,7 +672,7 @@ resource learningListRebuild 'Microsoft.App/jobs@2025-01-01' = {
 }
 
 // Started by an operator after the agents directory is first deployed, and again until the run finishes.
-// A run also finishes when it skipped an agent; each skip is logged as error 3073. If any run logged 3073,
+// A run also finishes when it skipped an agent; each skip is logged as error 3073 or 3075. If any run logged one,
 // fix the cause and run a new full pass. Inserts claimed agents missing from AgentList. Safe while claims continue.
 resource agentListRebuild 'Microsoft.App/jobs@2025-01-01' = {
   name: '${name}-agent-list-rebuild'
