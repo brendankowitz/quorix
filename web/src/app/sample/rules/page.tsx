@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { SampleRulesView } from "@/views/rules/RulesView";
 
-export const metadata: Metadata = { title: plannedSections.rules.title };
+export const metadata: Metadata = { title: "Rules" };
 
 export default function Page() {
-  return <ComingSoonView section={plannedSections.rules} />;
+  return <SampleRulesView />;
 }
