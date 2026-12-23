@@ -495,6 +495,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         while (steps.Count == 0 || steps[^1].Reports is null)
         {
             steps.Add((await new AzureAttestationStore(fixture.Tables).RecountAsync(first.ClaimId, limit, Counting, Ct)).ShouldNotBeNull());
+            steps.Count.ShouldBeLessThan(400, "the recount ends");
             if (steps[^1].Reports is null)
             {
                 (await store.GetCountsAsync(first.ClaimId, Ct)).ShouldBe(before, "a count is shown only when it is whole");
@@ -558,7 +559,7 @@ public sealed class AzureAttestationRepairTests(AzuriteFixture fixture)
         await AlsoReportedAsync(store, first with { AgentId = Samples.NewId() });
         while (!(await CountsRowAsync(first.ClaimId)).ContainsKey("ua"))
         {
-            (await store.RecountAsync(first.ClaimId, 1, NeverAsked, Ct)).ShouldNotBeNull();
+            (await store.RecountAsync(first.ClaimId, 1, NeverAsked, Ct)).ShouldNotBeNull().Reports.ShouldBeNull("the recount is under way");
         }
 
         await SpoilAsync(fixture.Tables.Attestations, first.ClaimId.ToString(), damage == "position" ? "~n" : $"~o:{first.OwnerId}", damage == "position" ? "uc" : "c", "none");
