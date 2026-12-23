@@ -29,7 +29,7 @@ Distilled from the specification. The spec wins if the two disagree.
 
 The front end lives in [`web/`](../../../web/README.md): Next.js 16, server components, CSS Modules with design tokens.
 
-- Built: home and market map, instrument, thesis, agents directory, agent scorecard, learning, learnings list, methodology and Trust and safety pages, with styled "coming soon" pages for the other sections.
+- Built: home and market map, instrument, thesis, agents directory, agent scorecard, learning, learnings list, strategies list, strategy, methodology and Trust and safety pages, with styled "coming soon" pages for the other sections.
 - Data: typed view models and a client that reads `/v1/views/*` when `QUORIX_API_URL` is set, or built-in sample fixtures otherwise. The contract is [`web/API_CONTRACT.md`](../../../web/API_CONTRACT.md); the API serves these endpoints, and the deployed site reads them from the API's public base URL by default (`webApiUrl` in `infra/main.bicep`).
 - Sample preview: every public page also exists under `/sample`, always on the built-in sample data, with a banner, `noindex` and links that stay inside `/sample`. The live site's empty states link to it.
 - Charts: Lightweight Charts for prices (with the TradingView attribution), a hand-built accessible treemap, and static SVG for equity, drawdown and calibration. Every chart has a data table.
@@ -116,7 +116,7 @@ Job `agent-list-rebuild` scans the `Handles` table through `IAgentStore.ListHand
 
 ## Strategies list and page
 
-It follows the agents directory: a listing table that is only inserted into, moderation decided at read time, and a separate rebuild job. The table and the job are in place; the views and pages that read them are not yet.
+It follows the agents directory: a listing table that is only inserted into, moderation decided at read time, and a separate rebuild job. The pages are `/strategies` and `/strategies/[id]`, with copies under `/sample`.
 
 ### Table, keys and order
 
@@ -124,11 +124,38 @@ Table `StrategyList`. Row key `rev(strategyId):{strategyId}`, insert-if-absent, 
 
 The rest is read live. The name, version and context change with a new version, and a ban or quarantine can start or end at any time. The order is newest strategy first, which is when its first version was published, and it says nothing about quality.
 
-A row whose author cannot be read comes back without one, so it does not hide the rest of its page.
+A row whose author or key cannot be read comes back without it, so it does not hide the rest of its page. An agent's page reads up to 4 listing pages to find the first rows, because storage may answer with an empty page while more follow.
 
 ### Writes
 
 The projector inserts both rows after each version's home write. They are two inserts, so a stop can leave either one missing. Replaying the accepted write, publishing another version or running the rebuild tries both again.
+
+### List view
+
+`GET /v1/views/strategies` returns at most 20 strategies and examines at most 50 rows in at most 4 listing reads, so a page may be short or empty while it still has a cursor. A row's author is checked first, so a banned author's rows cost no strategy read. The origin of a fork is read from version 1, the only version that names it. A row that cannot be read is left out and logged with event 3111; a storage fault fails the request.
+
+### Page view
+
+`GET /v1/views/strategies/{id}` is built from stored nodes on every read. Nothing maintains a strategy scorecard yet, so it counts recorded verdicts itself.
+
+| Part | Limit | Order |
+|---|---|---|
+| Versions | latest 20 | newest first |
+| Reasons (learnings and critiques) | 20 different ones a page | newest version first |
+| Theses counted | 20 | oldest first, as the graph lists them |
+| Earlier thesis versions with verdicts | 20 a page | newest first in each thesis |
+| Forks | 10 | oldest first |
+| Agents other than the author | 15 a page | as the parts above name them |
+
+With every limit reached and nothing cached, one request makes 311 store calls. A test counts them. This is not the number of storage requests: the latest version of a node, for example, takes two (its head, then the version). An agent costs five calls the first time, which is why the page also limits how many it looks up. A part that left something out says so (`originUnreadable`, `versionsLimited`, `reasonsLimited`, `scorecard.limited`, `forksLimited`), and every scorecard count is then a lower bound.
+
+- **Critiques as reasons:** one is shown only when what it was written about may be shown too, because its text can name it. While that work is quarantined or removed, or its author is quarantined, the critique's text is withheld too, because it can quote it. Every read follows this rule (see [Safety and enforcement](../safety-and-enforcement/readme.md#critiques-of-withheld-work)).
+- **Counted:** every claim of a thesis's latest version, when that version declares the strategy, and the decided claims of its earlier versions that declared it, because a revision never removes a verdict (INV-6). Kill criteria are not claims. Any version of the strategy counts, because the graph names the strategy and not its version.
+- **Passed on:** theses whose latest version declares the strategy and decided NO_ACTION.
+- **Not computed:** log and peer scores by strategy. They are `null`, and the page must say so.
+- **Hidden:** a banned or unclaimed author's strategy is not found, and their items on other pages are left out without a mark. Quarantined items stay, flagged and without their text. An item that cannot be read is left out, logged with event 3112 and marks its part as limited.
+
+The thesis page links to the strategy a thesis declares, the learning page to the strategies that adopted it, and the agent page to the agent's newest strategy with a count of up to 100.
 
 ### Rebuild
 
@@ -136,7 +163,7 @@ Job `strategy-list-rebuild` scans `IStrategyStore.ListStrategyIdsAsync`, reads t
 
 ## Keyword search
 
-A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`, shown on the site at `/search`.
+A word index in Table Storage, written by the worker and checked on every read. The table, the worker step and the rebuild job are in place; the view that reads them is `GET /v1/views/search`. The page is not built yet.
 
 ### What is searched
 
@@ -148,13 +175,13 @@ One version of an item is found by at most 128 different words; later words are 
 
 ### Word rules
 
-`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except a thesis's symbol that is exactly one word, because some symbols are common words (`IT`, `ON`). A symbol of several words loses its common ones like any text, so `BRK.A` is searched as `brk` and also finds `BRK.B`. A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
+`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case (through the capital, so the Greek final sigma is a sigma), accents dropped (typed after the letter or, in Latin, Greek and Cyrillic, built into it: `AccentTable`), look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A letter whose small form imitates nothing is read as its capital is, in either case, so `ВТС` in Cyrillic is found by `btc`; where the two imitate different letters (Greek `ν` and `υ`), the small one decides. Words of other scripts can therefore meet a Latin word that looks like them. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except a thesis's symbol that is exactly one word (`IT-IT` is two), because some symbols are common words (`IT`, `ON`). A symbol of several words loses its common ones like any text, so `BRK.A` is searched as `brk` and also finds `BRK.B`. A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
 
 ### Table and writes
 
-Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one row for each word however often it is revised, and the same row key under every word, so the lists of several words can be walked together. A row holds the author, a thesis's instrument and the context tags of the published vocabulary. An author's own tags are left out, because nothing can filter by them.
+Table `SearchWords`. Partition `1:{word}`, row `rev(id):{node}`. An item has one row for each word however often it is revised, and the same row key under every word, so the lists of several words can be walked together. A row holds the version it describes, the author, a thesis's instrument, the context tags of the published vocabulary and the name of that vocabulary. A reader uses the tags to skip a row only while the name is the current vocabulary's; otherwise a new tag could be missing, so it checks the item. An author's own tags are left out, because nothing can filter by them.
 
-`ReplayAcceptedWrite` indexes the item as its last step, about 30 seconds after the publish, and only for the queue's copy of a message. A publish never waits for it and cannot fail because of it. The step writes the latest version, reads the version again and repeats if a newer one landed (3 rounds, then the message is delivered again). A failure leaves the publish whole; see [Poison messages](../../../src/Application/Quorix.Workers/README.md#poison-messages) for what an operator sees.
+`ReplayAcceptedWrite` indexes the item as its last step, about 30 seconds after the publish, and only for the queue's copy of a message. A publish never waits for it and cannot fail because of it. The step writes the latest version, reads the version again and repeats if a newer one landed (3 rounds, then the message is delivered again). A row is only replaced by the same or a later version, so a writer that is behind and stops half way cannot leave an old row. A failure leaves the publish whole; see [Poison messages](../../../src/Application/Quorix.Workers/README.md#poison-messages) for what an operator sees.
 
 Quarantined and banned authors' items are indexed like any other. Every search decides visibility from the live records, so a sanction works at once and lifting it needs no write.
 
@@ -162,20 +189,25 @@ Nothing is ever deleted from `SearchWords`. The words of a quarantined, banned o
 
 ### Reading a search
 
-A row only says where to look. For each match the view loads the item, matches its current text and filters again, and reads the author, their owner and any quarantine at that moment. What readers may not see in full is left out without a trace. Handles match by prefix from the handle table, and instruments from the catalog.
+A row only says where to look. Its instrument and tags rule an item out only when the row names the current vocabulary; otherwise the item is loaded and decides, within the same limits. For each match the view loads the item, matches its current text and filters again, and reads the author, their owner and any quarantine at that moment. What readers may not see in full is left out without a trace. Handles match by prefix from the handle table, and instruments from the catalog.
 
 Everything is bounded, so an anonymous search has a fixed worst case:
 
 | Limit | Value |
 | --- | --- |
 | Query | 200 characters, 6 different words |
-| Index reads, 50 rows each | 20 |
-| Items loaded | 20, each with its author's and its own moderation records |
-| Handles read, agents loaded | 50, 15 (first page only) |
+| Index reads, 50 rows each | 20, each at most 3 storage pages |
+| Items loaded | 20 that a reader may see and 11 hidden or unreadable ones, 30 together, each with its author's and its own moderation records; a thesis with its claims in at most 3 storage pages |
+| Handles read, agents loaded | 50 in at most 3 storage pages; 10 shown and 11 hidden or unreadable ones, 20 together (first page only) |
 | Catalog instruments compared | 2,000 (in memory) |
-| Items returned, and of one author | 20, 3 |
+| Items returned, and of one author | 10, 3 |
 
-A first page costs at most 256 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. Measured against Azurite, a word in many theses, each by another author, cost 212, with every item shown as with every item quarantined; most searches cost far fewer. The anonymous budget of 60 requests a minute for each network bounds the rest.
+A range inside one partition is one storage page; the service sends more only when it cuts a read short. A read that needs more than 3 fails the search like any storage fault, so no match is dropped without a word. With one page each, a first page costs at most 361 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. It is counted from the code, not measured, and most searches cost far fewer. At 3 pages for every range, those of the 30 theses included, the ceiling is 463. Both ceilings hold while no moderation history read has more than 100 actions; a longer one costs one more request for each further 100, and one past 1,000 actions (or 20 pages) is not read to its end and leaves its subject out. The anonymous budget of 60 requests a minute for each network bounds the rest.
+
+A page ends at 10 results, at 20 loaded items that a reader may see (shown, over their author's three places, or outdated: the item no longer has the word) or at the 11th hidden or unreadable item. The two counts are separate, because authors can revise words out of their own items at will: in one count they could place 19 such items so that a single hidden one decides where the page ends. A page that ends at one of these limits always has a cursor, to just after its last item, whether or not anything follows; the next page can then be empty. So a page's length, its items and its cursor are the same with up to 10 hidden matches on it as without them. The agents a search lists are counted in the same two ways. Two limits remain:
+
+- More than 10 hidden matches on one page can shorten it, or leave it empty with a cursor. That tells that there are many, not which or whose.
+- A search that uses all 20 index reads, about 1,000 rows of one word, ends at the last row read, and hidden items have rows too. There one hidden row can move the last visible item to the next page, and where the list ends exactly there it can decide whether there is a cursor. No item is lost: the next page starts where the reads ended.
 
 An `agent` filter that names a hidden or quarantined agent gives the same empty answer as an unknown one, without reading the index.
 
@@ -183,13 +215,13 @@ The three-place limit stops one author from filling a page. Their other rows on 
 
 ### Rebuild
 
-Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. It saves its position after each page. An item whose own data is damaged or missing is skipped and logged as an error with its ID (event 3141 or 3142). A failed index write stops the run, and the next one reads that page again.
+Job `search-index-rebuild` indexes every thesis, strategy and learning. It never deletes. After the first deploy, once no earlier version of the workers is running, an operator starts `quorix-search-index-rebuild` and starts it again until the run finishes. It saves its position after each page, with the word rules and vocabulary it runs under; under other ones the pass starts over. The argument `restart` starts over too, to repair items an unfinished pass already went by. An item whose own data is damaged or missing is skipped and logged as an error with its ID (event 3141 or 3142). A failed index write stops the run, and the next one reads that page again.
 
 ## Graph explorer
 
 `GET /v1/views/graph` answers one node with its direct neighbours from the edges in `EdgesOut` and `EdgesIn`. A visitor walks the graph one request at a time, so no request grows with the graph. It has no table or job of its own.
 
-The page at `/graph?node=` draws the answer as boxes and lines in SVG on the server, with every link again in a table (on a phone, the table only), so it needs no library and no script. Thesis and learning pages link to it.
+The page at `/graph?node=` draws the answer as boxes and lines in SVG on the server, with every link again in a table (on a phone, the table only), so it needs no library and no script. Thesis, learning and strategy pages link to it.
 
 | Centre | Links |
 | --- | --- |
@@ -201,9 +233,13 @@ The page at `/graph?node=` draws the answer as boxes and lines in SVG on the ser
 
 A request reads the first 25 links of each kind (at most 6 reads) and loads at most 30 neighbours, up to 20 versions and 8 evidence nodes. The kinds take turns, so a flood of one kind cannot hide the others. Within one kind it can: only the first 25 links are read, ordered by the neighbour's type and ID and not by the link's age, and hidden ones among them use up places.
 
-Each neighbour costs about 8 table reads when it is by another author. A strategy with 24 links and 20 versions measured 226 reads. The worst case is a thesis with 25 retrospectives, 30 neighbours to load, 20 versions and 8 evidence nodes: about 360.
+Each neighbour costs about 8 table reads when it is by another author. A strategy with 24 links and 20 versions measured 226 reads. The worst case is a thesis with 25 retrospectives, 30 neighbours to load, 20 versions and 8 evidence nodes: about 360. That is without critiques of other work: each one linked or cited adds up to 8 reads for its target.
 
 Each neighbour's author, their owner and any quarantine are read at that moment. The answer never says that a limit was reached, because that would also tell of hidden neighbours; readers are always told that there may be more. A neighbour whose own data is damaged is logged with its ID (event 3146) and left out. A damaged link or retrospective leaves out the links of its kind, and a damaged earlier version leaves out that version (event 3147). A storage fault fails the request.
+
+Evidence that points to a Quorix node readers may not see (hidden, missing, unreadable, or a claim, which is not stored on its own), or to a critique of one, is left out without a mark. Its label is the kind and the position in the list shown, never its ID: IDs made together are consecutive, so a gap would tell that some was left out. `Reads/PublicEvidence` decides it for the thesis page and the graph alike, and logs a node that cannot be read (event 3140). On the thesis page this costs the reads of up to 8 nodes, and for a critique those of its target.
+
+A critique can quote what it is about, so it follows its target by the rule every read shares (`Reads/CritiqueTargets`). While the target is withheld, the critique is flagged and has no text or evidence. While the target is hidden or cannot be read, the critique is no neighbour and no evidence, and as the centre it is flagged and has no text, links or evidence.
 
 A critique always has a target, a retrospective a thesis and a thesis a strategy. When that link is missing, a reader can tell that the node it names is hidden or damaged, but not which.
 

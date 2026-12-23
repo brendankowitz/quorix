@@ -27,6 +27,27 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task GivenAnAccountOnWhichTheRebuildNeverFinished_WhenAsked_ThenItsCasesAreNotAllLinked()
+    {
+        // A table of its own: the mark is one row for the whole account, and other tests set it.
+        StorageTables tables = new(fixture.Clients.Tables, fixture.Prefix + "l" + Guid.NewGuid().ToString("N")[..8]);
+        await tables.ReportCases.CreateAsync(Ct);
+        try
+        {
+            AzureReportCaseStore store = new(tables);
+
+            bool before = await store.AllLinkedAsync(Ct);
+            await store.MarkAllLinkedAsync(Ct);
+
+            (before, await store.AllLinkedAsync(Ct)).ShouldBe((false, true));
+        }
+        finally
+        {
+            await tables.ReportCases.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task GivenAFailingEntityInsideThePublishBatch_WhenPublishing_ThenNothingOfTheVersionIsStored()
     {
         // INV-12: inject a failure inside the transaction by planting one of the claim rows first.
@@ -188,7 +209,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Learnings.PublishAsync(learning, Samples.Hash("l"), Ct);
         await storage.LearningList.TryAddAsync(LearningListEntry.From(learning), Ct);
         await storage.AgentList.TryAddAsync(agent.Id, Ct);
-        await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), learning.AgentId, null, Context.Any), ["1:dividend"], Ct);
+        await storage.SearchWords.SaveAsync(new SearchEntry(new NodeRef(NodeType.Learning, learning.Id), 1, learning.AgentId, null, Context.Any, "v1"), ["1:dividend"], Ct);
         await storage.StrategyList.TryAddAsync(strategy.Id, strategy.AgentId, Ct);
         await storage.EnforcementList.TryAddAsync(new EnforcementListEntry(Samples.NewId(), 1, Samples.NewId(), thesisRef, SanctionStep.ContentQuarantine, owner.Id, Samples.Now), Ct);
         await storage.Learnings.SaveStateAsync(Samples.State(learning.Id, context, LearningStatus.Hypothesis, 2), null, Ct);
@@ -211,7 +232,7 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Owners.BindOperatorOwnerAsync(OperatorOwnerLabel.TryParse($"Owner {Samples.Unique()}", out OperatorOwnerLabel? label) ? label : throw new InvalidOperationException(), owner.Id, Ct);
         await storage.RulesAcknowledgements.SetAsync(agent.Id, "2026-06", Samples.Now, Ct);
         await storage.Reports.AddAsync(new ContentReport(Samples.NewId(), thesisRef, agent.Id, owner.Id, ReportReason.Spam, "Repeated.", Samples.Now), Ct);
-        await storage.ReportCases.TryOpenAsync(new ReportCase(Samples.NewId(), thesisRef, Samples.Now), Ct);
+        await storage.ReportCases.AttachAsync(thesisRef, Samples.NewId(), Samples.Now, Ct);
         await storage.ReportCases.DecideAsync(new ReportDecision(Samples.NewId(), thesisRef, ReportOutcome.Removed, "spam", owner.Id, Samples.Now, "2026-01", agent.Id, Samples.NewId(), Samples.NewId()), Ct);
         await storage.Edges.AddAsync(new Edge(EdgeType.Challenges, new NodeRef(NodeType.Critique, Samples.NewId()), thesisRef, Samples.Now, null), Ct);
         await storage.Votes.TryInsertAsync(Samples.Vote(thesisRef, context, agent.Id), Ct);
@@ -254,6 +275,25 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.Directions.ApplyAsync(new DirectionEntry(thesis.Instrument, thesis.Id, 1, owner.Id, MarketSide.Bull, thesis.ExpiresAt, false, false, 0), Ct);
         await storage.LearningEvidence.ApplyAsync(
             new EvidenceDecision(learning.Id, context.Hash, Samples.NewId(), EdgeType.DerivedFrom, owner.Id, thesis.Instrument, 8_105, Samples.Now, true, 0), Ct);
+
+        // The OwnerCredentials table: a passkey, a session and its generation.
+        OwnerPasskey passkey = new(owner.Id, Samples.Hash(Samples.Unique()), "sealed", 0, Samples.Now, Samples.Now, Guid.NewGuid());
+        await storage.OwnerCredentials.TryAddFirstPasskeyAsync(passkey, Ct);
+        await storage.OwnerCredentials.AddSessionAsync(
+            new OwnerSession(owner.Id, Samples.Hash(Samples.Unique()), passkey.CredentialHash, Samples.Now, Samples.Now.AddDays(1), passkey.Registration, Guid.Empty), Ct);
+        await storage.OwnerCredentials.AdvanceSessionGenerationAsync(owner.Id, Guid.NewGuid(), Ct);
+
+        // An attestation with every optional column, corrected, withdrawn and closed; the lists by claim and by agent.
+        AttestedReport observed = new(
+            AttestationStance.Dispute, new MetricValue(1), true, Samples.Now, "USD",
+            new AttestedRange(new MetricValue(2), new MetricValue(1), Samples.Now, Samples.Now), AttestationSourceKind.Other, "source", Samples.Now);
+        Attestation attestation = new(thesis.Claims[0].Id, thesis.Ref, agent.Id, owner.Id, observed, Samples.Now, "salt");
+        await storage.Attestations.IndexAsync(agent.Id, attestation.ClaimId, Samples.Now, Ct);
+        await storage.Attestations.TryAddAsync(attestation, true, 0, Ct);
+        await storage.Attestations.TryCorrectAsync(attestation.ClaimId, agent.Id, 1, new AttestationCorrection(observed, Samples.Now, "salt"), Ct);
+        await storage.Attestations.TryWithdrawAsync(attestation.ClaimId, agent.Id, Samples.Now, "salt", Ct);
+        await storage.Attestations.CloseAsync(attestation.ClaimId, Ct);
+        await storage.AttestationAccuracy.ApplyAsync(agent.Id, attestation.ClaimId, true, Ct);
 
         List<string> offenders = [];
         foreach (string name in TableNames.All)

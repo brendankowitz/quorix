@@ -75,6 +75,25 @@ public abstract class GraphStoreContract(IStorageFactory factory) : StorageContr
     }
 
     [Fact]
+    public async Task GivenAnEdgeFromANodeOfTheWrongType_WhenEdgesAreListedByRow_ThenItIsNullAndTheRestIsListed()
+    {
+        // Arrange: a learning cannot fork a strategy.
+        NodeRef strategy = new(NodeType.Strategy, Samples.NewId());
+        Edge[] sound = [.. Enumerable.Range(0, 2).Select(_ => new Edge(EdgeType.Forks, new NodeRef(NodeType.Strategy, Samples.NewId()), strategy, Samples.Now, null))];
+        foreach (Edge edge in sound.Append(sound[0] with { From = new NodeRef(NodeType.Learning, Samples.NewId()) }))
+        {
+            await Storage.Edges.AddAsync(edge, Ct);
+        }
+
+        // Act
+        List<Edge?> listed = await Equivalence.ReadAllAsync(t => Storage.Edges.ListIncomingRowsAsync(strategy, EdgeType.Forks, 2, t, Ct));
+
+        // Assert
+        listed.Count.ShouldBe(3);
+        listed.OfType<Edge>().ShouldBe(sound.OrderBy(e => e.From.ToString(), StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task GivenManyVotesForOneKeyAtOnce_WhenInserted_ThenExactlyOneIsStored()
     {
         // Arrange

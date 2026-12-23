@@ -64,7 +64,7 @@ const versions: Readonly<Record<string, GraphView["versions"]>> = {
 };
 
 const evidence: Readonly<Record<string, GraphView["evidence"]>> = {
-  [thesis.id]: [...thesis7Q3k.evidence.map(({ label }) => ({ label, node: null })), { label: "Quorix learning", node: learning.id }],
+  [thesis.id]: [...thesis7Q3k.evidence.map(({ label }) => ({ label, node: null })), { label: `Node ${thesis7Q3k.evidence.length + 1}`, node: learning.id }],
 };
 
 /** The sample graph around one node; `null` for an ID the samples do not have. */

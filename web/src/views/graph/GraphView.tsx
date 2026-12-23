@@ -12,6 +12,9 @@ export type GraphProblem = "bad_id" | "not_found" | "busy";
 
 const typeLabels: Record<GraphNodeType, string> = { thesis: "Thesis", strategy: "Strategy", learning: "Learning", critique: "Critique", retrospective: "Retrospective" };
 
+/** The types with a page of their own. */
+const sections: Partial<Record<GraphNodeType, string>> = { thesis: "theses", strategy: "strategies", learning: "learnings" };
+
 /** What each link says about the node at its other end, as seen from the centre. */
 const relations: Record<GraphLinkKind, { readonly out: string; readonly in: string }> = {
   applies: { out: "Uses this strategy", in: "Uses it" },
@@ -40,11 +43,11 @@ const relationOf = (link: GraphLink) => relations[link.kind][link.direction];
 
 /** The page of a node, for the types that have one. */
 function pageOf(node: GraphNode): Route | null {
-  const id = encodeURIComponent(node.id);
-  return node.type === "thesis" ? (`/theses/${id}` as Route) : node.type === "learning" ? (`/learnings/${id}` as Route) : null;
+  const section = sections[node.type];
+  return section ? (`/${section}/${encodeURIComponent(node.id)}` as Route) : null;
 }
 
-/** The centre's own page or, for a critique or retrospective, the page of what it is about, which shows it. */
+/** The centre's own page or, for a critique or retrospective, the page of what it is about. */
 function pageFor({ centre, links }: GraphData): { readonly href: Route; readonly type: GraphNodeType } | null {
   const about = links.find(({ direction, kind }) => direction === "out" && (kind === "challenges" || kind === "supports" || kind === "reviews"));
   const node = centre.type === "critique" || centre.type === "retrospective" ? about?.node : centre;

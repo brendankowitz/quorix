@@ -24,6 +24,8 @@ async function views(): Promise<Record<string, unknown>> {
     learnings: await api.getLearnings(),
     search: searchExample,
     graph: sampleGraph(fixtureIds.thesis),
+    strategies: await api.getStrategies(),
+    strategy: await api.getStrategy(fixtureIds.strategy),
   };
 }
 

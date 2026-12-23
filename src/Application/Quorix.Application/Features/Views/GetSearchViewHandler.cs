@@ -6,11 +6,9 @@ using System.Text.RegularExpressions;
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.AgentReads;
-using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
-using Quorix.Application.Standing;
 using Quorix.Application.Views;
 using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
@@ -45,10 +43,17 @@ public sealed partial class GetSearchViewHandler(
     public const int MaxWords = 6;
 
     /// <summary>The most items one page returns.</summary>
-    public const int PageLimit = 20;
+    public const int PageLimit = 10;
 
-    /// <summary>The most items one page loads.</summary>
+    /// <summary>The most items one page loads that a reader may see: shown, over their author's limit, or outdated.</summary>
     public const int MaxExamined = 20;
+
+    /// <summary>
+    /// The hidden or unreadable items one page passes by; one more ends it. Counted apart from <see cref="MaxExamined"/>:
+    /// an author can publish outdated matches at will, and in a shared count they could place them so that a single
+    /// hidden item decides where the page ends, which would tell that it exists.
+    /// </summary>
+    public const int MaxHidden = 10;
 
     /// <summary>The most items of one author on a page, unless the search is for that author.</summary>
     public const int MaxPerAuthor = 3;
@@ -62,8 +67,11 @@ public sealed partial class GetSearchViewHandler(
     /// <summary>The most agents a page returns.</summary>
     public const int MaxAgents = 10;
 
-    /// <summary>The most agents one search loads.</summary>
-    public const int MaxAgentsExamined = 15;
+    /// <summary>
+    /// The hidden or unreadable agents a search passes by; one more ends their list. Counted apart from
+    /// <see cref="MaxAgents"/> for the reason of <see cref="MaxHidden"/>, so a search loads at most 20 agents.
+    /// </summary>
+    public const int MaxHiddenAgents = 10;
 
     /// <summary>Handles read for one search, unclaimed ones included. A handle equal to the query always comes first.</summary>
     public const int MaxHandles = 50;
@@ -244,10 +252,10 @@ public sealed partial class GetSearchViewHandler(
         }
 
         List<AgentRef> found = [];
-        int examined = 0;
+        int hidden = 0;
         foreach (HandleHolder holder in (await agents.ListHandlesAsync(prefix, MaxHandles, cancellationToken)).Where(h => !h.Provisional))
         {
-            if (found.Count == MaxAgents || examined++ == MaxAgentsExamined)
+            if (found.Count == MaxAgents || hidden > MaxHiddenAgents)
             {
                 break;
             }
@@ -255,12 +263,17 @@ public sealed partial class GetSearchViewHandler(
             if (holder.AgentId is not { } agentId)
             {
                 LogDamagedRow(logger, holder.Handle);
+                hidden++;
                 continue;
             }
 
             if (await AuthorAsync(agentId, cancellationToken) is { } author && author.Agent.Handle.Value == holder.Handle)
             {
                 found.Add(ViewNames.Agent(author));
+            }
+            else
+            {
+                hidden++;
             }
         }
 
@@ -273,14 +286,17 @@ public sealed partial class GetSearchViewHandler(
         string? from,
         CancellationToken cancellationToken)
     {
+        // A row whose tags were cut down to another vocabulary may miss some, so it cannot rule the item out.
+        string vocabulary = SearchIndexer.VocabularyOf(directory);
         SearchWalk walk = new(index, [.. search.Words.Select(SearchWords.Key)], from);
         List<SearchItem> items = [];
         Dictionary<QxId, int> perAuthor = [];
         HashSet<QxId> passedOver = [];
         List<string> moreFrom = [];
         int examined = 0;
+        int hidden = 0;
         string? next = null;
-        while (await walk.NextAsync(cancellationToken) is { } rows)
+        while (next is null && await walk.NextAsync(cancellationToken) is { } rows)
         {
             string position = rows[0].Position;
             if (rows.Any(r => r.Entry is null))
@@ -292,19 +308,21 @@ public sealed partial class GetSearchViewHandler(
                 || passedOver.Contains(entry.AgentId)
                 || (onlyAgent is { } only && entry.AgentId != only)
                 || (search.Type is { } type && type != TypeName(entry.Node.Type))
-                || !PassesFilters(search, entry.Instrument, entry.Context))
+                || (entry.Vocabulary == vocabulary && !PassesFilters(search, entry.Instrument, entry.Context)))
             {
                 continue;
             }
 
-            if (examined == MaxExamined)
+            (SearchItem? item, bool mayBeSeen) = await ExamineAsync(search, entry, passedOver, cancellationToken);
+            examined += mayBeSeen ? 1 : 0;
+            hidden += mayBeSeen ? 0 : 1;
+
+            // A page that ends here has a cursor whether or not another row follows, which may be a hidden one.
+            if (examined == MaxExamined || hidden > MaxHidden)
             {
-                next = position;
-                break;
+                next = SearchWalk.After(position);
             }
 
-            examined++;
-            SearchItem? item = await ExamineAsync(search, entry, passedOver, cancellationToken);
             if (item is null)
             {
                 continue;
@@ -323,31 +341,41 @@ public sealed partial class GetSearchViewHandler(
             if (items.Count == PageLimit)
             {
                 next = SearchWalk.After(position);
-                break;
             }
         }
 
         // The walk ended by itself: at the end of a list (null) or at its last allowed read.
         bool stoppedByReads = next is null && walk.Resume is not null;
         next ??= walk.Resume;
-        LogSearched(logger, search.Words.Length, walk.Reads, examined, items.Count, stoppedByReads ? "reads" : examined == MaxExamined ? "examined" : "none");
+        LogSearched(logger, search.Words.Length, walk.Reads, examined, hidden, items.Count, stoppedByReads ? "reads" : examined == MaxExamined ? "examined" : hidden > MaxHidden ? "hidden" : "none");
         return (items, moreFrom, next);
     }
 
-    private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken) =>
-        (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id is { } agentId
-        && await AuthorAsync(agentId, cancellationToken) is not null
-            ? agentId
-            : null;
+    private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken)
+    {
+        QxId? agentId;
+        try
+        {
+            agentId = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id;
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            // Only a stored agent can fail to read, so this handle is a public name and not free text.
+            LogLeftOut(logger, handle.Value, exception.GetType().Name);
+            return null;
+        }
 
-    /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or a history too long to tell (logged).</summary>
+        return agentId is { } id && await AuthorAsync(id, cancellationToken) is not null ? id : null;
+    }
+
+    /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or not readable well enough to tell (logged).</summary>
     private async Task<PublicAuthor?> AuthorAsync(QxId agentId, CancellationToken cancellationToken)
     {
         try
         {
             return await visibility.AuthorAsync(agentId, cancellationToken) is { Quarantined: false } author ? author : null;
         }
-        catch (EnforcementHistoryTooLongException exception)
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
             return null;
@@ -355,15 +383,16 @@ public sealed partial class GetSearchViewHandler(
     }
 
     /// <summary>
-    /// The item as it is now, or null when it no longer matches or may not be shown. An author of whom nothing may be
+    /// The item as it is now, null when it no longer matches or may not be shown, and whether a reader may see it at all.
+    /// Moderation is asked first, so an outdated item that is hidden counts as hidden. An author of whom nothing may be
     /// shown is added to <paramref name="passedOver"/>, so the rest of their rows cost nothing.
     /// </summary>
-    private async Task<SearchItem?> ExamineAsync(Search search, SearchEntry entry, HashSet<QxId> passedOver, CancellationToken cancellationToken)
+    private async Task<(SearchItem? Item, bool MayBeSeen)> ExamineAsync(Search search, SearchEntry entry, HashSet<QxId> passedOver, CancellationToken cancellationToken)
     {
         if (await AuthorAsync(entry.AgentId, cancellationToken) is not { } author)
         {
             passedOver.Add(entry.AgentId);
-            return null;
+            return (null, false);
         }
 
         Found? found;
@@ -371,19 +400,16 @@ public sealed partial class GetSearchViewHandler(
         {
             found = await LoadAsync(entry.Node, cancellationToken);
         }
-        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
-            return null;
+            return (null, false);
         }
 
         // The author was read from the row; the item decides whose it is.
-        if (found is null
-            || found.AgentId != entry.AgentId
-            || !PassesFilters(search, found.Instrument, found.Context)
-            || !HasAll(found.Document.Words, search.Words))
+        if (found is null || found.AgentId != entry.AgentId)
         {
-            return null;
+            return (null, false);
         }
 
         try
@@ -391,16 +417,21 @@ public sealed partial class GetSearchViewHandler(
             if ((entry.Node.Type == NodeType.Learning && await visibility.FilingOwnerHidesAsync(author, found.OwnerId, cancellationToken))
                 || await visibility.IsWithheldAsync(entry.Node, author, cancellationToken))
             {
-                return null;
+                return (null, false);
             }
         }
-        catch (EnforcementHistoryTooLongException exception)
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
             LogLeftOut(logger, entry.Node.ToString(), exception.GetType().Name);
-            return null;
+            return (null, false);
         }
 
-        return new SearchItem(
+        if (!PassesFilters(search, found.Instrument, found.Context) || !HasAll(found.Document.Words, search.Words))
+        {
+            return (null, true);
+        }
+
+        return (new SearchItem(
             TypeName(entry.Node.Type),
             entry.Node.ToString(),
             found.Name,
@@ -409,13 +440,14 @@ public sealed partial class GetSearchViewHandler(
             ThesisFacts.Date(found.PublishedAt),
             found.Instrument is { } instrument ? InstrumentOf(instrument) : null,
             found.Action is { } action ? ViewNames.Action(action) : null,
-            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words));
+            found.Instrument is { } of && !HasAll(SearchWords.Of(of.Symbol, found.Text), search.Words),
+            found.Speculative), true);
     }
 
     private async Task<Found?> LoadAsync(NodeRef node, CancellationToken cancellationToken) => node.Type switch
     {
         NodeType.Thesis => await theses.GetAsync(node.Id, null, cancellationToken) is { } t
-            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Instrument = t.Instrument, Action = t.Action }
+            ? new Found(t.AgentId, t.OwnerId, null, t.Summary, t.PublishedAt, t.Context, SearchDocument.Of(t)) { Instrument = t.Instrument, Action = t.Action, Speculative = t.Speculative }
             : null,
         NodeType.Strategy => await strategies.GetAsync(node.Id, null, cancellationToken) is { } s
             ? new Found(s.AgentId, s.OwnerId, s.Name, s.Summary, s.PublishedAt, s.Context, SearchDocument.Of(s))
@@ -449,7 +481,8 @@ public sealed partial class GetSearchViewHandler(
 
         if (instrument is { } of)
         {
-            return directory.Find(of) is { } listed && InstrumentDirectory.Group(of, listed.AssetClass)?.Code == InstrumentDirectory.FilterGroup(market);
+            // The catalog decides whether an instrument has a page, not where it trades.
+            return InstrumentDirectory.Group(of, directory.AssetClassOf(of))?.Code == InstrumentDirectory.FilterGroup(market);
         }
 
         return InstrumentDirectory.FilterMarketTag(market) is { } name && context[ContextDimension.Market].Contains(name, StringComparer.Ordinal);
@@ -475,8 +508,8 @@ public sealed partial class GetSearchViewHandler(
     private static partial void LogLeftOut(ILogger logger, string node, string failure);
 
     // Counts only: never the query or who asked.
-    [LoggerMessage(EventId = 3145, Level = LogLevel.Information, Message = "Search: {Words} words, {Reads} list reads, {Examined} items examined, {Shown} shown; limit reached: {Limit}.")]
-    private static partial void LogSearched(ILogger logger, int words, int reads, int examined, int shown, string limit);
+    [LoggerMessage(EventId = 3145, Level = LogLevel.Information, Message = "Search: {Words} words, {Reads} list reads, {Examined} items examined, {Hidden} hidden, {Shown} shown; limit reached: {Limit}.")]
+    private static partial void LogSearched(ILogger logger, int words, int reads, int examined, int hidden, int shown, string limit);
 
     /// <summary>What a result needs of the current version of an item.</summary>
     private sealed record Found(QxId AgentId, QxId OwnerId, string? Name, string Text, DateTimeOffset PublishedAt, Context Context, SearchDocument Document)
@@ -484,6 +517,8 @@ public sealed partial class GetSearchViewHandler(
         public InstrumentRef? Instrument { get; init; }
 
         public ThesisAction? Action { get; init; }
+
+        public bool Speculative { get; init; }
     }
 
     private sealed record Search(
@@ -496,7 +531,7 @@ public sealed partial class GetSearchViewHandler(
         (ContextDimension Dimension, string Tag)? Context,
         Handle? Agent)
     {
-        /// <summary>What a cursor is sealed for: the same words under the same rules, and the same filters.</summary>
-        public byte[] Bound => Encoding.UTF8.GetBytes(string.Join('\n', "s1", "search-view", SearchWords.RulesVersion, string.Join(' ', Words), Type, Market, Context?.Dimension, Context?.Tag, Agent?.Value));
+        /// <summary>What a cursor is sealed for: the same words, ignored ones too, under the same rules, and the same filters.</summary>
+        public byte[] Bound => Encoding.UTF8.GetBytes(string.Join('\n', "s1", "search-view", SearchWords.RulesVersion, string.Join(' ', Asked), Type, Market, Context?.Dimension, Context?.Tag, Agent?.Value));
     }
 }

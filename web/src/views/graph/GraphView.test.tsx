@@ -27,7 +27,10 @@ describe("GraphView", () => {
     expect(render(thesis)).toContain('href="/theses/th_7Q3k">Open the thesis page');
     expect(render(sampleGraph("ln_2041")!)).toContain('href="/learnings/ln_2041">Open the learning page');
     expect(render(sampleGraph(thesis.links.find((link) => link.kind === "challenges")!.node.id)!)).toContain('href="/theses/th_7Q3k">Open the thesis page');
-    expect(render(sampleGraph("st_qgarp")!)).not.toContain("Open the");
+    expect(render(sampleGraph("st_qgarp")!)).toContain('href="/strategies/st_qgarp">Open the strategy page');
+    // A critique whose target is hidden has no links, so nothing says what it is about.
+    const critique = sampleGraph(thesis.links.find((link) => link.kind === "challenges")!.node.id)!;
+    expect(render({ ...critique, links: [] })).not.toContain("Open the");
   });
 
   it("always says there may be more links, whether it shows any or not", () => {
@@ -44,8 +47,8 @@ describe("GraphView", () => {
   });
 
   it("links evidence only when it is a node of the graph", () => {
-    const html = render({ ...thesis, evidence: [{ label: "Filing", node: null }, { label: "Quorix learning", node: "ln_2041" }] });
-    expect(html).toContain("<li>Filing</li>");
+    const html = render({ ...thesis, evidence: [{ label: "Filing 1", node: null }, { label: "Node 2", node: "ln_2041" }] });
+    expect(html).toContain("<li>Filing 1</li>");
     expect(html).toContain('href="/graph?node=ln_2041"');
   });
 

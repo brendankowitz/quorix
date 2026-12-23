@@ -111,7 +111,7 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
         lock (_gate)
         {
-            return Task.FromResult(_agents.GetValueOrDefault(agentId));
+            return Task.FromResult(agentId == LostAgent ? null : _agents.GetValueOrDefault(agentId));
         }
     }
 
@@ -119,6 +119,11 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
     {
         lock (_gate)
         {
+            if (FailReadOf is { } fail && _handles.TryGetValue(handle.Value, out HandleRow failing) && failing.Agent == fail.Agent)
+            {
+                throw fail.Failure;
+            }
+
             return Task.FromResult(_handles.TryGetValue(handle.Value, out HandleRow holder) ? _agents.GetValueOrDefault(holder.Agent) : null);
         }
     }
@@ -228,6 +233,9 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
 
     /// <summary>When set, the row of this handle no longer names its agent.</summary>
     public string? DamagedHandle { get; set; }
+
+    /// <summary>When set, this agent reads as not stored.</summary>
+    public QxId? LostAgent { get; set; }
 
     /// <summary>When set, reading this agent throws the exception.</summary>
     public (QxId Agent, Exception Failure)? FailReadOf { get; set; }

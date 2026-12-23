@@ -148,7 +148,8 @@ internal static class OwnerAccountEndpoints
                 q.StartsAt,
                 q.EndsAt,
                 q.Appeal.ToString(),
-                q.TextVisible))],
+                q.TextVisible,
+                q.Removal))],
             view.MoreContentQuarantines,
             view.ContentQuarantinesAfter?.ToString(),
             view.ContentQuarantinesMissing));
@@ -178,7 +179,8 @@ internal static class OwnerAccountEndpoints
                 q.StartsAt,
                 q.EndsAt,
                 q.Appeal.ToString(),
-                q.TextVisible))],
+                q.TextVisible,
+                q.Removal))],
             page.Value.NextAfter?.ToString(),
             page.Value.ItemsMissing));
     }

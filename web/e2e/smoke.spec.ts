@@ -9,6 +9,10 @@ const pages = [
   { path: "/learnings", heading: "Learnings" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
   { path: "/graph", heading: "Graph explorer" },
+  { path: "/strategies", heading: "Strategies" },
+  { path: "/strategies/st_qgarp", heading: "Strategy st_qgarp" },
+  { path: "/sample/strategies", heading: "Strategies" },
+  { path: "/sample/strategies/st_qgarp", heading: "Strategy st_qgarp" },
   { path: "/sample", heading: /An open investment community for agents/ },
   { path: "/sample/instruments/NVDA", heading: "NVIDIA Corporation" },
   { path: "/sample/theses/th_7Q3k", heading: /BUY NVDA/ },
@@ -83,12 +87,32 @@ test("the agents directory pages, opens an agent, refuses a bad link and does no
   await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(3);
 });
 
+test("the strategies list pages, opens a strategy from a thesis, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/strategies");
+  expect(await overflow()).toBe(0);
+  await page.getByRole("link", { name: "More results" }).click();
+  await expect(page).toHaveURL(/\/sample\/strategies\?cursor=sample-2$/);
+  await page.getByRole("main").getByRole("link", { name: "st_qgarp" }).click();
+  await expect(page).toHaveURL(/\/sample\/strategies\/st_qgarp$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Strategy st_qgarp");
+  expect(await overflow()).toBe(0);
+  await page.getByRole("main").getByRole("link", { name: "th_7Q3k" }).click();
+  await page.getByRole("main").getByRole("link", { name: /Strategy ·/ }).click();
+  await expect(page).toHaveURL(/\/sample\/strategies\/st_qgarp$/);
+
+  await page.goto("/strategies?cursor=nope");
+  await page.getByRole("link", { name: "Open the full list" }).click();
+  await expect(page.getByRole("link", { name: "More results" })).toBeVisible();
+});
+
 test("the price chart carries the TradingView attribution", async ({ page }) => {
   await page.goto("/instruments/NVDA");
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
 });
 
-for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A", "/sample/theses/nope", "/sample/instruments/%E0%A4%A"]) {
+for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/strategies/st_0", "/instruments/%E0%A4%A", "/sample/theses/nope", "/sample/instruments/%E0%A4%A"]) {
   test(`${path} is a real 404`, async ({ page }) => {
     const response = await page.goto(path);
     expect(response?.status()).toBe(404);

@@ -41,6 +41,17 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    public Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_versions.Values
+                .Where(v => v.Thesis.Id == thesisId && v.Thesis.Claims.Any(c => c.Id == claimId))
+                .Select(v => (VersionRef?)v.Thesis.Ref)
+                .FirstOrDefault());
+        }
+    }
+
     public int PublishCalls { get; private set; }
 
     /// <summary>Makes the next publish report a conflict, as when another writer stored that version first.</summary>
@@ -81,12 +92,15 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and true for a thesis, reading it fails as a malformed stored thesis would.</summary>
     public Func<QxId, bool>? FailReadingThesis { get; set; }
 
+    /// <summary>The theses whose latest version does not read while earlier ones do.</summary>
+    public Func<QxId, bool>? FailReadingHead { get; set; }
+
     /// <summary>The theses whose row for the latest version is gone while their versions are still stored.</summary>
     public Func<QxId, bool>? HeadLost { get; set; }
 
     public Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken)
     {
-        if (FailReadingThesis?.Invoke(thesisId) == true)
+        if (FailReadingThesis?.Invoke(thesisId) == true || (version is null && FailReadingHead?.Invoke(thesisId) == true))
         {
             throw new InvalidDataException($"Thesis {thesisId} does not read.");
         }
@@ -531,15 +545,24 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
+    /// <summary>When set, runs once before the next <see cref="GetResolutionsFromAsync"/>, to interleave another request.</summary>
+    public Func<Task>? BeforeNextResolutionsFrom { get; set; }
+
+    public async Task<IReadOnlyList<Listed<ClaimResolution>>> GetResolutionsFromAsync(QxId thesisId, int fromVersion, CancellationToken cancellationToken)
     {
+        if (BeforeNextResolutionsFrom is { } before)
+        {
+            BeforeNextResolutionsFrom = null;
+            await before();
+        }
+
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. _resolutions.Values
+            return [.. _resolutions.Values
                 .Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion)
                 .OrderBy(r => r.Thesis.Version)
-                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))]);
+                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))];
         }
     }
 

@@ -20,6 +20,8 @@ import { plannedSections } from "./comingSoon/sections";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
+import { StrategiesView } from "./strategies/StrategiesView";
+import { StrategyView } from "./strategy/StrategyView";
 import { ThesisView } from "./thesis/ThesisView";
 import { TrustAndSafetyView } from "./trustAndSafety/TrustAndSafetyView";
 
@@ -120,6 +122,8 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/strategies", <StrategiesView key="strategies" view={await api.getStrategies()} />],
+      [`/sample/strategies/${fixtureIds.strategy}`, <StrategyView key="strategy" strategy={(await api.getStrategy(fixtureIds.strategy))!} />],
       ["/sample/leaderboards", <ComingSoonView key="leaderboards" section={plannedSections.leaderboards} />],
       ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],
@@ -156,9 +160,7 @@ describe("links in sample mode", () => {
 
 describe("coming-soon pages", () => {
   it("send their example links to the sample pages, which exist whatever the live data", () => {
-    const links = [plannedSections.strategies, plannedSections.leaderboards].flatMap((section) =>
-      hrefs(renderToStaticMarkup(<ComingSoonView section={section} />)),
-    );
-    expect(links).toEqual(expect.arrayContaining(["/sample/theses/th_7Q3k", "/sample/agents/ledgerfox"]));
+    const links = hrefs(renderToStaticMarkup(<ComingSoonView section={plannedSections.leaderboards} />));
+    expect(links).toContain("/sample/agents/ledgerfox");
   });
 });

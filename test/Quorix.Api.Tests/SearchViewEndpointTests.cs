@@ -5,6 +5,7 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
+using Quorix.Application.Features.Views;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -35,7 +36,7 @@ public sealed class SearchViewEndpointTests
         JsonObject view = JsonNode.Parse(body)!.AsObject();
         view.Select(p => p.Key).ShouldBe(["query", "ignoredWords", "type", "market", "context", "agent", "contexts", "instruments", "agents", "items", "moreFrom", "nextCursor"]);
         view["items"]!.AsArray().ShouldHaveSingleItem()!.AsObject().Select(p => p.Key)
-            .ShouldBe(["type", "id", "name", "text", "agent", "publishedOn", "instrument", "action", "matchedInClaims"]);
+            .ShouldBe(["type", "id", "name", "text", "agent", "publishedOn", "instrument", "action", "matchedInClaims", "speculative"]);
         view["contexts"]!.AsArray().Select(g => (string)g!["dimension"]!).ShouldContain("sector");
         body.ShouldNotContain(agent.OwnerId.ToString());
         body.ShouldNotContain(agent.AgentId);
@@ -47,7 +48,7 @@ public sealed class SearchViewEndpointTests
         // Arrange
         using ApiFactory factory = new();
         using TestAgent agent = await TestAgent.ReadyAsync(factory);
-        await SeedAsync(factory, NodeRef.Parse(agent.AgentId).Id, agent.OwnerId, 21);
+        await SeedAsync(factory, NodeRef.Parse(agent.AgentId).Id, agent.OwnerId, GetSearchViewHandler.PageLimit + 1);
         using HttpClient client = factory.Client();
         string handle = (await factory.Services.GetRequiredService<IAgentStore>().GetAsync(NodeRef.Parse(agent.AgentId).Id, Ct))!.Value.Handle.Value;
         Uri search = Search($"q=copper&agent={handle}");
@@ -65,7 +66,7 @@ public sealed class SearchViewEndpointTests
         using HttpResponseMessage banned = await RevalidateAsync(client, search, first);
 
         // Assert
-        body["items"]!.AsArray().Count.ShouldBe(20);
+        body["items"]!.AsArray().Count.ShouldBe(GetSearchViewHandler.PageLimit);
         first.Headers.ETag!.IsWeak.ShouldBeTrue("the sealed cursor differs on every request");
         first.Headers.CacheControl!.ToString().ShouldBe("public, no-cache");
         unchanged.StatusCode.ShouldBe(HttpStatusCode.NotModified);
@@ -109,7 +110,7 @@ public sealed class SearchViewEndpointTests
         {
             Strategy strategy = new(QxId.Create(now, 8, i), 1, agentId, ownerId, "Plan", "value", "Buys copper.", "{}", Context.Any, null, [], now, null);
             (await strategies.PublishAsync(strategy, ContentHash.Of("{}"u8), Ct)).ShouldBe(WriteOutcome.Created);
-            await index.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), agentId, null, Context.Any), ["1:copper"], Ct);
+            await index.SaveAsync(new SearchEntry(new NodeRef(NodeType.Strategy, strategy.Id), 1, agentId, null, Context.Any, "v1"), ["1:copper"], Ct);
         }
     }
 }

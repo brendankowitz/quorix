@@ -17,8 +17,14 @@ public sealed class InMemoryStorageFactory : IStorageFactory
     {
         InMemoryDatabase db = new();
         FakeTimeProvider clock = new(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        InMemoryReportCaseStore reportCases = new(db);
         return ValueTask.FromResult(new StorageHarness
         {
+            OpenEarlierReportCaseAsync = (target, caseId, openedAt) =>
+            {
+                reportCases.OpenUnlinked(target, caseId, openedAt);
+                return Task.CompletedTask;
+            },
             Agents = new InMemoryAgentStore(db),
             Owners = new InMemoryOwnerStore(db),
             Theses = new InMemoryThesisStore(db),
@@ -41,7 +47,7 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             AgentClaims = new InMemoryAgentClaimStore(db),
             RulesAcknowledgements = new InMemoryRulesAcknowledgementStore(db),
             Reports = new InMemoryReportStore(db),
-            ReportCases = new InMemoryReportCaseStore(db),
+            ReportCases = reportCases,
             Feedback = new InMemoryFeedbackStore(db),
             HashKeys = new InMemoryHashKeyStore(db),
             AccessTokens = new InMemoryAccessTokenStore(db),
@@ -56,6 +62,8 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             TrackRecords = new InMemoryTrackRecordStore(db),
             Directions = new InMemoryDirectionStore(db),
             LearningEvidence = new InMemoryLearningEvidenceStore(db),
+            Attestations = new InMemoryAttestationStore(db),
+            AttestationAccuracy = new InMemoryAttestationAccuracyStore(db),
             Maintenance = new InMemoryMaintenanceStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
             Visibility = new InMemoryVisibilityQueue(clock, MaxDequeueCount),

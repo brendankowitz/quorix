@@ -24,12 +24,12 @@ public sealed class GetDebateHandler(AgentNodes nodes, PublicTheses theses) : IR
             return QxResult.Failure<DebateResult>(invalid);
         }
 
-        if (!NodeRef.TryParse(request.TargetId, out NodeRef target) || await nodes.GetAsync(target, cancellationToken) is not { } shown)
+        if (!NodeRef.TryParse(request.TargetId, out NodeRef target) || await nodes.GetByIdAsync(target, cancellationToken) is not { } shown)
         {
             return QxResult.Failure<DebateResult>(QxError.NotFound("No visible node has that ID; check it with qx_get."));
         }
 
-        var critiques = await theses.CritiquesAsync(target, cancellationToken);
+        var critiques = await theses.CritiquesAsync(target, shown.Quarantined, cancellationToken);
         Dictionary<QxId, List<AgentNode>> children = [];
         List<(Stance Stance, AgentNode Node)> top = [];
         Dictionary<string, QxId> idOf = new(StringComparer.Ordinal);

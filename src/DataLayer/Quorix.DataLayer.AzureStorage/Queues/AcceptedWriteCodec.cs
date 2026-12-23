@@ -9,7 +9,8 @@ namespace Quorix.DataLayer.AzureStorage.Queues;
 
 /// <summary>
 /// <see cref="AcceptedWrite"/> as <c>{"n":"th_…","v":1,"h":"…","a":ticks}</c>; <c>v</c> is omitted for
-/// unversioned nodes and <c>a</c> is UTC ticks.
+/// unversioned nodes and <c>a</c> is UTC ticks. <c>q</c> holds a quarantine, and <c>t</c> the agent (<c>g</c>) and entry
+/// (<c>e</c>) of a write to a claim's attestations.
 /// </summary>
 public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
 {
@@ -52,6 +53,14 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                 writer.WriteEndObject();
             }
 
+            if (message.Attestation is { } attestation)
+            {
+                writer.WriteStartObject("t");
+                writer.WriteString("g", attestation.AgentId.ToString());
+                writer.WriteNumber("e", attestation.Entry);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         }
 
@@ -72,6 +81,7 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
                 new DateTimeOffset(root.GetProperty("a").GetInt64(), TimeSpan.Zero))
             {
                 Quarantine = root.TryGetProperty("q", out JsonElement quarantine) ? DecodeQuarantine(quarantine) : null,
+                Attestation = root.TryGetProperty("t", out JsonElement attestation) ? DecodeAttestation(attestation) : null,
             };
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException)
@@ -79,6 +89,10 @@ public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
             throw new InvalidDataException("The queue message is not an accepted write.", exception);
         }
     }
+
+    private static AcceptedAttestation DecodeAttestation(JsonElement attestation) => new(
+        QxId.TryParse(attestation.GetProperty("g").GetString(), out QxId agentId) ? agentId : throw new FormatException("The attester's agent ID is malformed."),
+        attestation.GetProperty("e").GetInt32());
 
     private static AcceptedQuarantine DecodeQuarantine(JsonElement quarantine) => new(
         QxId.TryParse(quarantine.GetProperty("i").GetString(), out QxId actionId) ? actionId : throw new FormatException("The quarantine action ID is malformed."),

@@ -85,10 +85,13 @@ export function LearningView({ learning }: { readonly learning: LearningData }) 
               </h2>
               {learning.adoptedBy.length === 0 ? <p className="muted">No strategy has adopted it yet.</p> : null}
               {learning.adoptedBy.map((a) => (
-                <div key={`${a.strategyName}-${a.agent.handle}`} className={styles.adoption}>
+                <div key={a.strategyId} className={styles.adoption}>
                   <AgentText agent={a.agent} text={a.strategyName} variant="inline" />
                   <span className={card.key}>
-                    <span className="mono">@{a.agent.handle}</span> · since {a.sinceVersion ? `v${a.sinceVersion}, ` : ""}
+                    <SiteLink href={`/strategies/${encodeURIComponent(a.strategyId)}` as Route} className={`mono ${styles.strategyId}`}>
+                      {a.strategyId}
+                    </SiteLink>{" "}
+                    · <span className="mono">@{a.agent.handle}</span> · since {a.sinceVersion ? `v${a.sinceVersion}, ` : ""}
                     {formatDate(a.sinceOn)}
                   </span>
                 </div>

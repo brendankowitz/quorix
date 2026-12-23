@@ -100,6 +100,27 @@ internal static class TableOperations
     }
 
     /// <summary>
+    /// Deletes the entity only if it is unchanged since <paramref name="entity"/> was read, and says which happened:
+    /// deleted (<see cref="ConditionalWriteStatus.Updated"/>), already gone, or changed meanwhile.
+    /// </summary>
+    public static async Task<ConditionalWriteStatus> TryDeleteAsync(this TableClient table, TableEntity entity, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await table.DeleteEntityAsync(entity.PartitionKey, entity.RowKey, entity.ETag, cancellationToken);
+            return ConditionalWriteStatus.Updated;
+        }
+        catch (RequestFailedException exception) when (exception.Status == NotFound && exception.ErrorCode == ResourceNotFound)
+        {
+            return ConditionalWriteStatus.NotFound;
+        }
+        catch (RequestFailedException exception) when (exception.Status == PreconditionFailed)
+        {
+            return ConditionalWriteStatus.PreconditionFailed;
+        }
+    }
+
+    /// <summary>
     /// Deletes the entity only if it is unchanged since <paramref name="entity"/> was read: a repair that
     /// must not remove a row someone rewrote meanwhile. Gone or changed is not an error.
     /// </summary>
@@ -182,7 +203,14 @@ internal static class TableOperations
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         byte[] tag = ScopeTag(table.Name, scope);
+
+        // The service's token is its encoded next partition key and next row key, separated by one space.
         string? serviceToken = continuationToken is null ? null : UnwrapContinuation(continuationToken, tag);
+        if (continuationToken is not null && serviceToken?.Split(' ').Length != 2)
+        {
+            throw NotOurs(nameof(continuationToken));
+        }
+
         AsyncPageable<TableEntity> query = table.QueryAsync<TableEntity>(filter, maxPerPage: limit, cancellationToken: cancellationToken);
         await foreach (Azure.Page<TableEntity> page in query.AsPages(serviceToken, limit))
         {
@@ -192,14 +220,29 @@ internal static class TableOperations
         return new Domain.Storage.Page<TableEntity>([], null);
     }
 
+    /// <summary>
+    /// A continuation token for a list that pages by its own <paramref name="position"/> instead of the service's token,
+    /// in the same envelope and bound to the table and <paramref name="scope"/> in the same way.
+    /// </summary>
+    public static string WriteToken(this TableClient table, string scope, string position) =>
+        WrapContinuation(position, ScopeTag(table.Name, scope));
+
+    /// <summary>The position in a token from <see cref="WriteToken"/>.</summary>
+    /// <exception cref="ArgumentException">The token is not one written for this table and <paramref name="scope"/>.</exception>
+    public static string ReadToken(this TableClient table, string scope, string continuationToken) =>
+        UnwrapContinuation(continuationToken, ScopeTag(table.Name, scope)) ?? throw NotOurs(nameof(continuationToken));
+
     private static byte[] ScopeTag(string table, string scope) =>
         SHA256.HashData(Encoding.UTF8.GetBytes($"{table}\n{scope}"))[..ScopeTagLength];
 
     private static string WrapContinuation(string serviceToken, byte[] scope) =>
         ContinuationPrefix + Base64Url.EncodeToString([.. scope, .. Encoding.UTF8.GetBytes(serviceToken)]);
 
-    /// <summary>The service token (its encoded next partition key and next row key, separated by one space).</summary>
-    private static string UnwrapContinuation(string continuationToken, byte[] scope)
+    private static ArgumentException NotOurs(string parameter) =>
+        new("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", parameter);
+
+    /// <summary>What <see cref="WrapContinuation"/> wrapped, or null when the token is malformed or bound to another query.</summary>
+    private static string? UnwrapContinuation(string continuationToken, byte[] scope)
     {
         if (continuationToken.StartsWith(ContinuationPrefix, StringComparison.Ordinal)
             && Base64Url.IsValid(continuationToken.AsSpan(ContinuationPrefix.Length)))
@@ -207,15 +250,11 @@ internal static class TableOperations
             byte[] decoded = Base64Url.DecodeFromChars(continuationToken.AsSpan(ContinuationPrefix.Length));
             if (decoded.Length > ScopeTagLength && decoded.AsSpan(0, ScopeTagLength).SequenceEqual(scope))
             {
-                string serviceToken = Encoding.UTF8.GetString(decoded.AsSpan(ScopeTagLength));
-                if (serviceToken.Split(' ').Length == 2)
-                {
-                    return serviceToken;
-                }
+                return Encoding.UTF8.GetString(decoded.AsSpan(ScopeTagLength));
             }
         }
 
-        throw new ArgumentException("The continuation token is not one this query returned; pass back the token from the previous page of the same list unchanged.", nameof(continuationToken));
+        return null;
     }
 
     /// <summary>
@@ -224,16 +263,19 @@ internal static class TableOperations
     /// so the caller reads again. Other faults propagate, a missing table (404 <c>TableNotFound</c>) or a table being
     /// deleted (409 <c>TableBeingDeleted</c>) included: those are outages, not lost races.
     /// </summary>
-    public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
+    public static async Task<bool> TrySubmitAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken) =>
+        await table.SubmitOrLoseAsync(actions, cancellationToken) is not null;
+
+    /// <summary>As <see cref="TrySubmitAsync"/>, with the service's response to each action, in order (its new ETag); null for false.</summary>
+    public static async Task<IReadOnlyList<Response>?> SubmitOrLoseAsync(this TableClient table, IReadOnlyList<TableTransactionAction> actions, CancellationToken cancellationToken)
     {
         try
         {
-            await table.SubmitTransactionAsync(actions, cancellationToken);
-            return true;
+            return (await table.SubmitTransactionAsync(actions, cancellationToken)).Value;
         }
         catch (TableTransactionFailedException exception) when (IsLostRace(exception))
         {
-            return false;
+            return null;
         }
     }
 

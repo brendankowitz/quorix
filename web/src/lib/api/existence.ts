@@ -3,14 +3,14 @@ import { normaliseBaseUrl } from "./liveClient";
 import { safeDecode, safeDecodeHandle } from "@/lib/routeParams";
 
 /** Detail pages whose existence the proxy checks; the names match both the page and API paths. */
-export type DetailKind = "instruments" | "theses" | "agents" | "learnings";
+export type DetailKind = "instruments" | "theses" | "agents" | "learnings" | "strategies";
 
 export type DetailRoute =
   | { readonly kind: DetailKind; readonly id: string }
   /** A detail URL whose identifier is malformed: always not found. */
   | { readonly kind: DetailKind; readonly id: null };
 
-const DETAIL_PATH = /^\/(instruments|theses|agents|learnings)\/([^/]+)\/?$/;
+const DETAIL_PATH = /^\/(instruments|theses|agents|learnings|strategies)\/([^/]+)\/?$/;
 
 /** Recognises `/instruments/NVDA` and friends; `null` for any other path. */
 export function parseDetailRoute(pathname: string): DetailRoute | null {
@@ -61,6 +61,7 @@ export function createExistenceChecker(options: ExistenceCheckerOptions): (route
       theses: fixtures.getThesis,
       agents: fixtures.getAgent,
       learnings: fixtures.getLearning,
+      strategies: fixtures.getStrategy,
     };
     return async ({ kind, id }) => (await lookups[kind](id)) !== null;
   }

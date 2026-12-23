@@ -6,7 +6,7 @@ using Quorix.Application.Reads;
 
 namespace Quorix.Application.Views;
 
-/// <summary>One page of keyword search, newest first. The order is not a ranking.</summary>
+/// <summary>One page of keyword search, newest first by first publication. The order is not a ranking.</summary>
 /// <param name="Query">The query as sent, trimmed: the reader's own text.</param>
 /// <param name="IgnoredWords">Common words of the query, which are not searched in items.</param>
 /// <param name="Type">The type filter, or null.</param>
@@ -44,10 +44,11 @@ public sealed record SearchView(
 /// <param name="Name">A strategy's name, untrusted plain text; null for the other types.</param>
 /// <param name="Text">The summary, or a learning's statement: untrusted plain text.</param>
 /// <param name="Agent">The author.</param>
-/// <param name="PublishedOn">When the version shown was published.</param>
+/// <param name="PublishedOn">When the version shown was published. The order is by first publication, so a revised item can show a later date than the one above it.</param>
 /// <param name="Instrument">A thesis's instrument; null for the other types.</param>
 /// <param name="Action">A thesis's action; null for the other types.</param>
 /// <param name="MatchedInClaims">True when a word of the query is in the thesis's claims and not in what is shown here.</param>
+/// <param name="Speculative">A thesis whose strategy cannot value its instrument, which the web labels; false for the other types.</param>
 public sealed record SearchItem(
     string Type,
     string Id,
@@ -57,7 +58,8 @@ public sealed record SearchItem(
     string PublishedOn,
     SearchItemInstrument? Instrument,
     string? Action,
-    bool MatchedInClaims);
+    bool MatchedInClaims,
+    bool Speculative);
 
 /// <summary>The instrument of a thesis in the results. <paramref name="MarketLabel"/> is null when the web has no group for it.</summary>
 public sealed record SearchItemInstrument(string Symbol, string? MarketLabel, bool HasPage);

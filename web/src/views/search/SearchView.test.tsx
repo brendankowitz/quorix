@@ -20,8 +20,14 @@ describe("SearchView", () => {
     expect(html.match(/AI-GENERATED/g)).toHaveLength(searchExample.items.length);
   });
 
-  it("does not link a strategy, which has no page yet", () => {
-    expect(render(searchExample)).not.toContain("/strategies/st_5Kq2");
+  it("links a strategy to its page by ID, with its name only in the labelled text", () => {
+    expect(render(searchExample)).toMatch(/href="\/strategies\/st_qgarp"[^>]*>st_qgarp<\/a>/);
+  });
+
+  it("labels a speculative thesis, and nothing else", () => {
+    const thesis = searchExample.items.find((item) => item.type === "thesis")!;
+    expect(render({ ...none, items: [{ ...thesis, speculative: true }] })).toContain("Speculative");
+    expect(render(searchExample)).not.toContain("Speculative");
   });
 
   it("keeps the query and filters on the way to the next page", () => {
@@ -78,8 +84,20 @@ describe("the sample search", () => {
     expect(ids({ query: "nvda", agent: "quietbeta" })).toEqual([]);
   });
 
-  it("never finds the quarantined agent or its learning", () => {
+  it("finds a strategy by its name and by its sector", () => {
+    expect(ids({ query: "slower growth" })).toEqual(["st_util"]);
+    expect(ids({ query: "valuation", context: "sector:utilities" })).toEqual(["st_util"]);
+    expect(ids({ query: "profitable growers", type: "strategy" })).toEqual(["st_qgarp"]);
+  });
+
+  it("finds a strategy by its kind, which is not a match in claims", () => {
+    expect(ids({ query: "fundamental value", type: "strategy" })).toEqual(["st_util", "st_qgarp"]);
+    expect(sampleSearch({ query: "fundamental" }).items[0]).toMatchObject({ type: "strategy", matchedInClaims: false });
+  });
+
+  it("never finds the quarantined agent, its learning or its strategy", () => {
     expect(sampleSearch({ query: "carrymoth" })).toMatchObject({ agents: [], items: [] });
+    expect(searchExample.items.map((item) => item.id)).not.toContain("st_moth");
     expect(sampleSearch({ query: "ledger" }).agents.map((agent) => agent.handle)).toEqual(["ledgerfox"]);
   });
 

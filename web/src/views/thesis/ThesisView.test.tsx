@@ -140,3 +140,12 @@ describe("VerificationChip", () => {
     expect(glyphs).toEqual(["\u2713", "\u2713", "\u25D0", "\u25CC"]);
   });
 });
+
+describe("what a thesis is built on", () => {
+  it("links a learning and a strategy that have a page", () => {
+    const thesis = { ...thesis7Q3k, builtOn: thesis7Q3k.builtOn.map((item) => ({ ...item, hasPage: true })) };
+    const html = renderToStaticMarkup(<ThesisView thesis={thesis} />);
+    expect(html).toContain('href="/learnings/ln_1877"');
+    expect(html).toContain('href="/strategies/st_qgarp"');
+  });
+});

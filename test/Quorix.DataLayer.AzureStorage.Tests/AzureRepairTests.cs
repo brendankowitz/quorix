@@ -7,6 +7,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Time.Testing;
+using Quorix.DataLayer.AzureStorage.Mapping;
 using Quorix.DataLayer.AzureStorage.Queues;
 using Quorix.DataLayer.AzureStorage.Stores;
 using Quorix.DataLayer.AzureStorage.Tables;
@@ -26,6 +27,48 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     private static readonly DateTimeOffset WindowStart = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAClaim_WhenItsVersionIsFound_ThenTheLookupRowIsEnoughAndTheVersionRowsAnswerWithoutIt(bool lookup)
+    {
+        // Arrange: only one of the two ways to find the claim is left. The thesis stays damaged, so its instrument is its
+        // own: other tests list the sample one's theses.
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis(instrument: InstrumentRef.Create("NYSE", "Z" + Samples.Unique(6).ToUpperInvariant()));
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        string removed = lookup ? StorageKeys.ClaimRow(1, 0) : StorageKeys.ClaimVersionRow(thesis.Claims[0].Id);
+        (await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), removed, ETag.All, Ct)).Status.ShouldBe(204);
+
+        // Act and assert; publishing again, as a replay does, brings the lookup row back (finding the claim may have, too).
+        (await store.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct)).ShouldBe(thesis.Ref);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
+        (await store.PublishAsync(thesis, Samples.Hash("v1"), Ct)).ShouldBe(WriteOutcome.AlreadyExists);
+        (await fixture.Tables.Theses.GetEntityIfExistsAsync<TableEntity>(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), cancellationToken: Ct)).HasValue.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task GivenAClaimStoredBeforeItsLookupRow_WhenItsVersionIsFoundTwice_ThenTheVersionsAreScannedOnce()
+    {
+        // Arrange
+        AzureThesisStore store = new(fixture.Tables);
+        Thesis thesis = Samples.Thesis();
+        await store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await fixture.Tables.Theses.DeleteEntityAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.ClaimVersionRow(thesis.Claims[0].Id), ETag.All, Ct);
+        RequestProbe probe = new();
+        AzureThesisStore probed = new(probe.Tables(fixture));
+
+        // Act
+        VersionRef? first = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+        int scansOfTheFirst = probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal));
+        VersionRef? second = await probed.FindClaimVersionAsync(thesis.Id, thesis.Claims[0].Id, Ct);
+
+        // Assert
+        (first, second).ShouldBe((thesis.Ref, thesis.Ref));
+        scansOfTheFirst.ShouldBe(1);
+        probe.Requests.Count(r => r.Contains("$filter", StringComparison.Ordinal)).ShouldBe(1);
+    }
 
     [Fact]
     public async Task GivenTheOwnerQuotaStepFails_WhenConsuming_ThenTheAgentUnitIsGivenBackAndTheErrorSurfaces()
@@ -596,6 +639,44 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         (await new AzureQuotaStore(fixture.Tables).TryConsumeAsync(agent, Samples.NewId(), QuotaKind.Theses, WindowStart, WindowStart.AddDays(1), 0, null, Ct)).AgentUsed;
 
     [Fact]
+    public async Task GivenAPropertyOfAnotherType_WhenAStrategyIsRead_ThenItIsReportedAsDamagedData()
+    {
+        // Arrange: readers leave out an item whose data is damaged, but let an invalid operation fail the request.
+        QxId id = Samples.NewId();
+        await fixture.Tables.Strategies.AddEntityAsync(new TableEntity(StorageKeys.ObjectPartition(id), StorageKeys.Head) { ["v"] = "one" }, Ct);
+
+        // Act and assert
+        await Should.ThrowAsync<InvalidDataException>(() => new AzureStrategyStore(fixture.Tables).GetAsync(id, null, Ct));
+    }
+
+    [Fact]
+    public async Task GivenDamagedEdges_WhenTheyAreListedByRow_ThenEachIsNullAndTheRestIsListed()
+    {
+        // Arrange
+        NodeRef target = new(NodeType.Strategy, Samples.NewId());
+        AzureEdgeStore store = new(fixture.Tables);
+        Edge sound = new(EdgeType.Forks, new NodeRef(NodeType.Strategy, Samples.NewId()), target, DateTimeOffset.UnixEpoch, null);
+        await store.AddAsync(sound, Ct);
+        foreach (Action<TableEntity> damage in new Action<TableEntity>[] { e => e.Remove("f"), e => e["f"] = "nope", e => e["f"] = new NodeRef(NodeType.Strategy, Samples.NewId()).ToString(), e => e["ty"] = "text", e => e["c"] = long.MaxValue })
+        {
+            TableEntity row = GraphEntities.EdgeIn(sound with { From = new NodeRef(NodeType.Strategy, Samples.NewId()) });
+            damage(row);
+            await fixture.Tables.EdgesIn.AddEntityAsync(row, Ct);
+        }
+
+        // Its key and properties agree, but no write allows a learning to fork a strategy.
+        await fixture.Tables.EdgesIn.AddEntityAsync(GraphEntities.EdgeIn(sound with { From = new NodeRef(NodeType.Learning, Samples.NewId()) }), Ct);
+
+        // Act
+        List<Edge?> listed = await Equivalence.ReadAllAsync(t => store.ListIncomingRowsAsync(target, EdgeType.Forks, 2, t, Ct));
+
+        // Assert
+        listed.Count.ShouldBe(7);
+        listed.OfType<Edge>().ShouldBe([sound]);
+        await Should.ThrowAsync<Exception>(() => store.ListIncomingAsync(target, EdgeType.Forks, 10, null, Ct));
+    }
+
+    [Fact]
     public async Task GivenDamagedStrategyListRows_WhenTheListIsRead_ThenTheyComeBackWithoutAnAgentAndTheRestIsListed()
     {
         // Arrange: a table of its own, so the damaged rows are in no other test's list.
@@ -605,17 +686,22 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
         {
             AzureStrategyListStore store = new(tables);
             StrategyListRow sound = new(Samples.NewId(), Samples.NewId());
-            await store.TryAddAsync(sound.StrategyId, sound.AgentId!.Value, Ct);
+            await store.TryAddAsync(sound.StrategyId!.Value, sound.AgentId!.Value, Ct);
             QxId[] damaged = [Samples.NewId(), Samples.NewId(), Samples.NewId()];
             await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[0])), Ct);
             await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[1])) { ["a"] = "not-an-id" }, Ct);
             await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, AzureStrategyListStore.RowKey(damaged[2])) { ["a"] = 7 }, Ct);
 
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, "zz:not-an-id") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
+
+            // A sound ID under another prefix is out of the list's order.
+            await tables.StrategyList.AddEntityAsync(new TableEntity(AzureStrategyListStore.Partition, $"0000000000000000:{Samples.NewId()}") { ["a"] = sound.AgentId.Value.ToString() }, Ct);
+
             // Act
             List<StrategyListRow> listed = await Equivalence.ReadAllAsync(t => store.ListAsync(1, t, Ct));
 
             // Assert
-            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null))], ignoreOrder: true);
+            listed.ShouldBe([sound, .. damaged.Select(id => new StrategyListRow(id, null)), new StrategyListRow(null, sound.AgentId), new StrategyListRow(null, sound.AgentId)], ignoreOrder: true);
         }
         finally
         {
@@ -684,20 +770,43 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     {
         AzureSearchWordStore store = new(fixture.Tables);
         string word = "1:w" + Samples.Unique();
-        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any);
+        SearchEntry sound = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any, "v1");
         await store.SaveAsync(sound, [word], Ct);
         string soundKey = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Position;
         string NewKey() => new NodeRef(NodeType.Thesis, Samples.NewId()) is var node ? $"{StorageKeys.ReverseTime(node.Id)}:{node}" : string.Empty;
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = 7, ["cx"] = "" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
-        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, "0000:not-a-node") { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = 7, ["cx"] = "" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, NewKey()) { ["v"] = 1, ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "", ["i"] = "KO" }, Ct);
+        SearchEntry unversioned = sound with { Node = new NodeRef(NodeType.Thesis, Samples.NewId()) };
+        string unversionedKey = $"{StorageKeys.ReverseTime(unversioned.Node.Id)}:{unversioned.Node}";
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, unversionedKey) { ["vo"] = "v1", ["a"] = sound.AgentId.ToString(), ["cx"] = "" }, Ct);
 
         IReadOnlyList<SearchRow> rows = await store.ListAsync(word, null, 10, Ct);
 
-        rows.Count.ShouldBe(6);
+        rows.Count.ShouldBe(7);
         rows.Where(r => r.Entry is not null).ShouldHaveSingleItem().ShouldBe(new SearchRow(soundKey, sound));
+
+        // Indexing the item again repairs its row.
+        await store.SaveAsync(unversioned, [word], Ct);
+        (await store.ListAsync(word, unversionedKey, 1, Ct)).ShouldHaveSingleItem().Entry.ShouldBe(unversioned);
+    }
+
+    [Fact]
+    public async Task GivenADamagedSearchRowOfALaterVersion_WhenVersionsAreSaved_ThenOnlyTheSameOrALaterOneRepairsIt()
+    {
+        AzureSearchWordStore store = new(fixture.Tables);
+        string word = "1:w" + Samples.Unique();
+        SearchEntry entry = new(new NodeRef(NodeType.Thesis, Samples.NewId()), 1, Samples.NewId(), InstrumentRef.Create("NYSE", "KO"), Context.Any, "v1");
+        await fixture.Tables.SearchWords.AddEntityAsync(new TableEntity(word, $"{StorageKeys.ReverseTime(entry.Node.Id)}:{entry.Node}") { ["v"] = 2, ["vo"] = "v1", ["a"] = entry.AgentId.ToString(), ["cx"] = "nonsense" }, Ct);
+
+        await store.SaveAsync(entry, [word], Ct);
+        SearchEntry? afterOlder = (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Entry;
+        await store.SaveAsync(entry with { Version = 2 }, [word], Ct);
+
+        afterOlder.ShouldBeNull("the row still belongs to version 2");
+        (await store.ListAsync(word, null, 10, Ct)).ShouldHaveSingleItem().Entry.ShouldBe(entry with { Version = 2 });
     }
 
     [Fact]

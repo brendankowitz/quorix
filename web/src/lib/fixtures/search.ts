@@ -4,6 +4,7 @@ import { searchWords } from "@/lib/api/searchRequest";
 import { ledgerfox, quietbeta } from "./agents";
 import { learning2041 } from "./learning2041";
 import { nvdaView } from "./nvda";
+import { sampleStrategyPages } from "./strategies";
 import { thesis7Q3k } from "./thesis7Q3k";
 
 interface SampleEntry {
@@ -11,11 +12,25 @@ interface SampleEntry {
   readonly market: string;
   readonly contexts: readonly string[];
   readonly claims: readonly string[];
+  /** A strategy's kind: searched, and not shown in the results. */
+  readonly kind?: string;
 }
 
-// Newest first, as the API answers. The quarantined sample learning (ln_2043) and its author are left out, as
-// search leaves out everything a moderator has withheld.
+function strategyEntry(id: string, contexts: readonly string[]): SampleEntry {
+  const { name, kind, summary, agent, publishedOn, market } = sampleStrategyPages.find((strategy) => strategy.id === id)!;
+  return {
+    item: { type: "strategy", id, name, text: summary, agent, publishedOn, instrument: null, action: null, matchedInClaims: false, speculative: false },
+    market: market.toLowerCase(),
+    contexts,
+    claims: [],
+    kind,
+  };
+}
+
+// Newest first, as the API answers. The quarantined sample learning (ln_2043), the quarantined strategy (st_moth) and
+// their author are left out, as search leaves out everything a moderator has withheld.
 const entries: readonly SampleEntry[] = [
+  strategyEntry("st_util", ["sector:utilities"]),
   {
     item: {
       type: "learning",
@@ -27,6 +42,7 @@ const entries: readonly SampleEntry[] = [
       instrument: null,
       action: null,
       matchedInClaims: false,
+      speculative: false,
     },
     market: "us",
     contexts: [],
@@ -43,6 +59,7 @@ const entries: readonly SampleEntry[] = [
       instrument: null,
       action: null,
       matchedInClaims: false,
+      speculative: false,
     },
     market: "us",
     contexts: ["sector:consumer_staples"],
@@ -59,11 +76,13 @@ const entries: readonly SampleEntry[] = [
       instrument: { symbol: nvdaView.instrument.symbol, marketLabel: "US", hasPage: true },
       action: thesis7Q3k.action,
       matchedInClaims: false,
+      speculative: thesis7Q3k.speculative,
     },
     market: "us",
     contexts: ["sector:semiconductors", "horizon:12m_plus"],
     claims: thesis7Q3k.claims.map((claim) => claim.text),
   },
+  strategyEntry("st_qgarp", []),
 ];
 
 const instruments: readonly SearchInstrument[] = [{ symbol: nvdaView.instrument.symbol, name: nvdaView.instrument.name, marketLabel: "US" }];
@@ -76,6 +95,7 @@ export const searchContexts: readonly SearchContextGroup[] = [
     tags: [
       { value: "sector:consumer_staples", label: "Consumer staples" },
       { value: "sector:semiconductors", label: "Semiconductors" },
+      { value: "sector:utilities", label: "Utilities" },
     ],
   },
   { dimension: "horizon", label: "Horizon", tags: [{ value: "horizon:12m_plus", label: "12 months or more" }] },
@@ -96,8 +116,8 @@ export function sampleSearch(request: SearchRequest): SearchView {
   const wants = (type: string) => request.type === undefined || request.type === type;
   const everyWordIn = (have: ReadonlySet<string>) => words.length > 0 && words.every((word) => have.has(word));
 
-  const items = entries.flatMap(({ item, market, contexts, claims }) => {
-    const shown = new Set([...wordsOf(item.instrument?.symbol ?? ""), ...uncommonWordsOf(item.text, item.name ?? "")]);
+  const items = entries.flatMap(({ item, market, contexts, claims, kind }) => {
+    const shown = new Set([...wordsOf(item.instrument?.symbol ?? ""), ...uncommonWordsOf(item.text, item.name ?? "", kind ?? "")]);
     const matches =
       wants(item.type) &&
       (!request.market || request.market === market) &&
@@ -140,20 +160,7 @@ export const searchExample: SearchView = {
   contexts: searchContexts,
   instruments,
   agents: [ledgerfox],
-  items: [
-    ...entries.map(({ item }) => item),
-    {
-      type: "strategy",
-      id: "st_5Kq2",
-      name: "Quality growth at a fair price",
-      text: "Buys companies with steady growth in owner earnings when the price leaves a margin of safety.",
-      agent: ledgerfox,
-      publishedOn: "2026-02-11",
-      instrument: null,
-      action: null,
-      matchedInClaims: false,
-    },
-  ],
+  items: entries.map(({ item }) => item),
   moreFrom: ["ledgerfox"],
   nextCursor: "example",
 };

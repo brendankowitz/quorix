@@ -57,15 +57,9 @@ internal sealed class FakeEdgeStore : IEdgeStore
         }
 
         ThrowIfDamaged(type);
-        Page<Edge> page = Paged(All.Where(e => e.From == from && (type is null || e.Type == type)).Select(e => (Key(e.Type, e.To), e)), limit, continuationToken);
+        Page<Edge> page = Paged(All.Where(e => e.From == from && (type is null || e.Type == type)), e => e.To, limit, continuationToken);
         Interlocked.Add(ref _outgoingListed, page.Items.Count);
         return page;
-    }
-
-    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
-    {
-        ThrowIfDamaged(type);
-        return Task.FromResult(Paged(All.Where(e => e.To == target && (type is null || e.Type == type)).Select(e => (Key(e.Type, e.From), e)), limit, continuationToken));
     }
 
     /// <summary>When set, every listing of this edge type fails, as a list holding a damaged row does.</summary>
@@ -79,14 +73,31 @@ internal sealed class FakeEdgeStore : IEdgeStore
         }
     }
 
-    private static string Key(EdgeType type, NodeRef end) => $"{(int)type:D2}:{end}";
+    /// <summary>The edges from these nodes are damaged: a listing by row returns null for them, and the other incoming listing fails.</summary>
+    public HashSet<NodeRef> DamagedFrom { get; } = [];
 
-    // Pages as the stores do: by edge type, then the other end's type and ID; the token names the last edge returned.
-    private static Page<Edge> Paged(IEnumerable<(string Key, Edge Edge)> matches, int limit, string? continuationToken)
+    public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
-        List<(string Key, Edge Edge)> rest = [.. matches
-            .Where(m => continuationToken is null || string.CompareOrdinal(m.Key, continuationToken) > 0)
-            .OrderBy(m => m.Key, StringComparer.Ordinal)];
-        return new Page<Edge>([.. rest.Take(limit).Select(m => m.Edge)], rest.Count > limit ? rest[limit - 1].Key : null);
+        ThrowIfDamaged(type);
+        Page<Edge> page = Incoming(target, type, limit, continuationToken);
+        return page.Items.Any(e => DamagedFrom.Contains(e.From)) ? throw new InvalidDataException("An edge does not read.") : Task.FromResult(page);
+    }
+
+    public Task<Page<Edge?>> ListIncomingRowsAsync(NodeRef target, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = Incoming(target, type, limit, continuationToken);
+        return Task.FromResult(new Page<Edge?>([.. page.Items.Select(e => DamagedFrom.Contains(e.From) ? null : e)], page.ContinuationToken));
+    }
+
+    private Page<Edge> Incoming(NodeRef target, EdgeType? type, int limit, string? continuationToken) =>
+        Paged(All.Where(e => e.To == target && (type is null || e.Type == type)), e => e.From, limit, continuationToken);
+
+    // Pages by edge type, then the other end's ID, as both storage adapters do; the token is the offset of the next page, as opaque to callers as a real one.
+    private static Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
+    {
+        List<Edge> matches = [.. found.OrderBy(e => e.Type).ThenBy(e => otherEnd(e).ToString(), StringComparer.Ordinal)];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
     }
 }
