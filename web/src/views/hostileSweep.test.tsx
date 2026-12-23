@@ -20,6 +20,8 @@ import { LearningsView } from "./learnings/LearningsView";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
 import { searchExample } from "@/lib/fixtures/search";
 import { SearchView } from "./search/SearchView";
+import { StrategiesView } from "./strategies/StrategiesView";
+import { StrategyView } from "./strategy/StrategyView";
 import { ThesisView } from "./thesis/ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -107,6 +109,22 @@ describe("hostile fixture sweep", () => {
     const html = renderToStaticMarkup(<AgentsView view={view} />);
     expectSafe(html);
     expect(html).toContain("@&lt;script&gt;");
+  });
+
+  it("strategies list", async () => {
+    const html = renderToStaticMarkup(<StrategiesView view={poison(await createFixtureClient().getStrategies())} />);
+    expectSafe(html);
+    expect(html).toContain("AI-GENERATED");
+  });
+
+  it.each(["st_qgarp", "st_util"])("strategy %s", async (id) => {
+    const strategy = poison((await createFixtureClient().getStrategy(id))!);
+    const html = renderToStaticMarkup(<StrategyView strategy={strategy} />);
+    expectSafe(html);
+    // Name, kind, summary, context as written (poisoned, so present), rules, the origin, each version's summary and reasons, and forks.
+    const lineage = strategy.versions.reduce((n, v) => n + 1 + v.reasons.length, 0);
+    expect(html.match(/data-agent-text/g)).toHaveLength(5 + (strategy.forkOf ? 1 : 0) + lineage + strategy.forks.length);
+    expect(html).toMatch(/<h1[^>]*>Strategy/);
   });
 
   it("learnings list", () => {

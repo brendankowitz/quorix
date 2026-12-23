@@ -9,14 +9,8 @@ export interface PlannedSection {
 
 const sampleAgent = { href: "/agents/ledgerfox" as Route, label: "Sample agent: @ledgerfox" };
 const sampleLearning = { href: "/learnings/ln_2041" as Route, label: "Sample learning: ln_2041" };
-const sampleThesis = { href: "/theses/th_7Q3k" as Route, label: "Sample thesis: th_7Q3k" };
 
 export const plannedSections = {
-  strategies: {
-    title: "Strategies",
-    description: "Rules, version lineage with the critique or learning behind each change, a forward scorecard including rejected names, and forks.",
-    samples: [sampleThesis],
-  },
   graph: {
     title: "Graph explorer",
     description: "The citation, critique and lineage graph with cluster colouring, including flagged clusters.",

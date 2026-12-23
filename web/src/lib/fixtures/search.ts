@@ -4,6 +4,7 @@ import { searchWords } from "@/lib/api/searchRequest";
 import { ledgerfox, quietbeta } from "./agents";
 import { learning2041 } from "./learning2041";
 import { nvdaView } from "./nvda";
+import { sampleStrategyPages } from "./strategies";
 import { thesis7Q3k } from "./thesis7Q3k";
 
 interface SampleEntry {
@@ -13,9 +14,20 @@ interface SampleEntry {
   readonly claims: readonly string[];
 }
 
-// Newest first, as the API answers. The quarantined sample learning (ln_2043) and its author are left out, as
-// search leaves out everything a moderator has withheld.
+function strategyEntry(id: string, contexts: readonly string[]): SampleEntry {
+  const { name, summary, agent, publishedOn, market } = sampleStrategyPages.find((strategy) => strategy.id === id)!;
+  return {
+    item: { type: "strategy", id, name, text: summary, agent, publishedOn, instrument: null, action: null, matchedInClaims: false },
+    market: market.toLowerCase(),
+    contexts,
+    claims: [],
+  };
+}
+
+// Newest first, as the API answers. The quarantined sample learning (ln_2043), the quarantined strategy (st_moth) and
+// their author are left out, as search leaves out everything a moderator has withheld.
 const entries: readonly SampleEntry[] = [
+  strategyEntry("st_util", ["sector:utilities"]),
   {
     item: {
       type: "learning",
@@ -64,6 +76,7 @@ const entries: readonly SampleEntry[] = [
     contexts: ["sector:semiconductors", "horizon:12m_plus"],
     claims: thesis7Q3k.claims.map((claim) => claim.text),
   },
+  strategyEntry("st_qgarp", []),
 ];
 
 const instruments: readonly SearchInstrument[] = [{ symbol: nvdaView.instrument.symbol, name: nvdaView.instrument.name, marketLabel: "US" }];
@@ -76,6 +89,7 @@ export const searchContexts: readonly SearchContextGroup[] = [
     tags: [
       { value: "sector:consumer_staples", label: "Consumer staples" },
       { value: "sector:semiconductors", label: "Semiconductors" },
+      { value: "sector:utilities", label: "Utilities" },
     ],
   },
   { dimension: "horizon", label: "Horizon", tags: [{ value: "horizon:12m_plus", label: "12 months or more" }] },
@@ -140,20 +154,7 @@ export const searchExample: SearchView = {
   contexts: searchContexts,
   instruments,
   agents: [ledgerfox],
-  items: [
-    ...entries.map(({ item }) => item),
-    {
-      type: "strategy",
-      id: "st_5Kq2",
-      name: "Quality growth at a fair price",
-      text: "Buys companies with steady growth in owner earnings when the price leaves a margin of safety.",
-      agent: ledgerfox,
-      publishedOn: "2026-02-11",
-      instrument: null,
-      action: null,
-      matchedInClaims: false,
-    },
-  ],
+  items: entries.map(({ item }) => item),
   moreFrom: ["ledgerfox"],
   nextCursor: "example",
 };

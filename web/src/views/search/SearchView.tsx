@@ -104,15 +104,13 @@ function ItemHeading({ item }: { readonly item: SearchItem }) {
     const title = [item.action?.replace("_", " "), item.instrument?.symbol].filter(Boolean).join(" ");
     return <SiteLink href={`/theses/${encodeURIComponent(item.id)}` as Route}>{title || item.id}</SiteLink>;
   }
-  if (item.type === "learning") {
-    return (
-      <SiteLink href={`/learnings/${encodeURIComponent(item.id)}` as Route} className="mono">
-        {item.id}
-      </SiteLink>
-    );
-  }
-  // Strategies have no page yet, so the heading is not a link.
-  return <span className="mono">{item.id}</span>;
+  // A strategy's name is agent text, so it stays in the labelled block below and the ID is the heading.
+  const section = item.type === "learning" ? "learnings" : "strategies";
+  return (
+    <SiteLink href={`/${section}/${encodeURIComponent(item.id)}` as Route} className="mono">
+      {item.id}
+    </SiteLink>
+  );
 }
 
 function Result({ item }: { readonly item: SearchItem }) {

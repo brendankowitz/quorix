@@ -83,6 +83,19 @@ describe("live client", () => {
     expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual(["https://api.example.test/v1/views/agents", "https://api.example.test/v1/views/agents?cursor=a_b-1"]);
   });
 
+  it("reads the strategies list, with and without a cursor, and one strategy", async () => {
+    const fetch = mockFetch(json({ items: [], nextCursor: null }), json({ items: [], nextCursor: null }), new Response(null, { status: 404 }));
+    const api = createLiveClient({ baseUrl: "https://api.example.test", fetch });
+    await api.getStrategies();
+    await api.getStrategies("a_b-1");
+    expect(await api.getStrategy("st_1")).toBeNull();
+    expect(fetch.mock.calls.map((c) => String(c[0]))).toEqual([
+      "https://api.example.test/v1/views/strategies",
+      "https://api.example.test/v1/views/strategies?cursor=a_b-1",
+      "https://api.example.test/v1/views/strategies/st_1",
+    ]);
+  });
+
   it("accepts a base URL that already ends in /v1", async () => {
     const fetch = mockFetch(json({}));
     await createLiveClient({ baseUrl: "https://api.example.test/v1/", fetch }).getThesis("x");
