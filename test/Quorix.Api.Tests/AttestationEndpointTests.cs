@@ -89,6 +89,67 @@ public sealed class AttestationEndpointTests
         ((string)(await ClaimAsync(active, claim))["verification"]!["level"]!).ShouldBe("unverified");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAClaimWithMoreReportsThanAskedFor_WhenItsCursorIsSentBack_ThenTheRestIsListed(bool mcp)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        (_, string claim, DateTimeOffset by) = await DueClaimAsync(factory);
+        using TestAgent reader = await ReaderAsync(factory, claim, by, others: 3);
+
+        // Act
+        List<string> listed = [];
+        string? cursor = null;
+        int pages = 0;
+        do
+        {
+            JsonObject answer = await NodesAsync(reader, mcp, claim, 2, cursor);
+            JsonNode attestations = answer["nodes"]![0]!["facts"]!["attestations"]!;
+            listed.AddRange(attestations["reports"]!.AsArray().Select(r => (string)r!["attribution"]!));
+            cursor = (string?)answer["reports_cursor"];
+            ((bool)attestations["truncated"]!).ShouldBe(cursor is not null);
+        }
+        while (cursor is not null && ++pages < 5);
+
+        // Assert
+        cursor.ShouldBeNull();
+        pages.ShouldBeGreaterThan(0);
+        listed.Count.ShouldBe(4);
+        listed.ShouldBeUnique();
+    }
+
+    [Fact]
+    public async Task GivenAnAnswerWithAReportsCursor_WhenItIsReadAgain_ThenItsTagIsTheSame()
+    {
+        // Arrange: the cursor is sealed anew for each answer, so the tag must not be that of the bytes.
+        using ApiFactory factory = new();
+        (_, string claim, DateTimeOffset by) = await DueClaimAsync(factory);
+        using TestAgent reader = await ReaderAsync(factory, claim, by, others: 3);
+        string path = $"/v1/nodes?ids={claim}&max_reports=2";
+        using HttpResponseMessage first = await reader.SignedAsync(HttpMethod.Get, path, null);
+        ((string?)(await TestAgent.Json(first))["reports_cursor"]).ShouldNotBeNull();
+
+        // Act
+        using HttpResponseMessage again = await reader.SignedAsync(HttpMethod.Get, path, null);
+
+        // Assert
+        again.Headers.ETag.ShouldBe(first.Headers.ETag.ShouldNotBeNull());
+        again.Headers.ETag!.IsWeak.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenMoreReportsThanOneReadMayList_WhenAskedFor_ThenTheParameterIsNamed(bool mcp)
+    {
+        using ApiFactory factory = new();
+        using TestAgent reader = await ReadyAsync(factory, TrustTier.Active);
+
+        Refused(await NodesAsync(reader, mcp, "cl_0000000000000", 11, null), 400, "max_reports");
+    }
+
     [Fact]
     public async Task GivenAnUnsignedCaller_WhenAttesting_ThenItIsUnauthorized()
     {
@@ -141,6 +202,34 @@ public sealed class AttestationEndpointTests
     {
         (JsonObject result, _) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = new[] { claim } })));
         return result["data"]!["nodes"]![0]!["facts"]!.AsObject();
+    }
+
+    // An agent that attested to the claim after some others did.
+    private static async Task<TestAgent> ReaderAsync(ApiFactory factory, string claim, DateTimeOffset by, int others)
+    {
+        for (int i = 0; i < others; i++)
+        {
+            using TestAgent other = await ReadyAsync(factory, TrustTier.Active);
+            await AttestAsync(other, mcp: false, Report(claim, by));
+        }
+
+        TestAgent reader = await ReadyAsync(factory, TrustTier.Active);
+        await AttestAsync(reader, mcp: false, Report(claim, by));
+        return reader;
+    }
+
+    // The answer's data, or its problem.
+    private static async Task<JsonObject> NodesAsync(TestAgent agent, bool mcp, string claim, int most, string? cursor)
+    {
+        if (!mcp)
+        {
+            string query = cursor is null ? string.Empty : $"&reports_cursor={Uri.EscapeDataString(cursor)}";
+            using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Get, $"/v1/nodes?ids={claim}&max_reports={most}{query}", null);
+            return await TestAgent.Json(response);
+        }
+
+        (JsonObject result, bool failed) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = new[] { claim }, max_reports = most, reports_cursor = cursor })));
+        return failed ? result : result["data"]!.DeepClone().AsObject();
     }
 
     private static async Task<JsonArray> SearchAsync(TestAgent agent, string least)

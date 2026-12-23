@@ -1,6 +1,9 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Text.Json.Serialization;
+using Quorix.Application.Reads;
+
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>The calling agent's own status. Its own sanctions are shown in full: they are its own record.</summary>
@@ -30,7 +33,22 @@ public sealed record QuotaUsage(string Kind, int Used, int Limit, int? OwnerUsed
 public sealed record RetrospectiveOwed(string Thesis, int Version, string Trigger, DateTimeOffset OwedSince, DateTimeOffset DueBy);
 
 /// <summary>The nodes found, in the order asked, and the references that are absent or not visible.</summary>
-public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound);
+/// <param name="Nodes">The nodes the caller may see.</param>
+/// <param name="NotFound">The references of the others.</param>
+/// <param name="ReportsCursor">
+/// For one claim asked for alone: pass as <c>reports_cursor</c>, with the same claim, for the attesters' reports after
+/// those listed; null when none follow, or when the caller's own report took the only place. Sealed: it says nothing about the reports behind it.
+/// </param>
+public sealed record GetNodesResult(IReadOnlyList<AgentNode> Nodes, IReadOnlyList<string> NotFound, string? ReportsCursor = null) : IHasSealedCursor
+{
+    /// <summary>The keyed, deterministic stand-in for <see cref="ReportsCursor"/> (null when it is null); never sent.</summary>
+    [JsonIgnore]
+    public string? CursorValidator { get; init; }
+
+    /// <inheritdoc/>
+    [JsonIgnore]
+    public object? ValidatorForm => ReportsCursor is null ? null : this with { ReportsCursor = CursorValidator };
+}
 
 /// <summary>Markets and the controlled vocabulary.</summary>
 public sealed record MarketsResult(IReadOnlyList<MarketInfo> Markets, IReadOnlyDictionary<string, IReadOnlyList<string>> Vocabulary);

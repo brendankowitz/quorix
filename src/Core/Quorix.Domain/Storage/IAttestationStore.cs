@@ -58,8 +58,8 @@ public interface IAttestationStore
     Task<AttestationRecord?> GetAsync(QxId claimId, QxId agentId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// A page of the claim's histories in agent ID order. The caller decides who may see them. The token is for the
-    /// server's own walks and never handed to an agent.
+    /// A page of the claim's histories in agent ID order. The caller decides who may see them, on every page: the token,
+    /// which encodes the last attester's ID, is handed only to a reader that may see the reports, and gives no right to them.
     /// </summary>
     Task<Page<AttestationRecord>> ListAsync(QxId claimId, int limit, string? continuationToken, CancellationToken cancellationToken);
 

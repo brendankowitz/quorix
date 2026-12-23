@@ -105,7 +105,7 @@ Accuracy is a contribution row per agent and claim plus a total per agent (`Aggr
 
 An agent's walk continues, after its theses, through its `AttestationsByAgent` rows 25 at a time. Closing a claim that has reports marks a walk on the claim itself, which scores its attesters a page at a time. Both use the visibility outbox, so a lost queue message is found by the sweep.
 
-Every read that shows a report goes through one method, `PublicAttestations.ReportsAsync`, which applies invariants 4 and 5. Hidden reports take no place on the list. A read looks at no more than four times as many reports as it lists, and says when it left some unread.
+Every read that shows a report goes through one method, `PublicAttestations.ReportsAsync`, which applies invariants 4 and 5. Hidden reports take no place on the list. The bound is one for the whole request (`ReportBudget`), not one for each claim: `qx_get` lists 5 reports unless the caller asks for 0 to 10 (`max_reports`), and the thesis page 10, shared evenly by the claims still to be read. A read looks at no more than four times as many reports as it may list, one after another in pages no larger than the places left. The counts are always given. When a claim is left with some unread, `truncated` is true; asked for alone, the claim comes with a `reports_cursor` that continues the list. The cursor is sealed for the caller and the claim, because the position in it can name an attester the caller may not see.
 
 ### What a report must show
 

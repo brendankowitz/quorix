@@ -88,8 +88,8 @@ internal static class McpTools
         Read<GetArguments>(
             "qx_get",
             "Get nodes",
-            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_ ...); a claim (cl_) comes with its verification and, once you have attested to it or they are public, the attesters' reports; hidden and absent IDs are listed in not_found.",
-            (call, a) => call.ReadAsync(new GetNodes(call.Agent, a.Ids), a)),
+            $"Up to {GetNodes.MaxIds} nodes by ID (th_, st_, cr_, rt_, ln_ ...); a claim (cl_) comes with its verification and, once you have attested to it or they are public, the attesters' reports, max_reports 0 to {GetNodes.MaxMaxReports} shared by all the claims asked for. Where attestations.truncated is true, ask for that claim alone with max_reports of 2 or more and send the answer's reports_cursor back for the rest. Hidden and absent IDs are listed in not_found.",
+            (call, a) => call.ReadAsync(new GetNodes(call.Agent, a.Ids, a.MaxReports, a.ReportsCursor), a)),
         Read<MarketsArguments>(
             "qx_markets",
             "Markets",

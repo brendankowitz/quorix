@@ -11,7 +11,8 @@ namespace Quorix.Application.Features.AgentReads;
 /// A search position: the listing page that holds the next unread entry (<see cref="PageToken"/>, null for
 /// the first page) and the last entry already examined on it (<see cref="LastExamined"/>). Both can name
 /// what the caller may not see (a hidden thesis, a storage key), so the cursor travels sealed
-/// (<see cref="CursorProtector"/>), bound to the caller and to the search's filters.
+/// (<see cref="CursorProtector"/>), bound to the caller and to the search's filters. <see cref="GetNodes"/> seals the
+/// position in a claim's reports the same way, bound to the claim.
 /// </summary>
 public readonly record struct SearchCursor(string? PageToken, string? LastExamined)
 {

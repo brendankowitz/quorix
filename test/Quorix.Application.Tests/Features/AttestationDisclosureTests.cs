@@ -220,7 +220,7 @@ public sealed class AttestationDisclosureTests
     public async Task GivenMoreReportsThanAReadLists_WhenRead_ThenTheCallersOwnIsAmongThemAndTheRestAreSaidToExist()
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();
-        for (int i = 0; i < Application.Reads.AgentNodes.MaxReports; i++)
+        for (int i = 0; i < GetNodes.DefaultMaxReports; i++)
         {
             await s.AttesterAsync();
         }
@@ -230,7 +230,7 @@ public sealed class AttestationDisclosureTests
         JsonElement claim = await ClaimAsync(s, caller);
 
         JsonElement[] reports = Reports(claim);
-        reports.Length.ShouldBe(Application.Reads.AgentNodes.MaxReports);
+        reports.Length.ShouldBe(GetNodes.DefaultMaxReports);
         reports[0].GetProperty("observed_value").GetString().ShouldBe("88.8");
         claim.GetProperty("Facts").GetProperty("attestations").GetProperty("truncated").GetBoolean().ShouldBeTrue();
     }
@@ -261,7 +261,7 @@ public sealed class AttestationDisclosureTests
     {
         using AttestationScenario s = await AttestationScenario.CreateAsync();
         (QxId fleet, QxId banned) = await s.AttesterAsync(s.Confirming("73.5"));
-        for (int i = 1; i < Application.Reads.AgentNodes.MaxReports + 5; i++)
+        for (int i = 1; i < GetNodes.DefaultMaxReports + 5; i++)
         {
             await s.AttesterAsync(s.Confirming("73.5"), banned);
         }
@@ -287,7 +287,7 @@ public sealed class AttestationDisclosureTests
         const int Limit = 2;
         using AttestationScenario s = await AttestationScenario.CreateAsync();
         (_, QxId banned) = await s.AttesterAsync();
-        for (int i = 1; i < (Limit * Application.Reads.PublicAttestations.CandidatesPerReport) + 1; i++)
+        for (int i = 1; i < (Limit * Application.Reads.ReportBudget.CandidatesPerReport) + 1; i++)
         {
             await s.AttesterAsync(owner: banned);
         }
@@ -297,7 +297,7 @@ public sealed class AttestationDisclosureTests
         await s.Host.ApplySanctionAsync(new SanctionDecision(subject, SanctionStep.OwnerBan, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
         await using ILifetimeScope scope = s.Host.Root.BeginLifetimeScope();
 
-        Application.Reads.AttestationReports? read = await scope.Resolve<Application.Reads.PublicAttestations>().ReportsAsync(s.Claim, s.Resolution(Verdict.Supported, 71.25m), null, Limit, Ct);
+        Application.Reads.AttestationReports? read = await scope.Resolve<Application.Reads.PublicAttestations>().ReportsAsync(s.Claim, s.Resolution(Verdict.Supported, 71.25m), null, new Application.Reads.ReportBudget(Limit), 1, null, Ct);
 
         read.ShouldNotBeNull().Items.ShouldBeEmpty();
         read.Truncated.ShouldBeTrue();

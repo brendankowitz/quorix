@@ -18,11 +18,8 @@ namespace Quorix.Application.Reads;
 /// </summary>
 public sealed class PublicAttestations(IAttestationStore attestations, ReadVisibility visibility, AttestationOptions options, TimeProvider timeProvider)
 {
-    /// <summary>How many reports a read looks at per report it may show, at most.</summary>
-    public const int CandidatesPerReport = 4;
-
     // Pages, short ones included, read for one claim's reports.
-    private const int MaxCandidatePages = 5;
+    private const int MaxPages = 5;
 
     private static readonly IReadOnlyDictionary<QxId, AttestationCounts> NoCounts = new Dictionary<QxId, AttestationCounts>();
 
@@ -53,39 +50,65 @@ public sealed class PublicAttestations(IAttestationStore attestations, ReadVisib
         (resolution is not null && AttestationLedger.IsOfficial(resolution)) || timeProvider.GetUtcNow() >= options.ClosesAt(claim);
 
     /// <summary>
-    /// At most <paramref name="limit"/> of the claim's reports, the caller's own first, or null when the caller may not
-    /// see them. A null <paramref name="callerId"/> is an anonymous reader. A report whose agent may not be shown
-    /// (banned), or that was filed under an owner that is banned now, whoever owns the agent since, is left out; it takes
-    /// no place on the list, but at most <paramref name="limit"/> × <see cref="CandidatesPerReport"/> reports are looked
-    /// at, so a claim whose first reports are mostly hidden may list fewer. <see cref="AttestationReports.Truncated"/>
-    /// says that reports were left unread.
+    /// A page of the claim's reports, the caller's own first, or null when the caller may not see them. A null
+    /// <paramref name="callerId"/> is an anonymous reader. It lists at most this claim's share of what
+    /// <paramref name="budget"/> has left, for itself and the <paramref name="claimsLeft"/> - 1 claims after it. A report
+    /// whose agent may not be shown (banned), or that was filed under an owner that is banned now, whoever owns the agent
+    /// since, is left out; it takes no place on the list, but it is one of the reports the budget lets a request look at.
+    /// Histories are read a page at a time, each no larger than the places left, so what is not hidden is not read in vain.
     /// </summary>
-    public async Task<AttestationReports?> ReportsAsync(Claim claim, ClaimResolution? resolution, QxId? callerId, int limit, CancellationToken cancellationToken)
+    /// <param name="claim">The claim.</param>
+    /// <param name="resolution">Its verdict, if any.</param>
+    /// <param name="callerId">The reader.</param>
+    /// <param name="budget">What the request may still list and look at; the call spends from it.</param>
+    /// <param name="claimsLeft">The claims of the request still to be read, this one included.</param>
+    /// <param name="token">An earlier page's <see cref="AttestationReports.NextToken"/> for the claim, to go on after it.</param>
+    /// <param name="cancellationToken">Cancels the reads.</param>
+    /// <exception cref="ArgumentException">The token is not one of this claim's.</exception>
+    public async Task<AttestationReports?> ReportsAsync(
+        Claim claim, ClaimResolution? resolution, QxId? callerId, ReportBudget budget, int claimsLeft, string? token, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(budget);
         AttestationRecord? own = callerId is { } caller ? await attestations.GetAsync(claim.Id, caller, cancellationToken) : null;
         if (own is null && !ArePublic(claim, resolution))
         {
             return null;
         }
 
-        // One more than is looked at, to know whether any is left.
-        int most = limit * CandidatesPerReport;
-        (IReadOnlyList<AttestationRecord> read, bool cut) = await PageReads.HeadAsync(
-            (token, wanted) => attestations.ListAsync(claim.Id, wanted, token, cancellationToken), most + 1, MaxCandidatePages);
-        List<AttestationRecord> candidates = [.. read.Where(r => r.First.AgentId != callerId).Prepend(own).OfType<AttestationRecord>()];
+        int limit = budget.Share(claimsLeft);
         List<VisibleAttestation> shown = [];
-        int examined = 0;
-        while (examined < candidates.Count && examined < most && shown.Count < limit)
+        if (own is not null && token is null && shown.Count < limit)
         {
-            AttestationRecord record = candidates[examined++];
-            if (await VisibleAuthorAsync(record.First, cancellationToken) is { } author)
+            await LookAtAsync(own);
+        }
+
+        // Read to its end, a page always leaves the token right after the last report looked at.
+        int pages = 0;
+        while ((pages == 0 || token is not null) && pages < MaxPages && budget.Room(limit - shown.Count) is > 0 and int room)
+        {
+            Page<AttestationRecord> page = await attestations.ListAsync(claim.Id, room, token, cancellationToken);
+            pages++;
+            token = page.ContinuationToken;
+            foreach (AttestationRecord record in page.Items.Where(r => r.First.AgentId != callerId))
+            {
+                await LookAtAsync(record);
+            }
+        }
+
+        // With no place for the list itself, the count tells whether it holds any report besides the caller's.
+        bool more = pages > 0 ? token is not null : (await attestations.GetCountsAsync(claim.Id, cancellationToken)).Reports > shown.Count;
+        return new AttestationReports(shown, more, token);
+
+        async Task LookAtAsync(AttestationRecord record)
+        {
+            PublicAuthor? author = await VisibleAuthorAsync(record.First, cancellationToken);
+            budget.Spend(author is not null);
+            if (author is not null)
             {
                 shown.Add(new VisibleAttestation(record, author));
             }
         }
-
-        return new AttestationReports(shown, cut || examined < candidates.Count);
     }
 
     // As learning evidence (LearningEvidenceReader): the agent's standing says nothing about an owner that no longer owns it.

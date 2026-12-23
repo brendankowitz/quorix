@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Quorix.Api.Contracts;
+using Quorix.Application.Features.AgentReads;
 using Quorix.Application.Reads;
 using Quorix.Scoring.Learnings;
 
@@ -36,7 +37,7 @@ internal sealed record SearchArguments(
     string? MinVerification = null,
     string? IfNoneMatch = null) : IReadArguments;
 
-internal sealed record GetArguments(IReadOnlyList<string> Ids, string? IfNoneMatch = null) : IReadArguments;
+internal sealed record GetArguments(IReadOnlyList<string> Ids, int MaxReports = GetNodes.DefaultMaxReports, string? ReportsCursor = null, string? IfNoneMatch = null) : IReadArguments;
 
 internal sealed record MarketsArguments(string? Market = null, string? Dimension = null, string? IfNoneMatch = null) : IReadArguments;
 

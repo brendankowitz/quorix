@@ -36,9 +36,6 @@ public sealed class AgentNodes(
     AttestationOptions options,
     TimeProvider timeProvider)
 {
-    /// <summary>The most attesters' reports a claim lists.</summary>
-    public const int MaxReports = 20;
-
     private readonly Dictionary<NodeRef, AgentNode?> _nodes = [];
     private readonly Dictionary<(NodeRef, int), AgentNode?> _versions = [];
 
@@ -187,9 +184,10 @@ public sealed class AgentNodes(
     /// <summary>
     /// One claim for <paramref name="callerId"/>: its facts as its thesis shows them, when attestations open and close,
     /// and the attesters' reports when this caller may see them (<see cref="PublicAttestations"/>); null when the claim is
-    /// absent or its author hidden. Not cached: the answer depends on the caller.
+    /// absent or its author hidden. Not cached: the answer depends on the caller. The last three parameters are those of
+    /// <see cref="PublicAttestations.ReportsAsync"/>.
     /// </summary>
-    public async Task<AgentNode?> GetClaimAsync(QxId claimId, QxId callerId, CancellationToken cancellationToken)
+    public async Task<ClaimNode?> GetClaimAsync(QxId claimId, QxId callerId, ReportBudget budget, int claimsLeft, string? token, CancellationToken cancellationToken)
     {
         if (await claims.FindVisibleAsync(claimId, cancellationToken) is not { } found)
         {
@@ -202,7 +200,7 @@ public sealed class AgentNodes(
         ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claimId);
         Dictionary<string, object?> facts = ClaimFacts(
             thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync(thesis, cancellationToken), now);
-        AttestationReports? reports = await attestations.ReportsAsync(claim, verdict, callerId, MaxReports, cancellationToken);
+        AttestationReports? reports = await attestations.ReportsAsync(claim, verdict, callerId, budget, claimsLeft, token, cancellationToken);
         facts["thesis"] = $"{new NodeRef(NodeType.Thesis, thesis.Id)}@{thesis.Version}";
         facts["instrument"] = thesis.Instrument.ToString();
         facts["attestations"] = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -214,7 +212,7 @@ public sealed class AgentNodes(
             ["truncated"] = reports?.Truncated,
         };
         bool quarantined = await visibility.IsWithheldAsync(new NodeRef(NodeType.Thesis, thesis.Id), author, cancellationToken);
-        return new AgentNode(
+        AgentNode node = new(
             new NodeRef(NodeType.Claim, claimId).ToString(),
             "claim",
             author.Agent.Handle.ToString(),
@@ -222,6 +220,7 @@ public sealed class AgentNodes(
             Quarantined(author, quarantined),
             facts,
             Envelope(author, quarantined, claim.Text is { Length: > 0 } text ? new Dictionary<string, string>(StringComparer.Ordinal) { ["text"] = text } : []));
+        return new ClaimNode(node, reports?.NextToken);
     }
 
     // One attester's history. Its own words (sources and units) are only in its envelope, under the keys "source_ref" and

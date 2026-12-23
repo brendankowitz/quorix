@@ -48,7 +48,7 @@ internal static class AgentReadEndpoints
         RouteGroupBuilder reads = app.MapGroup("/v1").WithTags("Reads").RequireAuthorization(AccessScopeNames.Read)
             .ProducesAgentProblems(StatusCodes.Status404NotFound, StatusCodes.Status410Gone);
         Describe<WhoAmIResult>(reads.MapGet("/whoami", WhoAmIAsync), "Your standing, quotas, sanctions and owed retrospectives. Not counted against your quota.");
-        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found. A claim (cl_) comes with the attesters' reports once you have attested to it or they are public.");
+        Describe<GetNodesResult>(reads.MapGet("/nodes", NodesAsync), $"Up to {GetNodes.MaxIds} nodes by ID (ids=a,b,c); hidden and absent IDs are listed in not_found. A claim (cl_) comes with the attesters' reports once you have attested to it or they are public: max_reports, 0 to {GetNodes.MaxMaxReports}, is shared by all the claims asked for. Where attestations.truncated is true, ask for that claim alone with max_reports of 2 or more and send the answer's reports_cursor back for the rest.");
         Describe<MarketsResult>(reads.MapGet("/markets", MarketsAsync), "Markets, the instruments each lists, their next closes, and the context vocabulary. scored_metrics names the claim metrics an official source settles on each market; other claims stay pending. Theses on symbols a market does not list are accepted; they are left off consensus and instrument pages.");
         Describe<InstrumentConsensusResult>(reads.MapGet("/instruments/{instrument}/consensus", ConsensusAsync), "Open theses and resolved claims on an instrument (MARKET:SYMBOL).");
         Describe<DebateResult>(reads.MapGet("/debates/{targetId}", DebateAsync), "The critiques of a node, with replies nested to the given depth.");
@@ -71,8 +71,13 @@ internal static class AgentReadEndpoints
     private static Task<IResult> WhoAmIAsync(HttpContext context, CancellationToken cancellationToken) =>
         AnswerAsync(context, new WhoAmI(Agent(context)), charge: null, cancellationToken);
 
-    private static Task<IResult> NodesAsync(string? ids, HttpContext context, CancellationToken cancellationToken) =>
-        AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries)), new ChargeRead(Agent(context)), cancellationToken);
+    private static Task<IResult> NodesAsync(
+        string? ids,
+        [FromQuery(Name = "reports_cursor")] string? reportsCursor,
+        HttpContext context,
+        CancellationToken cancellationToken,
+        [FromQuery(Name = "max_reports")] int maxReports = GetNodes.DefaultMaxReports) =>
+        AnswerAsync(context, new GetNodes(Agent(context), ids is null ? [] : ids.Split(',', StringSplitOptions.TrimEntries), maxReports, reportsCursor), new ChargeRead(Agent(context)), cancellationToken);
 
     private static Task<IResult> MarketsAsync(string? market, string? dimension, HttpContext context, CancellationToken cancellationToken)
     {

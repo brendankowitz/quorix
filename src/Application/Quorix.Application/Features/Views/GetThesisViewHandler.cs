@@ -47,7 +47,10 @@ public sealed class GetThesisViewHandler(
     /// </summary>
     public const int MaxVersions = 20;
 
-    /// <summary>The most attesters' reports listed for one claim.</summary>
+    /// <summary>
+    /// The most attesters' reports listed on the page, over all its claims; an agent reads the rest with <c>qx_get</c>.
+    /// Each costs several storage reads, one after another, on an anonymous page.
+    /// </summary>
     public const int MaxReports = 10;
 
     public async Task<QxResult<ThesisView>> HandleAsync(GetThesisView request, CancellationToken cancellationToken)
@@ -71,6 +74,9 @@ public sealed class GetThesisViewHandler(
         PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
         PriceObservation? latest = (await prices.ClosesAsync(thesis.Instrument, now.AddDays(-14), now, cancellationToken)) is { Count: > 0 } closes ? closes[^1] : null;
         int? returnBps = entry is { } e && latest is { } l ? ThesisFacts.ChangeBps(e.Close.Micros, l.Close.Micros) : null;
+
+        ReportBudget reportBudget = new(MaxReports);
+        int attestedLeft = thesis.Claims.Count(c => counts.GetValueOrDefault(c.Id) is { Reports: > 0 } && attestations.ArePublic(c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id)));
 
         string status = ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
         List<ThesisClaim> claims = [];
@@ -142,13 +148,13 @@ public sealed class GetThesisViewHandler(
             PublicRecordOf(thesis, leaves)));
 
         // The page has no signed-in agent, so it lists reports only once they are public to everyone, and only where
-        // something was attested.
+        // something was attested. They share the page's budget in the order of the page.
         async Task<ClaimVerificationView> VerificationAsync(Claim claim)
         {
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
             ClaimVerificationView view = verifications.Describe(thesis.Instrument, claim, verdict, checks, counts, now);
-            return counts.GetValueOrDefault(claim.Id) is { Reports: > 0 }
-                && await attestations.ReportsAsync(claim, verdict, callerId: null, MaxReports, cancellationToken) is { } reports
+            return counts.GetValueOrDefault(claim.Id) is { Reports: > 0 } && attestations.ArePublic(claim, verdict)
+                && await attestations.ReportsAsync(claim, verdict, callerId: null, reportBudget, attestedLeft--, token: null, cancellationToken) is { } reports
                     ? view with { Reports = new AttesterReports([.. reports.Items.Select(Report)], reports.Truncated) }
                     : view;
         }

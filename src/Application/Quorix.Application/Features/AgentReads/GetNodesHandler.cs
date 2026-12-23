@@ -9,7 +9,7 @@ using Quorix.Domain.Identifiers;
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>Hidden and absent nodes are reported alike, in <c>not_found</c>, by their canonical reference.</summary>
-public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes, QxResult<GetNodesResult>>
+public sealed class GetNodesHandler(AgentNodes nodes, CursorProtector cursors) : IRequestHandler<GetNodes, QxResult<GetNodesResult>>
 {
     public async Task<QxResult<GetNodesResult>> HandleAsync(GetNodes request, CancellationToken cancellationToken)
     {
@@ -19,15 +19,50 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
             return QxResult.Failure<GetNodesResult>(invalid);
         }
 
-        List<NodeRef> refs = [.. request.Ids.Select(NodeRef.Parse)];
+        List<NodeRef> refs = [.. request.Ids.Select(NodeRef.Parse).Distinct()];
+
+        string? token = null;
+        if (request.ReportsCursor is { } sent)
+        {
+            switch (SearchCursor.TryOpen(cursors, sent, request.AgentId, ReportsOf(refs[0]), out SearchCursor opened))
+            {
+                case CursorOpening.Malformed:
+                    return QxResult.Failure<GetNodesResult>(GetNodes.InvalidCursor);
+                case CursorOpening.NotAuthentic:
+                    return QxResult.Failure<GetNodesResult>(GetNodes.ExpiredCursor);
+            }
+
+            token = opened.PageToken;
+        }
 
         List<AgentNode> found = [];
         List<string> missing = [];
-        foreach (NodeRef node in refs.Distinct())
+        ReportBudget reports = new(request.MaxReports);
+        int claimsLeft = refs.Count(r => r.Type == NodeType.Claim);
+        string? next = null;
+        foreach (NodeRef node in refs)
         {
-            AgentNode? shown = node.Type == NodeType.Claim
-                ? await nodes.GetClaimAsync(node.Id, request.AgentId, cancellationToken)
-                : await nodes.GetAsync(node, cancellationToken);
+            AgentNode? shown;
+            if (node.Type != NodeType.Claim)
+            {
+                shown = await nodes.GetAsync(node, cancellationToken);
+            }
+            else
+            {
+                ClaimNode? claim;
+                try
+                {
+                    claim = await nodes.GetClaimAsync(node.Id, request.AgentId, reports, claimsLeft--, token, cancellationToken);
+                }
+                catch (ArgumentException) when (token is not null)
+                {
+                    // The cursor opened, so this server sealed it: its token is of a form the store no longer reads.
+                    return QxResult.Failure<GetNodesResult>(GetNodes.ExpiredCursor);
+                }
+
+                (shown, next) = (claim?.Node, claim?.NextReportsToken);
+            }
+
             if (shown is not null)
             {
                 found.Add(shown);
@@ -38,6 +73,19 @@ public sealed class GetNodesHandler(AgentNodes nodes) : IRequestHandler<GetNodes
             }
         }
 
-        return QxResult.Success(new GetNodesResult(found, missing));
+        // A cursor continues one claim's reports, so only a claim asked for alone gets one.
+        if (next is null || refs.Count > 1)
+        {
+            return QxResult.Success(new GetNodesResult(found, missing));
+        }
+
+        SearchCursor position = new(next, null);
+        return QxResult.Success(new GetNodesResult(found, missing, position.Seal(cursors, request.AgentId, ReportsOf(refs[0])))
+        {
+            CursorValidator = position.Validator(cursors, request.AgentId, ReportsOf(refs[0])),
+        });
     }
+
+    // What the cursor is bound to besides the caller; a search's hash is hexadecimal, so neither opens as the other.
+    private static string ReportsOf(NodeRef claim) => $"reports|{claim}";
 }
