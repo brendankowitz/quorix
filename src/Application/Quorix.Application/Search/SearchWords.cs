@@ -77,7 +77,7 @@ public static class SearchWords
         return words;
     }
 
-    /// <summary>True for a word that is indexed only as part of a symbol. A query of several words leaves it out and says so.</summary>
+    /// <summary>True for a word that is indexed only when it is a whole symbol. A query of several words leaves it out and says so.</summary>
     public static bool IsCommon(string word) => Common.Contains(word);
 
     /// <summary>The index key of a word.</summary>

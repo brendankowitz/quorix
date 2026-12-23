@@ -21,6 +21,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.AggregatesRebuild, "now")]
     [InlineData(WorkerJobs.AgentListRebuild, "now")]
     [InlineData(WorkerJobs.StrategyListRebuild, "now")]
+    [InlineData(WorkerJobs.EnforcementListRebuild, "now")]
     [InlineData(WorkerJobs.ReportCasesRebuild, "now")]
     [InlineData(WorkerJobs.SearchIndexRebuild, "now")]
     [InlineData(WorkerJobs.PublishingPause, "true")]
@@ -63,6 +64,7 @@ public sealed class JobRunnerTests
     [InlineData(WorkerJobs.QuarantinePointerRebuild)]
     [InlineData(WorkerJobs.AgentListRebuild)]
     [InlineData(WorkerJobs.StrategyListRebuild)]
+    [InlineData(WorkerJobs.EnforcementListRebuild)]
     [InlineData(WorkerJobs.ReportCasesRebuild)]
     [InlineData(WorkerJobs.SearchIndexRebuild)]
     public async Task GivenEmptyStorage_WhenAScheduledOrRebuildJobRunsWithoutAnIdInstance_ThenItSucceeds(string name)

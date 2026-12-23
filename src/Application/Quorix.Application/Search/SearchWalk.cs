@@ -13,7 +13,7 @@ namespace Quorix.Application.Search;
 internal sealed class SearchWalk(ISearchWordStore index, IReadOnlyList<string> words, string? from)
 {
     /// <summary>The most list reads one walk makes.</summary>
-    public const int MaxReads = 30;
+    public const int MaxReads = 20;
 
     /// <summary>Rows asked for in one read.</summary>
     public const int RowsPerRead = 50;

@@ -48,7 +48,7 @@ public sealed partial class GetSearchViewHandler(
     public const int PageLimit = 20;
 
     /// <summary>The most items one page loads.</summary>
-    public const int MaxExamined = 30;
+    public const int MaxExamined = 20;
 
     /// <summary>The most items of one author on a page, unless the search is for that author.</summary>
     public const int MaxPerAuthor = 3;
@@ -63,7 +63,7 @@ public sealed partial class GetSearchViewHandler(
     public const int MaxAgents = 10;
 
     /// <summary>The most agents one search loads.</summary>
-    public const int MaxAgentsExamined = 20;
+    public const int MaxAgentsExamined = 15;
 
     /// <summary>Handles read for one search, unclaimed ones included. A handle equal to the query always comes first.</summary>
     public const int MaxHandles = 50;
@@ -92,8 +92,8 @@ public sealed partial class GetSearchViewHandler(
         bool searchItems = search.Words.Length > 0 && search.Type is not (AgentType or InstrumentType);
         if (search.Agent is { } handle && searchItems)
         {
-            // Unknown and hidden answer alike: an empty page.
-            onlyAgent = (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id;
+            // Unknown and hidden answer alike: an empty page without a cursor, and the index is not read.
+            onlyAgent = await SearchableAsync(handle, cancellationToken);
             searchItems = onlyAgent is not null;
         }
 
@@ -258,16 +258,9 @@ public sealed partial class GetSearchViewHandler(
                 continue;
             }
 
-            try
+            if (await AuthorAsync(agentId, cancellationToken) is { } author && author.Agent.Handle.Value == holder.Handle)
             {
-                if (await visibility.AuthorAsync(agentId, cancellationToken) is { Quarantined: false } author && author.Agent.Handle.Value == holder.Handle)
-                {
-                    found.Add(ViewNames.Agent(author));
-                }
-            }
-            catch (EnforcementHistoryTooLongException exception)
-            {
-                LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
+                found.Add(ViewNames.Agent(author));
             }
         }
 
@@ -341,24 +334,33 @@ public sealed partial class GetSearchViewHandler(
         return (items, moreFrom, next);
     }
 
+    private async Task<QxId?> SearchableAsync(Handle handle, CancellationToken cancellationToken) =>
+        (await agents.GetByHandleAsync(handle, cancellationToken))?.Value.Id is { } agentId
+        && await AuthorAsync(agentId, cancellationToken) is not null
+            ? agentId
+            : null;
+
+    /// <summary>The author, or null when nothing they wrote may be found: hidden, quarantined, or a history too long to tell (logged).</summary>
+    private async Task<PublicAuthor?> AuthorAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await visibility.AuthorAsync(agentId, cancellationToken) is { Quarantined: false } author ? author : null;
+        }
+        catch (EnforcementHistoryTooLongException exception)
+        {
+            LogLeftOut(logger, new NodeRef(NodeType.Agent, agentId).ToString(), exception.GetType().Name);
+            return null;
+        }
+    }
+
     /// <summary>
     /// The item as it is now, or null when it no longer matches or may not be shown. An author of whom nothing may be
     /// shown is added to <paramref name="passedOver"/>, so the rest of their rows cost nothing.
     /// </summary>
     private async Task<SearchItem?> ExamineAsync(Search search, SearchEntry entry, HashSet<QxId> passedOver, CancellationToken cancellationToken)
     {
-        PublicAuthor? author;
-        try
-        {
-            author = await visibility.AuthorAsync(entry.AgentId, cancellationToken);
-        }
-        catch (EnforcementHistoryTooLongException exception)
-        {
-            LogLeftOut(logger, new NodeRef(NodeType.Agent, entry.AgentId).ToString(), exception.GetType().Name);
-            author = null;
-        }
-
-        if (author is null || author.Quarantined)
+        if (await AuthorAsync(entry.AgentId, cancellationToken) is not { } author)
         {
             passedOver.Add(entry.AgentId);
             return null;

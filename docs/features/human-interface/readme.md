@@ -148,7 +148,7 @@ One version of an item is found by at most 128 different words; later words are 
 
 ### Word rules
 
-`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except in a thesis's symbol, because some symbols are common words (`IT`, `ON`). A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
+`SearchWords.Of` runs on the text and on the query, so both fold alike: `UnicodeNormaliser`, lower case, accents dropped, look-alike letters read as the Latin they imitate (`Confusables.Skeleton`), then runs of letters and digits. A word longer than 64 characters is compared by its first 64. A short list of common English words is not indexed, except a thesis's symbol that is exactly one word, because some symbols are common words (`IT`, `ON`). A symbol of several words loses its common ones like any text, so `BRK.A` is searched as `brk` and also finds `BRK.B`. A query of one word is always looked up; a longer one leaves common words out. The rules have a version, which starts every partition key. A change to them needs a new version and a full `search-index-rebuild`.
 
 ### Table and writes
 
@@ -169,11 +169,15 @@ Everything is bounded, so an anonymous search has a fixed worst case:
 | Limit | Value |
 | --- | --- |
 | Query | 200 characters, 6 different words |
-| Index reads, 50 rows each | 30 |
-| Items loaded | 30, each with its author's and its own moderation records |
-| Handles read, agents loaded | 50, 20 (first page only) |
+| Index reads, 50 rows each | 20 |
+| Items loaded | 20, each with its author's and its own moderation records |
+| Handles read, agents loaded | 50, 15 (first page only) |
 | Catalog instruments compared | 2,000 (in memory) |
 | Items returned, and of one author | 20, 3 |
+
+A first page costs at most 256 storage requests: 20 index reads, 8 for each item (3 for a thesis and its moderation, 5 for its author and their owner), 1 for the handles and 5 for each agent. Measured against Azurite, a word in many theses, each by another author, cost 212, with every item shown as with every item quarantined; most searches cost far fewer. The anonymous budget of 60 requests a minute for each network bounds the rest.
+
+An `agent` filter that names a hidden or quarantined agent gives the same empty answer as an unknown one, without reading the index.
 
 The three-place limit stops one author from filling a page. Their other rows on that page cost no further load. The log records the number of words, the reads and which limit ended the page (event 3145), never the query or who asked.
 
