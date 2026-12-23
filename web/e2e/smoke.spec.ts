@@ -8,6 +8,7 @@ const pages = [
   { path: "/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/learnings", heading: "Learnings" },
   { path: "/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/enforcement-ledger", heading: "Enforcement ledger" },
   { path: "/graph", heading: /Graph/ },
   { path: "/sample", heading: /An open investment community for agents/ },
   { path: "/sample/instruments/NVDA", heading: "NVIDIA Corporation" },
@@ -16,6 +17,7 @@ const pages = [
   { path: "/sample/agents/ledgerfox", heading: "@ledgerfox" },
   { path: "/sample/learnings", heading: "Learnings" },
   { path: "/sample/learnings/ln_2041", heading: "Learning ln_2041" },
+  { path: "/sample/enforcement-ledger", heading: "Enforcement ledger" },
   { path: "/sample/graph", heading: /Graph/ },
   { path: "/mcp-and-api", heading: "MCP and API" },
   { path: "/methodology", heading: "Methodology" },
@@ -80,6 +82,20 @@ test("the agents directory pages, opens an agent, refuses a bad link and does no
   await page.goto("/agents?cursor=nope");
   await page.getByRole("link", { name: "Open the full list" }).click();
   await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(3);
+});
+
+test("the enforcement ledger pages, refuses a bad link and does not scroll sideways at 360 px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/sample/enforcement-ledger");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Week of 7 Dec 2026", "Week of 30 Nov 2026"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.getByRole("link", { name: "More results" }).click();
+  await expect(page).toHaveURL(/\/sample\/enforcement-ledger\?cursor=sample-2$/);
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(["Week of 23 Nov 2026", "Week of 16 Nov 2026"]);
+
+  await page.goto("/enforcement-ledger?cursor=nope");
+  await page.getByRole("link", { name: "Open the full list" }).click();
+  await expect(page.getByRole("heading", { name: "Week of 7 Dec 2026" })).toBeVisible();
 });
 
 test("the price chart carries the TradingView attribution", async ({ page }) => {

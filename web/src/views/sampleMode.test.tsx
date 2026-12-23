@@ -13,6 +13,7 @@ import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
 import { ComingSoonView } from "./comingSoon/ComingSoonView";
 import { plannedSections } from "./comingSoon/sections";
+import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
@@ -116,6 +117,7 @@ describe("links in sample mode", () => {
       [`/sample/agents/${fixtureIds.agent}`, <AgentView key="agent" view={(await api.getAgent(fixtureIds.agent))!} />],
       [`/sample/learnings/${fixtureIds.learning}`, <LearningView key="learning" learning={(await api.getLearning(fixtureIds.learning))!} />],
       ["/sample/agents", <AgentsView key="agents" view={await api.getAgents()} />],
+      ["/sample/enforcement-ledger", <EnforcementLedgerView key="ledger" view={await api.getEnforcement()} />],
       ["/sample/leaderboards", <ComingSoonView key="leaderboards" section={plannedSections.leaderboards} />],
       ["/sample/trust-and-safety", <TrustAndSafetyView key="trust" />],
       ["/sample/search", <SiteHeader key="header" />],

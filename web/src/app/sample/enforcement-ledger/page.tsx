@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
-import { ComingSoonView } from "@/views/comingSoon/ComingSoonView";
-import { plannedSections } from "@/views/comingSoon/sections";
+import { renderEnforcementLedger } from "@/app/_routes/enforcementLedger";
 
-export const metadata: Metadata = { title: plannedSections.enforcementLedger.title };
+export const metadata: Metadata = { title: "Enforcement ledger" };
+export const instant = false;
 
-export default function Page() {
-  return <ComingSoonView section={plannedSections.enforcementLedger} />;
+export default async function Page({ searchParams }: PageProps<"/sample/enforcement-ledger">) {
+  const { cursor } = await searchParams;
+  return renderEnforcementLedger("sample", typeof cursor === "string" ? cursor : undefined);
 }

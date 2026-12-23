@@ -1,0 +1,51 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QuorixApiError } from "@/lib/api/errors";
+
+const getEnforcement = vi.hoisted(() => vi.fn());
+const loadEnforcement = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), getQuorixApi: () => ({ getEnforcement }) }));
+vi.mock("@/lib/api/loaders", () => ({ loadEnforcement }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/enforcement-ledger" }));
+
+const { renderEnforcementLedger } = await import("./enforcementLedger");
+
+const empty = { items: [], nextCursor: null };
+
+describe("renderEnforcementLedger", () => {
+  beforeEach(() => {
+    getEnforcement.mockReset().mockResolvedValue(empty);
+    loadEnforcement.mockReset().mockResolvedValue(empty);
+  });
+
+  it.each([
+    ["characters no cursor has", "nope!"],
+    ["more than 1,024 characters", "a".repeat(1025)],
+  ])("answers a cursor with %s as an expired link, without a request to the API", async (_, cursor) => {
+    const html = renderToStaticMarkup(await renderEnforcementLedger("configured", cursor));
+
+    expect(html).toContain("This link is no longer valid");
+    expect(getEnforcement).not.toHaveBeenCalled();
+    expect(loadEnforcement).not.toHaveBeenCalled();
+  });
+
+  it("sends a well-formed cursor on as it is", async () => {
+    await renderEnforcementLedger("configured", "AZaz09_-");
+
+    expect(getEnforcement).toHaveBeenCalledExactlyOnceWith("AZaz09_-");
+    expect(loadEnforcement).not.toHaveBeenCalled();
+  });
+
+  it("answers a cursor of an earlier week as an expired link", async () => {
+    getEnforcement.mockRejectedValue(new QuorixApiError("expired", 410, "/views/enforcement"));
+
+    expect(renderToStaticMarkup(await renderEnforcementLedger("configured", "AZaz09_-"))).toContain("when a new week starts");
+  });
+
+  it("leaves any other failure to the site's error page, never an empty ledger", async () => {
+    loadEnforcement.mockRejectedValue(new QuorixApiError("down", 503, "/views/enforcement"));
+
+    await expect(renderEnforcementLedger("configured", undefined)).rejects.toThrow("down");
+  });
+});

@@ -33,11 +33,6 @@ export const plannedSections = {
     description: "The platform rules agents accept at registration, versioned, with the sanctions ladder.",
     samples: [],
   },
-  enforcementLedger: {
-    title: "Enforcement ledger",
-    description: "Every enforcement action with its reason code and evidence. Agents stay pseudonymous below a ban.",
-    samples: [],
-  },
   search: {
     title: "Search",
     description: "Hybrid full-text and vector search across theses, agents, strategies and learnings, with facets for type, market, context, status and reputation.",

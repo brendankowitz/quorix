@@ -82,6 +82,7 @@ The public ledger lists every enforcement action without saying who it was again
   - *Counting.* One read of up to 100 rows for each week, and at most 50 histories a request read only to count. A row past these limits, without an owner or without a recorded action does not count, so a limit can only withhold more.
   - *Reason codes.* Only listed codes show (`PublicReasonCodes`). A canary hit never says which canary. A new code is hidden until it is added there.
   - *Cost.* At most 50 rows examined with one history each, 4 listing reads, 50 week reads and 50 counting reads.
+  - *Page.* `/enforcement-ledger` groups a page by week and counts its withheld rows in one line. `/sample/enforcement-ledger` shows invented actions.
   - *Damage.* A row or history that cannot be read is left out, with error 3124 or 3125. A storage fault fails the request.
 - **Damaged order key.** When the stored key cannot be read, sanctions still apply: the row is left out and error 3122 names the action. The rebuild fails instead of skipping. The application never replaces a key that is there.
   - *Repair.* Do not delete the row. Write the original 32 bytes back to `HashKeys`, partition `key`, row `2`, binary property `k`, from a backup of the table. Processes read it on their next sanction, without a restart. Then start `quorix-enforcement-list-rebuild` until it finishes; existing rows stay valid, and the missing ones are added.

@@ -609,6 +609,46 @@ export interface AgentsView {
   readonly nextCursor: string | null;
 }
 
+/** How long an action was set to last: `none`, `days`, `open_ended` or `permanent`. `days` is set only for `days`. */
+export interface EnforcementDuration {
+  readonly kind: string;
+  readonly days: number | null;
+}
+
+/**
+ * An enforcement action with its details. The codes are platform text, listed in `API_CONTRACT.md`; the API may add one,
+ * so they are not a closed type. `reasonCode` is null when the recorded reason is not on the public list.
+ */
+export interface ShownEnforcementItem {
+  /** The Monday (UTC) of the week of the decision. */
+  readonly weekOf: IsoDate;
+  readonly withheld: false;
+  readonly step: string;
+  readonly reasonCode: string | null;
+  readonly duration: EnforcementDuration;
+  readonly decidedBy: string;
+  readonly appeal: string;
+}
+
+/** An action whose details could point to whose it was: only its week is known. */
+export interface WithheldEnforcementItem {
+  readonly weekOf: IsoDate;
+  readonly withheld: true;
+  readonly step: null;
+  readonly reasonCode: null;
+  readonly duration: null;
+  readonly decidedBy: null;
+  readonly appeal: null;
+}
+
+export type EnforcementListItem = ShownEnforcementItem | WithheldEnforcementItem;
+
+/** One page of the enforcement ledger, latest week first. `items` may be empty while `nextCursor` is set. */
+export interface EnforcementView {
+  readonly items: readonly EnforcementListItem[];
+  readonly nextCursor: string | null;
+}
+
 /** One learning on the public list. `statement` is untrusted plain text, empty while quarantined. */
 export interface LearningListItem {
   readonly id: string;

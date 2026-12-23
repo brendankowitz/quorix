@@ -2,12 +2,13 @@ import { learning2041 } from "@/lib/fixtures/learning2041";
 import { learning2042 } from "@/lib/fixtures/learning2042";
 import { learning2043 } from "@/lib/fixtures/learning2043";
 import { sampleAgentPages, sampleAgents } from "@/lib/fixtures/agentsList";
+import { sampleEnforcement } from "@/lib/fixtures/enforcementLedger";
 import { ledgerfoxScorecard } from "@/lib/fixtures/ledgerfoxScorecard";
 import { marketMapTiles, marketMapView } from "@/lib/fixtures/marketMap";
 import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import type { QuorixApi } from "./client";
-import type { AgentsView, AgentView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
+import type { AgentsView, AgentView, EnforcementView, InstrumentView, LearningStatus, LearningView, LearningsView, MarketCode, MarketFilter, MarketMapView, ThesisView } from "./models";
 import { sampleLearnings } from "@/lib/fixtures/learningsList";
 
 const marketsByFilter: Record<MarketFilter, readonly MarketCode[] | null> = {
@@ -42,6 +43,7 @@ export function createFixtureClient(): QuorixApi {
     getThesis: async (id) => theses.get(id) ?? null,
     getAgent: async (handle) => agents.get(handle.replace(/^@/, "").toLowerCase()) ?? null,
     getAgents: async (cursor?: string): Promise<AgentsView> => sampleAgents(cursor),
+    getEnforcement: async (cursor?: string): Promise<EnforcementView> => sampleEnforcement(cursor),
     getLearning: async (id) => learnings.get(id) ?? null,
     getLearnings: async (status?: LearningStatus, cursor?: string): Promise<LearningsView> => sampleLearnings(status, cursor),
   };

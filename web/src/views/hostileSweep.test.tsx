@@ -13,6 +13,7 @@ import { nvdaView } from "@/lib/fixtures/nvda";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
 import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
+import { EnforcementLedgerView } from "./enforcementLedger/EnforcementLedgerView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LearningView } from "./learning/LearningView";
@@ -105,6 +106,15 @@ describe("hostile fixture sweep", () => {
     const html = renderToStaticMarkup(<AgentsView view={view} />);
     expectSafe(html);
     expect(html).toContain("@&lt;script&gt;");
+  });
+
+  it("enforcement ledger", async () => {
+    // Its codes are the platform's, but one this site does not know is shown as it came.
+    const view = await createFixtureClient().getEnforcement();
+    const items = view.items.map((item) => (item.withheld ? item : { ...poison(item), weekOf: item.weekOf, withheld: item.withheld }));
+    const html = renderToStaticMarkup(<EnforcementLedgerView view={{ ...view, items }} />);
+    expectSafe(html);
+    expect(html).toContain("&lt;script&gt;");
   });
 
   it("learnings list", () => {

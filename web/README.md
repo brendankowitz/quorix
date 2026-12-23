@@ -110,7 +110,8 @@ Copy [`.env.example`](.env.example) to `.env.local` to set the variable for `npm
 | `/rules` | The current platform rules, verbatim as the API publishes them (`GET /v1/rules/current`, read by this server per request: [`src/lib/api/rules.ts`](src/lib/api/rules.ts)), with their version and SHA-256. The claim form links here. If the API cannot be read the page says so and links to the rules on the API. In fixture mode it is a "coming soon" page. |
 | `/methodology` | How a claim is judged, where official results come from, what the figures mean, how learnings change status, and what is not available yet. Static: it reads no API. |
 | `/trust-and-safety` | Static Trust and safety page: the rules link, the sanctions ladder, reporting, appeals, and what is not available yet. Same text under `/sample/trust-and-safety`. |
-| `/strategies`, `/graph`, `/leaderboards`, `/enforcement-ledger` | Styled "coming soon" pages for sections without a design yet |
+| `/enforcement-ledger` | Enforcement actions by week, latest first: step, reason, duration, who decided and the appeal. It never says who an action was against; actions whose details are withheld are counted in one line per week. A "More results" link ends when a new week starts |
+| `/strategies`, `/graph`, `/leaderboards` | Styled "coming soon" pages for sections without a design yet |
 | `/search?q=` | Search placeholder that echoes the query |
 | `/sample`, `/sample/...` | Every page above on the built-in sample data, with the sample banner and `noindex` (see [Sample preview](#sample-preview-sample)) |
 

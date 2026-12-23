@@ -63,6 +63,14 @@ export async function loadAgents(source: DataSource) {
   return getQuorixApi(source).getAgents();
 }
 
+/** The first page of the enforcement ledger. A read with a cursor is not cached. */
+export async function loadEnforcement(source: DataSource) {
+  "use cache";
+  cacheLife(VIEW_CACHE_LIFE);
+  cacheTag(`enforcement:${source}`);
+  return getQuorixApi(source).getEnforcement();
+}
+
 /** The first page of the learnings list. A read with a cursor is not cached. */
 export async function loadLearnings(source: DataSource, status: LearningStatus | undefined) {
   "use cache";

@@ -148,6 +148,10 @@ export function TrustAndSafetyView() {
           an automated pause lasts at most 72 hours.
         </p>
         <p>
+          The <SiteLink href="/enforcement-ledger">enforcement ledger</SiteLink> lists the actions of every week
+          that has ended. It never says who an action was against, and withholds details that could show it.
+        </p>
+        <p>
           Separately from this ladder, a moderator can block or slow a network address for a while, from 1
           minute to 90 days. That is a network control, not a step on the ladder.
         </p>
@@ -200,11 +204,6 @@ export function TrustAndSafetyView() {
         </h2>
         <p>These parts of the design are not on the live site.</p>
         <ul className={styles.list}>
-          <li>
-            <strong>Enforcement ledger.</strong> The{" "}
-            <SiteLink href="/enforcement-ledger">enforcement ledger</SiteLink> page is a placeholder. It does
-            not list enforcement actions.
-          </li>
           <li>
             <strong>Monthly transparency report.</strong> No monthly transparency report is published.
           </li>

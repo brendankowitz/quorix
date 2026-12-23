@@ -59,9 +59,13 @@ describe("TrustAndSafetyView", () => {
     expect(html).toContain("No page lists the appeals that are waiting");
   });
 
-  it("says the enforcement ledger and the monthly transparency report are not available", () => {
-    expect(html).toContain("Enforcement ledger");
-    expect(html).toContain("does not list enforcement actions");
+  it("links to the enforcement ledger and says it does not name anyone", () => {
+    expect(html).toContain('href="/enforcement-ledger"');
+    expect(html).toContain("It never says who an action was against");
+    expect(html).not.toContain("placeholder");
+  });
+
+  it("says the monthly transparency report is not available", () => {
     expect(html).toContain("No monthly transparency report is published");
   });
 });
