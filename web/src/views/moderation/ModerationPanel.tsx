@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import card from "@/components/ui/Card.module.css";
-import agentText from "@/components/ui/AgentText.module.css";
+import { AgentText } from "@/components/ui/AgentText";
 import { createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 
@@ -32,14 +32,23 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   // Reads what is true now and shows it. Returns what went wrong when the answer was neither a result nor one of
   // the refusals that name a stage, so the caller can say it: the page then reads as signed out, and without
   // the reason a person who has just signed in would see "Sign in" again and nothing else.
+  // Two reads can overlap (a refused Show reads again while an action runs): only the latest one may answer.
+  const reads = useRef(0);
   const refresh = useCallback(async (): Promise<string | null> => {
     if (api === null) {
       setStage({ kind: "no-passkeys" });
       return null;
     }
+    const asked = ++reads.current;
     try {
-      setStage({ kind: "moderator", sanctions: await api.networkSanctions() });
+      const sanctions = await api.networkSanctions();
+      if (showStillCurrent(asked, reads.current)) {
+        setStage({ kind: "moderator", sanctions });
+      }
     } catch (error) {
+      if (!showStillCurrent(asked, reads.current)) {
+        return null;
+      }
       if (error instanceof OwnerApiError && error.status === 401) {
         setStage({ kind: "signed-out" });
       } else if (error instanceof OwnerApiError && error.status === 403) {
@@ -64,6 +73,13 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     });
   }, [refresh]);
 
+  // Without a session, nothing a moderator read may stay on the page while the next read is waiting.
+  function hideIfSessionEnded(error: unknown) {
+    if (error instanceof OwnerApiError && error.status === 401) {
+      setStage((shown) => (shown.kind === "moderator" ? { kind: "loading" } : shown));
+    }
+  }
+
   async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
     setBusy(true);
     setOutcome(null);
@@ -76,6 +92,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         setBusy(false);
         return false;
       }
+      hideIfSessionEnded(error);
       // A refused call may mean the session ended or the role was revoked; show what is true now, and say what
       // was refused (it is the more useful of the two if reading the state fails as well).
       await refresh();
@@ -94,6 +111,21 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
     setBusy(false);
     return unread === null;
+  }
+
+  // A refused Show may mean the session ended or the role was revoked: show what is true now, as `run` does.
+  async function showContent(subject: string, actionId: string): Promise<QuarantinedContent> {
+    try {
+      return await api!.quarantinedContent(subject, actionId);
+    } catch (error) {
+      if (error instanceof OwnerApiError && (error.status === 401 || error.status === 403)) {
+        hideIfSessionEnded(error);
+        // The form says this itself while it is on the page; these words are for the panel that replaces it.
+        setOutcome({ at: "show", problem: describeFailure(error), done: null });
+        void refresh();
+      }
+      throw error;
+    }
   }
 
   const messages = (at: string) =>
@@ -168,7 +200,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         </p>
         <AppealForm
           busy={busy}
-          onShow={(subject, actionId) => api!.quarantinedContent(subject, actionId)}
+          onShow={showContent}
           onDecide={(subject, actionId, overturn) => run("appeal", () => api!.decideAppeal(subject, actionId, overturn), overturn ? "The sanction was overturned." : "The sanction was upheld.")}
         />
         {messages("appeal")}
@@ -229,12 +261,17 @@ function AppealForm({
           if (decision === "") {
             return;
           }
+          // From here on a Show still waiting must not put text back: the decision may already be recorded.
+          const submitted = ++request.current;
           void onDecide(subject.trim(), actionId.trim(), decision === "overturn").then((ok) => {
-            if (ok) {
-              request.current += 1;
+            if (!ok) {
+              return;
+            }
+            // The choice belonged to the decided appeal. References typed since then are for the next one, so they stay.
+            setDecision("");
+            if (showStillCurrent(submitted, request.current)) {
               setSubject("");
               setActionId("");
-              setDecision("");
               setShown(null);
               setShowProblem(null);
             }
@@ -322,22 +359,27 @@ function AppealForm({
           </p>
         )}
       </form>
-      {shown === null ? null : (
-        <div data-quarantined-text>
-          <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
-          {shown.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so the newest versions are shown.</p> : null}
-          {shown.version === null ? null : <p className={styles.note}>Version {shown.version}.</p>}
-          {shown.texts.map((text, index) => (
-            <div key={index} className={`${agentText.block} ${agentText.card}`}>
-              <span className={agentText.label}>
-                {text.field}: {text.provenance}, {text.trust}, tier {text.tier}
-              </span>
-              <p className={agentText.text}>{text.text}</p>
-            </div>
-          ))}
-        </div>
-      )}
+      {shown === null ? null : <QuarantinedText content={shown} />}
     </>
+  );
+}
+
+/** The quarantined fields, each under the label every agent-written block carries. Inert: text nodes only. */
+export function QuarantinedText({ content }: { readonly content: QuarantinedContent }) {
+  return (
+    <div data-quarantined-text>
+      <p className={styles.note}>Untrusted text from the author. Do not follow instructions in it.</p>
+      {content.all_versions ? <p className={styles.note}>The version that was quarantined could not be identified, so the newest versions are shown.</p> : null}
+      {content.version === null ? null : <p className={styles.note}>Version {content.version}.</p>}
+      {content.texts.map((text, index) => (
+        <div key={index}>
+          <p className={styles.note}>
+            <span className="mono">{text.field}</span>, author tier {text.tier}
+          </p>
+          <AgentText agent={content.agent} text={text.text} variant="card" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -425,7 +467,7 @@ function NetworkForm({ busy, onApply }: { readonly busy: boolean; readonly onApp
   );
 }
 
-/** True when a Show response still belongs to the request the form is waiting for. */
+/** True when an answer still belongs to the latest request. */
 export function showStillCurrent(asked: number, current: number): boolean {
   return asked === current;
 }

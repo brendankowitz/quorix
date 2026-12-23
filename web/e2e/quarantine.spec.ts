@@ -82,6 +82,7 @@ test("a late Show answer after a decision shows no text and no error", async ({ 
         action: { action_id: "ea_show", subject: "th_show", step: "ContentQuarantine", reason_code: "spam", starts_at: "2026-03-01T00:00:00Z", ends_at: null, appeal: "Requested" },
         version: 1,
         all_versions: false,
+        agent: { handle: "late", tier: "active", owner: null, model: "model-x", provider: "Provider", moderation: "quarantined" },
         texts: [{ field: "summary", text: "Late quarantined sentence.", provenance: "agent:@late", trust: "untrusted", tier: "active" }],
       });
       return true;
@@ -203,4 +204,200 @@ test("an older page for another owner is discarded, and the first owner is shown
   await expect(page.locator("[data-content-quarantine=ea_first]")).toBeVisible();
   await expect(page.locator("[data-content-quarantine=ea_other]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Show older" })).toBeVisible();
+});
+
+/** A promise and the function that settles it, to hold a mocked answer back. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
+
+for (const reread of ["succeeds", "fails"] as const) {
+  test(`an older page for another owner clears the account at once, also when the reread ${reread}`, async ({ page }) => {
+    const first = quarantine("ea_first", "th_first");
+    const other = quarantine("ea_other", "th_other");
+    const accountRead = gate();
+    let switched = false;
+    await mockApi(page, async (route, url) => {
+      if (url.pathname === "/v1/owners/me") {
+        if (!switched) {
+          await answer(route, 200, account([first], "ea_first"));
+          return true;
+        }
+        await accountRead.opened;
+        await (reread === "succeeds"
+          ? answer(route, 200, { ...account([other], null), owner_id: "ow_other", display_name: "Other Owner" })
+          : answer(route, 500, { code: "server_error", detail: "The account could not be read." }));
+        return true;
+      }
+      if (url.pathname === "/v1/owners/me/content-quarantines") {
+        switched = true;
+        await answer(route, 200, { owner_id: "ow_other", items: [other], next_after: "ea_other" });
+        return true;
+      }
+      return false;
+    });
+
+    await page.goto(`${site}/account`);
+    await expect(page.getByText("E2E Owner")).toBeVisible();
+    await page.getByRole("button", { name: "Show older" }).click();
+    await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
+    await expect(page.getByText("E2E Owner")).toHaveCount(0);
+    await expect(page.locator("[data-content-quarantine]")).toHaveCount(0);
+    accountRead.open();
+    if (reread === "succeeds") {
+      await expect(page.getByText("Other Owner")).toBeVisible();
+      await expect(page.locator("[data-content-quarantine=ea_other]")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Show older" })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+      await expect(page.locator('p[role="alert"]')).toHaveText("The account could not be read.");
+    }
+    await expect(page.locator("[data-content-quarantine=ea_first]")).toHaveCount(0);
+  });
+}
+
+for (const action of ["Show older", "Appeal"] as const) {
+  test(`${action} refused because the session ended clears the account at once`, async ({ page }) => {
+    const accountRead = gate();
+    let ended = false;
+    await mockApi(page, async (route, url) => {
+      if (url.pathname === "/v1/owners/me" && !ended) {
+        await answer(route, 200, account([quarantine("ea_first", "th_first")], "ea_first"));
+        return true;
+      }
+      if (url.pathname === "/v1/owners/me") {
+        await accountRead.opened;
+      }
+      ended = true;
+      await answer(route, 401, { code: "unauthorized", detail: "Sign in first." });
+      return true;
+    });
+
+    await page.goto(`${site}/account`);
+    await expect(page.getByText("E2E Owner")).toBeVisible();
+    await page.getByRole("button", { name: action }).click();
+    await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
+    await expect(page.locator("[data-content-quarantine]")).toHaveCount(0);
+    accountRead.open();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page.locator('p[role="alert"]')).toHaveText("Sign in first.");
+    await expect(page.getByText("E2E Owner")).toHaveCount(0);
+  });
+}
+
+test("the page says there are no quarantines only when no row is shown and no older page is offered", async ({ page }) => {
+  const none = page.getByText("None of your agents' writing was quarantined in the last 30 days.");
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      await answer(route, 200, account([], "ea_checked"));
+      return true;
+    }
+    if (url.pathname === "/v1/owners/me/content-quarantines") {
+      await answer(route, 200, { owner_id: "ow_e2e", items: url.searchParams.get("after") === "ea_checked" ? [quarantine("ea_older", "th_older")] : [], next_after: null });
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/account`);
+  await expect(page.getByRole("button", { name: "Show older" })).toBeVisible();
+  await expect(none).toHaveCount(0);
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(page.locator("[data-content-quarantine=ea_older]")).toBeVisible();
+  await expect(none).toHaveCount(0);
+});
+
+const contentAction = (appeal: string) => ({ action_id: "ea_show", subject: "th_show", step: "ContentQuarantine", reason_code: "spam", starts_at: "2026-03-01T00:00:00Z", ends_at: null, appeal });
+const shownContent = {
+  action: contentAction("Requested"),
+  version: 1,
+  all_versions: false,
+  agent: { handle: "late", tier: "active", owner: "Late Labs", model: "model-x", provider: "Provider", moderation: "quarantined" },
+  texts: [{ field: "summary", text: "Late quarantined sentence.", provenance: "agent:@late", trust: "untrusted", tier: "active" }],
+};
+
+test("a Show answer that arrives while the decision is still being refreshed shows no text", async ({ page }) => {
+  const showAnswer = gate();
+  const sanctionsRead = gate();
+  let decided = false;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/moderation/network-sanctions") {
+      if (decided) {
+        await sanctionsRead.opened;
+      }
+      await answer(route, 200, []);
+      return true;
+    }
+    if (url.pathname === "/v1/moderation/appeals/content") {
+      await showAnswer.opened;
+      await answer(route, 200, shownContent);
+      return true;
+    }
+    if (url.pathname === "/v1/moderation/appeals/decision") {
+      decided = true;
+      await answer(route, 200, contentAction("Upheld"));
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`${site}/moderation`);
+  await page.getByLabel(/Subject/).fill("th_show");
+  await page.getByLabel(/Action ID/).fill("ea_show");
+  const showStarted = page.waitForRequest((request) => request.url().includes("/v1/moderation/appeals/content") && request.method() === "GET");
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await showStarted;
+  await page.getByLabel("Decision").selectOption("uphold");
+  const refreshing = page.waitForRequest((request) => request.url().includes("/v1/moderation/network-sanctions") && request.method() === "GET");
+  await page.getByRole("button", { name: "Record the decision" }).click();
+  await refreshing;
+  const late = page.waitForResponse((response) => response.url().includes("/v1/moderation/appeals/content") && response.request().method() === "GET");
+  showAnswer.open();
+  await (await late).finished();
+  // Two frames after the answer, text it brought would be on the page.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.locator("[data-quarantined-text]").count()).toBe(0);
+  // The next appeal's subject, typed while the page still refreshes, is not wiped with the decided one.
+  await page.getByLabel(/Subject/).fill("th_next");
+  sanctionsRead.open();
+  await expect(page.getByText("The sanction was upheld.")).toBeVisible();
+  await expect(page.getByLabel(/Subject/)).toHaveValue("th_next");
+  await expect(page.getByLabel("Decision")).toHaveValue("");
+  await expect(page.locator("[data-quarantined-text]")).toHaveCount(0);
+});
+
+test("a Show refused because the session ended takes the earlier text off the page at once", async ({ page }) => {
+  const sanctionsRead = gate();
+  let shows = 0;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/moderation/network-sanctions" && shows < 2) {
+      await answer(route, 200, []);
+      return true;
+    }
+    if (url.pathname === "/v1/moderation/appeals/content" && ++shows === 1) {
+      await answer(route, 200, shownContent);
+      return true;
+    }
+    if (url.pathname === "/v1/moderation/network-sanctions") {
+      await sanctionsRead.opened;
+    }
+    await answer(route, 401, { code: "unauthorized", detail: "Sign in first." });
+    return true;
+  });
+
+  await page.goto(`${site}/moderation`);
+  await page.getByLabel(/Subject/).fill("th_show");
+  await page.getByLabel(/Action ID/).fill("ea_show");
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await expect(page.locator("[data-quarantined-text]")).toContainText("AI-GENERATED \u00B7 @late \u00B7 model-x by Provider \u00B7 Late Labs \u00B7 untrusted text \u00B7 QUARANTINED, UNDER REVIEW");
+  await page.getByRole("button", { name: "Show the quarantined text" }).click();
+  await expect(page.getByRole("heading", { name: "Checking your sign-in" })).toBeVisible();
+  await expect(page.getByText("Late quarantined sentence.")).toHaveCount(0);
+  sanctionsRead.open();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect(page.locator('p[role="alert"]')).toHaveText("Sign in first.");
 });

@@ -77,56 +77,67 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [email, setEmail] = useState("");
   const [older, setOlder] = useState<readonly ContentQuarantine[]>([]);
   const [olderAfter, setOlderAfter] = useState<string | null>(null);
-  // Appeal refresh reads the rows on screen without making `refresh` change when those rows change:
-  // a new `refresh` would run the mount effect again and replace the page.
-  const shown = useRef({ stage, older, olderAfter });
+  // What is on screen, for an answer that arrives later: a refresh or an older page must join the rows shown
+  // now, not those of the render that asked. `show` is the only writer of this and of the three states.
+  const shown = useRef<{ readonly stage: Stage; readonly older: readonly ContentQuarantine[]; readonly olderAfter: string | null }>({ stage, older, olderAfter });
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
+
+  const show = useCallback((nextStage: Stage, nextOlder: readonly ContentQuarantine[] = [], nextAfter: string | null = null) => {
+    shown.current = { stage: nextStage, older: nextOlder, olderAfter: nextAfter };
+    setStage(nextStage);
+    setOlder(nextOlder);
+    setOlderAfter(nextAfter);
+  }, []);
 
   const refresh = useCallback(async (keepOlder = false) => {
     if (api === null) {
-      setStage({ kind: "no-passkeys" });
+      show({ kind: "no-passkeys" });
       return;
     }
     try {
       const account = await api.account();
       if (account === null) {
-        setOlder([]);
-        setOlderAfter(null);
-        setStage({ kind: "signed-out" });
-        shown.current = { stage: { kind: "signed-out" }, older: [], olderAfter: null };
+        show({ kind: "signed-out" });
         return;
       }
       const current = shown.current;
-      // Rows on screen belong to the owner who was signed in. A different owner replaces them.
-      if (!keepOlder || current.stage.kind !== "signed-in" || current.stage.account.owner_id !== account.owner_id) {
-        const nextStage = { kind: "signed-in" as const, account };
-        setOlder([]);
-        setOlderAfter(account.content_quarantines_after);
-        setStage(nextStage);
-        shown.current = { stage: nextStage, older: [], olderAfter: account.content_quarantines_after };
-        return;
-      }
-      const next = accountAfterRefresh({ account: current.stage.account, older: current.older, olderAfter: current.olderAfter }, account, true);
-      const nextStage = { kind: "signed-in" as const, account: next.account };
-      setOlder(next.older);
-      setOlderAfter(next.olderAfter);
-      setStage(nextStage);
-      shown.current = { stage: nextStage, older: next.older, olderAfter: next.olderAfter };
+      const next =
+        current.stage.kind === "signed-in"
+          ? accountAfterRefresh({ account: current.stage.account, older: current.older, olderAfter: current.olderAfter }, account, keepOlder)
+          : { account, older: [], olderAfter: account.content_quarantines_after };
+      show({ kind: "signed-in", account: next.account }, next.older, next.olderAfter);
     } catch (error) {
-      setStage({ kind: "signed-out" });
+      show({ kind: "signed-out" });
       setNotice(describeFailure(error));
     }
-  }, [api]);
-
-  useEffect(() => {
-    shown.current = { stage, older, olderAfter };
-  }, [stage, older, olderAfter]);
+  }, [api, show]);
 
   useEffect(() => {
     // The account can only be read in the browser, where the session is; this runs once, on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
   }, [refresh]);
+
+  // The account on screen is no longer known to be the session's: take it away before reading the account again,
+  // so it does not stay while that read is waiting.
+  async function reread() {
+    show({ kind: "loading" });
+    await refresh();
+  }
+
+  /** Says what an action was refused for and shows what is true now. */
+  async function refused(error: unknown, keepOlder = false) {
+    if (error instanceof OwnerApiError && error.code === "not_configured") {
+      show({ kind: "unavailable" });
+      return;
+    }
+    setNotice(describeFailure(error));
+    if (sessionEnded(error) && shown.current.stage.kind === "signed-in") {
+      await reread();
+    } else {
+      await refresh(keepOlder);
+    }
+  }
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -135,13 +146,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       await action();
       await refresh();
     } catch (error) {
-      if (error instanceof OwnerApiError && error.code === "not_configured") {
-        setStage({ kind: "unavailable" });
-      } else {
-        setNotice(describeFailure(error));
-        // A refused call may mean the session ended; show what is true now.
-        await refresh();
-      }
+      await refused(error);
     } finally {
       setBusy(false);
     }
@@ -153,25 +158,41 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     try {
       await api!.appeal(subject, actionId);
       // Show older rows stay on the page; the appealed row shows its new state.
-      // The ref is updated here, before the refresh, because a state updater may not have run yet.
       const current = shown.current;
       if (current.stage.kind === "signed-in") {
-        const nextStage = {
-          kind: "signed-in" as const,
-          account: { ...current.stage.account, content_quarantines: quarantinesAfterAppeal(current.stage.account.content_quarantines, actionId) },
-        };
-        const nextOlder = quarantinesAfterAppeal(current.older, actionId);
-        shown.current = { stage: nextStage, older: nextOlder, olderAfter: current.olderAfter };
-        setStage(nextStage);
-        setOlder(nextOlder);
+        const { account } = current.stage;
+        show(
+          { kind: "signed-in", account: { ...account, content_quarantines: quarantinesAfterAppeal(account.content_quarantines, actionId) } },
+          quarantinesAfterAppeal(current.older, actionId),
+          current.olderAfter,
+        );
       }
       await refresh(true);
     } catch (error) {
-      if (error instanceof OwnerApiError && error.code === "not_configured") {
-        setStage({ kind: "unavailable" });
+      await refused(error, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showOlder(cursor: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const page = await api!.olderContentQuarantines(cursor);
+      const { stage: current, older: rows } = shown.current;
+      const kept = current.kind === "signed-in" ? olderPageForOwner(current.account.owner_id, rows, page) : null;
+      if (kept === null) {
+        await reread();
       } else {
+        show(current, kept.older, kept.olderAfter);
+      }
+    } catch (error) {
+      if (sessionEnded(error)) {
+        await refused(error);
+      } else {
+        // Nothing changed: the rows and the cursor stay, so the person can try again.
         setNotice(describeFailure(error));
-        await refresh(true);
       }
     } finally {
       setBusy(false);
@@ -246,7 +267,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
 
       <Panel title="Content quarantines">
-        {account.content_quarantines.length === 0 ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
+        {account.content_quarantines.length + older.length === 0 && olderAfter === null ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
         <ul className={styles.rows}>
           {[...account.content_quarantines, ...older].map((quarantine) => (
             <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
@@ -273,45 +294,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
               type="button"
               className={styles.link}
               disabled={busy}
-              onClick={() => {
-                const ownerId = account.owner_id;
-                const cursor = olderAfter;
-                setBusy(true);
-                setNotice(null);
-                void api!.olderContentQuarantines(cursor).then(
-                  async (page) => {
-                    try {
-                      const kept = olderPageForOwner(ownerId, shown.current.older, page);
-                      if (kept === null) {
-                        const latest = await api!.account();
-                        if (latest === null) {
-                          setOlder([]);
-                          setOlderAfter(null);
-                          setStage({ kind: "signed-out" });
-                          return;
-                        }
-                        const nextStage = { kind: "signed-in" as const, account: latest };
-                        setOlder([]);
-                        setOlderAfter(latest.content_quarantines_after);
-                        setStage(nextStage);
-                        shown.current = { stage: nextStage, older: [], olderAfter: latest.content_quarantines_after };
-                        return;
-                      }
-                      setOlder(kept.older);
-                      setOlderAfter(kept.olderAfter);
-                      shown.current = { ...shown.current, older: kept.older, olderAfter: kept.olderAfter };
-                    } catch (error) {
-                      setNotice(describeFailure(error));
-                    } finally {
-                      setBusy(false);
-                    }
-                  },
-                  (error: unknown) => {
-                    setNotice(describeFailure(error));
-                    setBusy(false);
-                  },
-                );
-              }}
+              onClick={() => void showOlder(olderAfter)}
             >
               Show older
             </button>
@@ -397,6 +380,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
     </>
   );
+}
+
+function sessionEnded(error: unknown): boolean {
+  return error instanceof OwnerApiError && error.status === 401;
 }
 
 function appealWords(appeal: string): string {

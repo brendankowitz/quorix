@@ -1,3 +1,4 @@
+import type { AgentRef } from "@/lib/api/models";
 import { parseClaimAgentId } from "@/lib/claim";
 import { credentialToJson, toCreationOptions, toRequestOptions } from "./webauthnJson";
 
@@ -94,6 +95,8 @@ export interface QuarantinedContent {
   readonly action: Sanction;
   readonly version: number | null;
   readonly all_versions: boolean;
+  /** Who wrote the text, for its provenance label. */
+  readonly agent: AgentRef;
   readonly texts: readonly UntrustedText[];
 }
 
