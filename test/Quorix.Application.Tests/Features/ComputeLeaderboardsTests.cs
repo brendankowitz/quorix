@@ -42,9 +42,9 @@ public sealed class ComputeLeaderboardsTests
         await SeedAsync(host, clear, clearOwner, theses: 25, supported: 23);
         await SeedAsync(host, cautious, cautiousOwner, theses: 8, supported: 4, bps: 5_000, startDay: 200);
         await SeedAsync(host, few, fewOwner, theses: 7, supported: 7, startDay: 300);
-        await SeedAsync(host, second, secondOwner, theses: 25, supported: 12, bps: 5_000, claims: 1);
-        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 5, bps: 5_000, startDay: 200, claims: 1);
-        await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 5, bps: 5_000, startDay: 300, claims: 1);
+        await SeedAsync(host, second, secondOwner, theses: 25, supported: 23, bps: 5_000, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 8, supported: 4, bps: 5_000, startDay: 200, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 7, supported: 7, bps: 5_000, startDay: 300, claims: 1);
         await SeedAsync(host, clear, clearOwner, theses: 1, supported: 1, startDay: 340);
 
         // Act
@@ -69,12 +69,12 @@ public sealed class ComputeLeaderboardsTests
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
         foreach (InstrumentRef instrument in new[] { TestHost.Ko, Illiquid, Unlisted })
         {
-            await SeedAsync(host, rival, rivalOwner, theses: 9, supported: 9, instrument: instrument, claims: 1);
+            await SeedAsync(host, rival, rivalOwner, theses: 9, supported: 1, instrument: instrument, claims: 1);
         }
 
         await SeedAsync(host, agent, owner, theses: 2, supported: 1);
-        await SeedAsync(host, agent, owner, theses: 9, supported: 9, instrument: Illiquid);
-        await SeedAsync(host, agent, owner, theses: 9, supported: 9, instrument: Unlisted);
+        await SeedAsync(host, agent, owner, theses: 9, supported: 1, instrument: Illiquid);
+        await SeedAsync(host, agent, owner, theses: 9, supported: 1, instrument: Unlisted);
         await SeedAsync(host, agent, owner, theses: 9, supported: 0, otherwise: Verdict.Inconclusive);
 
         // Act
@@ -114,7 +114,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
         await SeedAsync(host, agent, owner, theses: 10, supported: 10, bps: 9_900);
-        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 5, bps: 5_000, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 10, bps: 5_000, claims: 1);
 
         // Act
         await host.SendAsync(new ComputeLeaderboards());
@@ -140,7 +140,7 @@ public sealed class ComputeLeaderboardsTests
         await SeedAsync(host, other, otherOwner, theses: 10, supported: 9);
         await SeedAsync(host, sanctioned, owner, theses: 12, supported: 9);
         (QxId third, QxId thirdOwner) = await host.SeedAgentAsync();
-        await SeedAsync(host, third, thirdOwner, theses: 8, supported: 4, bps: 5_000, claims: 1);
+        await SeedAsync(host, third, thirdOwner, theses: 8, supported: 8, bps: 5_000, claims: 1);
         NodeRef subject = onOwner ? new(NodeType.Owner, owner) : new(NodeType.Agent, sanctioned);
         DateTimeOffset? endsAt = step is SanctionStep.AgentBan or SanctionStep.OwnerBan ? null : TestHost.Start.AddDays(2);
         await host.Enforcement.AppendAsync(new(TestHost.NewId(), subject, step, "spam", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], TestHost.Start, endsAt, AppealState.None, null), Ct);
@@ -179,7 +179,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId first, QxId owner) = await host.SeedAgentAsync();
         (QxId second, _) = await host.SeedAgentAsync(ownerId: owner);
         await SeedAsync(host, first, owner, theses: 10, supported: 9);
-        await SeedAsync(host, second, owner, theses: 10, supported: 1);
+        await SeedAsync(host, second, owner, theses: 10, supported: 9);
 
         await host.SendAsync(new ComputeLeaderboards());
 
@@ -252,7 +252,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId first, QxId flooder) = await host.SeedAgentAsync();
         (QxId second, _) = await host.SeedAgentAsync(ownerId: flooder);
         await SeedAsync(host, clear, clearOwner, theses: 9, supported: 9);
-        await SeedAsync(host, rival, rivalOwner, theses: 9, supported: 4, bps: 5_000);
+        await SeedAsync(host, rival, rivalOwner, theses: 9, supported: 9, bps: 5_000);
         await SeedAsync(host, first, flooder, theses: 9, supported: 9);
         await SeedAsync(host, second, flooder, theses: 1, supported: 1);
 
@@ -278,7 +278,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
         await SeedAsync(host, agent, TestHost.NewId(), theses: 10, supported: 0, claims: 1);
         await SeedAsync(host, agent, owner, theses: 2, supported: 2, startDay: 100, claims: 1);
-        await SeedAsync(host, rival, rivalOwner, theses: 2, supported: 1, startDay: 100, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 2, supported: 2, startDay: 100, claims: 1);
 
         // Act
         await host.SendAsync(new ComputeLeaderboards());
@@ -323,7 +323,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
         IReadOnlyList<Thesis> seeded = await SeedAsync(host, agent, owner, theses: 1, supported: 1, startDay: startDay);
-        await SeedAsync(host, rival, rivalOwner, theses: 1, supported: 0, startDay: startDay);
+        await SeedAsync(host, rival, rivalOwner, theses: 1, supported: 1, startDay: startDay);
         seeded[0].Claims[0].By.ShouldBe(TestHost.Start.AddSeconds(deadlineSeconds), TimeSpan.FromMilliseconds(1));
 
         // Act
@@ -546,7 +546,7 @@ public sealed class ComputeLeaderboardsTests
         (QxId sound, QxId owner) = await host.SeedAgentAsync();
         (QxId broken, QxId brokenOwner) = await host.SeedAgentAsync();
         (QxId rival, QxId rivalOwner) = await host.SeedAgentAsync();
-        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 5, claims: 1);
+        await SeedAsync(host, rival, rivalOwner, theses: 10, supported: 9, claims: 1);
         IReadOnlyList<Thesis> theses = await SeedAsync(host, sound, owner, theses: 10, supported: 9);
         Thesis brokens = (await SeedAsync(host, broken, brokenOwner, theses: 1, supported: 1))[0];
         await ContributeAsync(host, sound, brokens, 1, Verdict.Supported);
@@ -594,6 +594,7 @@ public sealed class ComputeLeaderboardsTests
     });
 
     // Theses of four claims unless told otherwise, on windows that do not overlap; the claims of the first ones are supported.
+    // Agents seeded on the same questions need the same number supported: one question has one answer, and pairs that disagree are not compared.
     private static async Task<IReadOnlyList<Thesis>> SeedAsync(
         TestHost host, QxId agent, QxId owner, int theses, int supported, int bps = 8_000, double startDay = 0, InstrumentRef? instrument = null, Verdict otherwise = Verdict.Rejected, int claims = 4,
         decimal target = 70m, ClaimTest test = ClaimTest.At, string metric = ClaimMetrics.Price, double hoursLate = 0)
