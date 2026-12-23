@@ -28,6 +28,7 @@ builder.ConfigureContainer(new AutofacServiceProviderFactory(), container =>
         .AddApplicationServices(builder.Configuration, leaseInstance: !isJob)
         .AddStorage(azure, azureOptions);
     container.RegisterInstance(QueueWorkerSettings.Default(azure ? azureOptions.MaxDequeueCount : InMemoryWorkQueue<object>.DefaultMaxDequeueCount));
+    container.RegisterType<CatchUpJob>().AsSelf().SingleInstance();
     container.RegisterType<JobRunner>().AsSelf().SingleInstance();
 });
 
