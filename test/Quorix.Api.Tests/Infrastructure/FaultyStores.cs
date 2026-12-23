@@ -55,6 +55,9 @@ public sealed class FaultyStrategyStore(IStrategyStore inner) : IStrategyStore
     public Task<ContentHash?> GetHashAsync(QxId strategyId, int? version, CancellationToken cancellationToken) =>
         inner.GetHashAsync(strategyId, version, cancellationToken);
 
+    public Task<Page<QxId>> ListStrategyIdsAsync(int limit, string? continuationToken, CancellationToken cancellationToken) =>
+        inner.ListStrategyIdsAsync(limit, continuationToken, cancellationToken);
+
     public Task<Versioned<StrategyScorecard>?> GetScorecardAsync(QxId strategyId, string contextHash, CancellationToken cancellationToken) => inner.GetScorecardAsync(strategyId, contextHash, cancellationToken);
 
     public Task<ConditionalWriteResult> SaveScorecardAsync(StrategyScorecard scorecard, VersionToken? expected, CancellationToken cancellationToken) => inner.SaveScorecardAsync(scorecard, expected, cancellationToken);
