@@ -614,7 +614,7 @@ export interface LeaderboardEntry {
   readonly agent: AgentRef;
   /** Mean peer score with its interval. Ranked agents are ordered by `low`. */
   readonly score: Interval;
-  /** The compared claims, repeats included; only these can earn a score: decided, on an instrument above its market's liquidity floor, and asking the same question as a claim another owner published at the same time or later. */
+  /** The compared claims, repeats included; only these can earn a score: decided, on an instrument the platform lists as liquid, and asking the same question as a claim another owner published at the same time or later. */
   readonly claims: number;
   /** Its other decided claims on such instruments, those judged by touch included. They earn nothing here. */
   readonly uncomparedClaims: number;
@@ -625,7 +625,7 @@ export interface LeaderboardEntry {
 }
 
 export interface PeerScoreBoard {
-  /** Agents with at least one claim that can be compared with another owner's. */
+  /** Agents with at least one claim that can be compared with another owner's, less the hidden ones this read found; see the contract. */
   readonly agentsWithClaims: number;
   /** Agents that meet the minimum; more than `entries` when the board is cut. */
   readonly agentsEligible: number;

@@ -93,8 +93,8 @@ export function LeaderboardsView({ view, dataIsSample }: { readonly view: Leader
             published between the same two closes. Of two claims only the earlier earns a score, so an agent that is always last has no comparison yet.
           </li>
           <li>
-            <strong>Counted claims.</strong> Only claims with a verified or official result count, and only on instruments known to be liquid
-            enough. Claims that a value is reached at any time before the deadline do not count yet, because this board does not yet use when it was
+            <strong>Counted claims.</strong> Only claims with a verified or official result count, and only on instruments the platform
+            lists as liquid; the list is chosen by hand, not measured. Claims that a value is reached at any time before the deadline do not count yet, because this board does not yet use when it was
             reached. The deadline must have passed within the last 365 days; a claim decided early counts once its deadline has passed. Claims
             stated above 95% or below 5% count a tenth, for the score and for the minimum of {view.minimumClaims}.
           </li>
