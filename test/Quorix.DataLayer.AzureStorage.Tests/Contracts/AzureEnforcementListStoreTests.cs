@@ -12,8 +12,12 @@ namespace Quorix.DataLayer.AzureStorage.Tests.Contracts;
 
 public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : EnforcementListStoreContract(fixture)
 {
-    [Fact]
-    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithoutAnEntry()
+    [Theory]
+    [InlineData("sj", "damaged")]
+    [InlineData("la", "damaged")]
+    [InlineData("la", -1L)]
+    [InlineData("la", long.MaxValue)]
+    public async Task GivenADamagedRow_WhenThePageIsListed_ThenItComesBackInPlaceWithoutAnEntry(string property, object value)
     {
         // Arrange: tables of its own, so the damaged row is in no other test's listing.
         StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
@@ -29,7 +33,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             {
                 if (row.GetString("i") == damaged.ActionId.ToString())
                 {
-                    row["sj"] = "not-a-node";
+                    row[property] = value;
                     await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
                 }
             }
@@ -38,7 +42,45 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.Select(r => (r.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
+            page.Items.Select(r => (r.Place?.ListingId, r.Entry)).ShouldBe([(damaged.ListingId, null), (sound.ListingId, sound)]);
+        }
+        finally
+        {
+            await tables.EnforcementList.DeleteAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task GivenARowOfTheFirstBuild_WhenThePageIsListed_ThenNeitherItsOwnerNorItsTimeIsRead()
+    {
+        // Arrange: that build stored the owner under "o" as of its rebuild, and dated the row back to the action.
+        StorageTables tables = new(fixture.Clients.Tables, "E" + Samples.Unique(10));
+        await tables.EnforcementList.CreateIfNotExistsAsync(Ct);
+        try
+        {
+            AzureEnforcementListStore store = new(tables);
+            EnforcementListEntry current = Entry(Monday.AddHours(1), Samples.NewId());
+            EnforcementListEntry earlier = Entry(Monday.AddHours(2), Samples.NewId());
+            await store.TryAddAsync(current, Ct);
+            await tables.EnforcementList.AddEntityAsync(
+                new TableEntity(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(earlier.ListingId, earlier.Tiebreak))
+                {
+                    ["i"] = earlier.ActionId.ToString(),
+                    ["sj"] = earlier.Subject.ToString(),
+                    ["st"] = (int)earlier.Step,
+                    ["o"] = earlier.OwnerId.ToString(),
+                    ["lt"] = Monday.AddHours(2).UtcTicks,
+                },
+                Ct);
+
+            // Act
+            Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
+            TableEntity written = await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(current.ListingId, current.Tiebreak), cancellationToken: Ct);
+
+            // Assert
+            DateTimeOffset? inserted = (await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, page.Items[0].Row, cancellationToken: Ct)).Value.Timestamp;
+            page.Items.Select(r => r.Entry).ShouldBe([earlier with { OwnerId = null, ListedAt = inserted }, current]);
+            written.ContainsKey("o").ShouldBeFalse();
         }
         finally
         {
@@ -68,7 +110,7 @@ public sealed class AzureEnforcementListStoreTests(AzuriteFixture fixture) : Enf
             Page<StoredEnforcementListEntry> page = await store.ListAsync(Monday, Monday.AddDays(7), 10, null, Ct);
 
             // Assert
-            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, sound.ListingId, sound)], ignoreOrder: true);
+            page.Items.ShouldBe([new(key, null, null), new(stored.RowKey, new EnforcementListPlace(sound.ListingId, sound.Tiebreak), sound)], ignoreOrder: true);
         }
         finally
         {

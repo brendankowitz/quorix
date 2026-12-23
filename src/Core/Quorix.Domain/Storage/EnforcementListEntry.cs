@@ -23,8 +23,8 @@ namespace Quorix.Domain.Storage;
 /// <param name="Step">The step on the sanctions ladder.</param>
 /// <param name="OwnerId">The owner accountable when the row was written; null when it could not be told.</param>
 /// <param name="ListedAt">
-/// When the row was written, or for a rebuilt row when the action started. Null in a row to insert means now by the
-/// store's clock, taken at the insert itself, so that a slow call cannot date the row before it existed. A row that was
+/// When the row was written. Null in a row to insert, as the application always leaves it, means now by the store's
+/// clock, taken at the insert itself, so that a slow call cannot date the row before it existed. A row that was
 /// read always has it. The ledger shows a row only once the week of this time has closed, so a late row does not show
 /// when it arrived.
 /// </param>

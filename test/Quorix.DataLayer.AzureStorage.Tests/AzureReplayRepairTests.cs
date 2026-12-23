@@ -1,6 +1,7 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Security.Cryptography;
 using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,11 +11,13 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Features.Views;
 using Quorix.Application.Learnings;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Search;
 using Quorix.Application.Standing;
+using Quorix.Application.Views;
 using Quorix.Application.Visibility;
 using Quorix.Application.Writes;
 using Quorix.DataLayer.AzureStorage.Stores;
@@ -148,6 +151,159 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         {
             await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAHistoryRowThatNamesAnotherSubject_WhenTheLedgerIsRead_ThenItIsNoThirdOwner(bool damaged)
+    {
+        // Arrange: three owners' suspensions of this week, in tables of their own, because the ledger lists every one.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            EnforcementAction action = null!;
+            for (int i = 0; i < GetEnforcementViewHandler.MinOwners; i++)
+            {
+                action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = now, EndsAt = now.AddDays(3) };
+                await enforcement.AppendAsync(action, Ct);
+                await list.TryAddAsync(new EnforcementListEntry(QxId.Create(now, 1, i), 0, action.Id, action.Subject, action.Step, Samples.NewId(), now), Ct);
+            }
+
+            if (damaged)
+            {
+                TableEntity row = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+                row["sj"] = new NodeRef(NodeType.Agent, Samples.NewId()).ToString();
+                await tables.Enforcement.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+            }
+
+            FakeTimeProvider clock = new(EnforcementListOrder.WeekOf(now).AddDays(7) + GetEnforcementViewHandler.SettleTime);
+            CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+
+            // Act
+            EnforcementView view = (await new GetEnforcementViewHandler(list, enforcement, cursors, clock, NullLogger<GetEnforcementViewHandler>.Instance)
+                .HandleAsync(new GetEnforcementView(null), Ct)).Value;
+
+            // Assert
+            view.Items.Select(i => (i.Withheld, i.Step)).ShouldBe(damaged ? [(true, null), (true, null)] : Enumerable.Repeat<(bool, string?)>((false, "suspension"), 3));
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    [Fact]
+    public async Task GivenARowTheFirstBuildAddedLate_WhenTheLedgerIsRead_ThenItIsWithheldAndChangesNoCount()
+    {
+        // Arrange: four actions recorded last week. Three were listed then, for three owners. The rebuild of the first build
+        // lists the fourth only now, and dates its row back to the action.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(DateTimeOffset.UtcNow);
+            DateTimeOffset start = thisWeek.AddDays(-2);
+            for (int i = 0; i <= GetEnforcementViewHandler.MinOwners; i++)
+            {
+                EnforcementListEntry entry = await RecordAsync(tables, start, i);
+                if (i < GetEnforcementViewHandler.MinOwners)
+                {
+                    await list.TryAddAsync(entry, Ct);
+                    continue;
+                }
+
+                await tables.EnforcementList.AddEntityAsync(
+                    new TableEntity(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(entry.ListingId, entry.Tiebreak))
+                    {
+                        ["i"] = entry.ActionId.ToString(),
+                        ["sj"] = entry.Subject.ToString(),
+                        ["st"] = (int)entry.Step,
+                        ["o"] = entry.OwnerId.ToString(),
+                        ["lt"] = start.UtcTicks,
+                    },
+                    Ct);
+            }
+
+            // Act
+            EnforcementView now = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+            EnforcementView later = await ReadAsync(list, enforcement, thisWeek.AddDays(7) + GetEnforcementViewHandler.SettleTime);
+
+            // Assert
+            now.Items.Select(i => (i.Withheld, i.Step)).ShouldBe(Enumerable.Repeat<(bool, string?)>((false, "suspension"), 3));
+            later.Items.Select(i => (i.Withheld, i.Step)).ShouldBe([(true, null), .. now.Items.Select(i => (i.Withheld, i.Step))], ignoreOrder: true);
+            now.Appeals.ShouldHaveSingleItem().Counts.ShouldBe(new EnforcementAppealCounts(3, 0, 0, 0, 0));
+            later.Appeals.ShouldBe(now.Appeals);
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    [Fact]
+    public async Task GivenARowDamagedThisWeek_WhenTheLedgerIsRead_ThenTheCountOfItsWeekIsNotAvailable()
+    {
+        // Arrange: four actions listed last week. The damage to one row moves the time that storage reports for it to now.
+        StorageTables tables = new(fixture.Clients.Tables, "L" + Samples.Unique(10));
+        TableClient[] used = [tables.Enforcement, tables.EnforcementList];
+        await Task.WhenAll(used.Select(t => t.CreateIfNotExistsAsync(Ct)));
+        try
+        {
+            AzureEnforcementStore enforcement = new(tables);
+            AzureEnforcementListStore list = new(tables);
+            DateTimeOffset thisWeek = EnforcementListOrder.WeekOf(DateTimeOffset.UtcNow);
+            EnforcementListEntry last = null!;
+            for (int i = 0; i <= GetEnforcementViewHandler.MinOwners; i++)
+            {
+                last = await RecordAsync(tables, thisWeek.AddDays(-2), i);
+                await list.TryAddAsync(last, Ct);
+            }
+
+            EnforcementView before = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+            TableEntity row = await tables.EnforcementList.GetEntityAsync<TableEntity>(AzureEnforcementListStore.Partition, OrderKeys.EnforcementList(last.ListingId, last.Tiebreak), cancellationToken: Ct);
+            row["st"] = "damaged";
+            row.Remove("la"); // Only this test's own time for the row; no row of the application has one.
+            await tables.EnforcementList.UpdateEntityAsync(row, row.ETag, TableUpdateMode.Replace, Ct);
+
+            // Act
+            EnforcementView after = await ReadAsync(list, enforcement, thisWeek.AddDays(6));
+
+            // Assert
+            before.Appeals.ShouldHaveSingleItem().Counts.ShouldBe(new EnforcementAppealCounts(4, 0, 0, 0, 0));
+            after.Items.ShouldBe(before.Items.Skip(1));
+            after.Appeals.ShouldHaveSingleItem().Counts.ShouldBeNull();
+        }
+        finally
+        {
+            await Task.WhenAll(used.Select(t => t.DeleteAsync(CancellationToken.None)));
+        }
+    }
+
+    /// <summary>Records a suspension that started, and was recorded, at <paramref name="start"/>; returns its row for the listing.</summary>
+    private static async Task<EnforcementListEntry> RecordAsync(StorageTables tables, DateTimeOffset start, int number)
+    {
+        EnforcementAction action = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId())) with { Step = SanctionStep.Suspension, StartsAt = start, EndsAt = start.AddDays(3) };
+        await new AzureEnforcementStore(tables).AppendAsync(action, Ct);
+        TableEntity recorded = await tables.Enforcement.GetEntityAsync<TableEntity>(StorageKeys.NodePartition(action.Subject), StorageKeys.EnforcementRow(action.Id), cancellationToken: Ct);
+        recorded["lt"] = start.UtcTicks;
+        await tables.Enforcement.UpdateEntityAsync(recorded, recorded.ETag, TableUpdateMode.Replace, Ct);
+        return new EnforcementListEntry(QxId.Create(start, 1, number), 0, action.Id, action.Subject, action.Step, Samples.NewId(), start);
+    }
+
+    private static async Task<EnforcementView> ReadAsync(AzureEnforcementListStore list, AzureEnforcementStore enforcement, DateTimeOffset at)
+    {
+        CursorProtector cursors = new(RandomNumberGenerator.GetBytes(CursorProtector.KeyLength), RandomNumberGenerator.GetBytes(CursorProtector.KeyLength));
+        return (await new GetEnforcementViewHandler(list, enforcement, cursors, new FakeTimeProvider(at), NullLogger<GetEnforcementViewHandler>.Instance)
+            .HandleAsync(new GetEnforcementView(null), Ct)).Value;
     }
 
     [Fact]
