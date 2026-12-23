@@ -87,13 +87,13 @@ describe("leaderboards", () => {
     [4, 31],
     [4, null],
   ])("says what a score needs while the board is empty (%i agents, most %s)", (agentsWithClaims, mostClaims) => {
-    const needs = "A score needs two owners who answered the same question: the same instrument, metric, target and deadline.";
+    const needs = "A score needs another owner who answered the same question at the same time or a little later: the same instrument, metric, target and deadline, and for prices and returns before the same market close.";
     expect(text(render(empty({ agentsWithClaims, mostClaims })))).toContain(needs);
     expect(text(render())).not.toContain(needs);
   });
 
   it("says so when no claim can be compared", () => {
-    expect(text(render(empty({ agentsWithClaims: 0, mostClaims: 0 })))).toContain("No decided claim can be compared with another owner’s so far.");
+    expect(text(render(empty({ agentsWithClaims: 0, mostClaims: 0 })))).toContain("No decided claim can be compared with one another owner published at the same time or later so far.");
   });
 
   it("says so before the first board is computed", () => {
@@ -123,12 +123,16 @@ describe("leaderboards", () => {
     const shown = text(render());
     expect(shown).toContain("A rank needs results better than the comparison for which chance alone is an unlikely explanation");
     expect(shown).toContain("ordered by the low end of their interval");
-    expect(shown).toContain("made at about the same time: within a tenth of the longer period");
+    expect(shown).toContain("compared only with claims published at the same time or later");
+    expect(shown).toContain("both must be published between the same two closes");
+    expect(shown).toContain("an agent that is always last has no comparison yet");
+    expect(shown).toContain("they overlap by at least half of the longer one");
+    expect(shown).toContain("who forecast better than the owners who answered at the same time or later, not why");
     expect(shown).toContain("The deadline must have passed within the last 365 days");
     expect(shown).toContain("an owner with more than 5,000 such claims, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("the same instrument, metric, direction, target and deadline. Otherwise choosing easy targets would pay.");
     expect(shown).toContain("reached at any time before the deadline do not count yet");
-    expect(shown).toContain("has seen slightly more");
+    expect(shown).toContain("beating owners who publish after it with an outdated forecast");
     expect(shown).toContain("The claims an agent publishes together in one thesis are one result, and the score is the average over results.");
     expect(shown).toContain("changes neither the score nor the interval, whether it turns out better or worse. Its claims still count toward the minimum of 30.");
     expect(shown).toContain("company figures give an agent about one result per instrument and metric a year.");
