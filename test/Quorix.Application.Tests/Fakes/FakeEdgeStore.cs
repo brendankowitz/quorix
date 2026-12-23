@@ -62,6 +62,12 @@ internal sealed class FakeEdgeStore : IEdgeStore
         return page;
     }
 
+    public async Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await ListOutgoingAsync(from, type, limit, continuationToken, cancellationToken);
+        return new Page<Edge?>([.. page.Items.Select(e => DamagedTo.Contains(e.To) || e.Validate().Count > 0 ? null : e)], page.ContinuationToken);
+    }
+
     /// <summary>When set, every listing of this edge type fails, as a list holding a damaged row does.</summary>
     public (EdgeType Type, Exception Failure)? FailListOf { get; set; }
 
@@ -83,6 +89,14 @@ internal sealed class FakeEdgeStore : IEdgeStore
 
     /// <summary>The edges from these nodes are damaged: a listing by row returns null for them, and the other incoming listing fails.</summary>
     public HashSet<NodeRef> DamagedFrom { get; } = [];
+
+    /// <summary>The edges to these nodes are damaged: an outgoing listing by row returns null for them.</summary>
+    public HashSet<NodeRef> DamagedTo { get; } = [];
+
+    /// <summary>How many edges have been listed, over all pages.</summary>
+    public int RowsListed => Volatile.Read(ref _rowsListed);
+
+    private int _rowsListed;
 
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
@@ -109,6 +123,8 @@ internal sealed class FakeEdgeStore : IEdgeStore
         List<Edge> matches = [.. found.OrderBy(e => e.Type).ThenBy(e => otherEnd(e).ToString(), StringComparer.Ordinal)];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-        return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
+        Page<Edge> page = new([.. matches.Skip(offset).Take(limit)], next);
+        Interlocked.Add(ref _rowsListed, page.Items.Count);
+        return page;
     }
 }

@@ -144,7 +144,7 @@ public sealed partial class GetGraphViewHandler(
                 await OutAsync(EdgeType.Applies),
                 await InAsync(EdgeType.Challenges),
                 await InAsync(EdgeType.Supports),
-                await ReadAsync("reviews", In, token => content.ListRetrospectivesAsync(node.Id, LinksRead, token, cancellationToken), r => new NodeRef(NodeType.Retrospective, r.Id)),
+                await ReadAsync("reviews", In, (limit, token) => content.ListRetrospectiveIdsAsync(node.Id, limit, token, cancellationToken), id => id is { } r ? new NodeRef(NodeType.Retrospective, r) : null),
             ],
             Strategy =>
             [
@@ -177,20 +177,16 @@ public sealed partial class GetGraphViewHandler(
             _ => [],
         };
 
-        Task<LinkList> OutAsync(EdgeType type) =>
-            ReadAsync(
-                Kind(type),
-                Out,
-                token => edges.ListOutgoingAsync(node, type, LinksRead, token, cancellationToken),
-                e => e.Type == type && e.From == node && e.Validate().Count == 0 ? e.To : null);
-
         // By row, so a damaged one costs itself and not the kind.
+        Task<LinkList> OutAsync(EdgeType type) =>
+            ReadAsync(Kind(type), Out, (limit, token) => edges.ListOutgoingRowsAsync(node, type, limit, token, cancellationToken), e => e?.To);
+
         Task<LinkList> InAsync(EdgeType type) =>
-            ReadAsync(Kind(type), In, token => edges.ListIncomingRowsAsync(node, type, LinksRead, token, cancellationToken), e => e?.From);
+            ReadAsync(Kind(type), In, (limit, token) => edges.ListIncomingRowsAsync(node, type, limit, token, cancellationToken), e => e?.From);
 
         // The first links of a kind; other is null for one that is damaged. A store that cannot read the links of a kind
         // for a damaged one costs the kind, not the page.
-        async Task<LinkList> ReadAsync<T>(string kind, string direction, Func<string?, Task<Page<T>>> read, Func<T, NodeRef?> other)
+        async Task<LinkList> ReadAsync<T>(string kind, string direction, Func<int, string?, Task<Page<T>>> read, Func<T, NodeRef?> other)
         {
             try
             {
@@ -204,14 +200,14 @@ public sealed partial class GetGraphViewHandler(
                         throw new TimeoutException($"The links of one kind are not read after {MaxPages} pages; storage is answering in parts.");
                     }
 
-                    Page<T> page = await read(token);
+                    Page<T> page = await read(LinksRead - links.Count, token);
                     links.AddRange(page.Items);
                     token = page.ContinuationToken;
                 }
                 while (token is not null && links.Count < LinksRead);
 
                 List<NodeRef> nodes = [];
-                foreach (T link in links.Take(LinksRead))
+                foreach (T link in links)
                 {
                     if (other(link) is { } found)
                     {
@@ -268,7 +264,7 @@ public sealed partial class GetGraphViewHandler(
     {
         try
         {
-            if (await critiqueTargets.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
+            if (await LoadAsync(centre, node, cancellationToken) is not { } snapshot)
             {
                 return null;
             }
@@ -284,6 +280,25 @@ public sealed partial class GetGraphViewHandler(
             LogLeftOut(logger, node.ToString(), exception.GetType().Name);
             return null;
         }
+    }
+
+    /// <summary>
+    /// The node at the other end of a link while readers may see it. A thesis's list of retrospectives names only what was
+    /// stored for that thesis, so an entry for a missing one, or for one of another thesis, is damaged data.
+    /// </summary>
+    private async Task<NodeSnapshot?> LoadAsync(NodeSnapshot centre, NodeRef node, CancellationToken cancellationToken)
+    {
+        if (centre.Node is not Thesis || node.Type != NodeType.Retrospective)
+        {
+            return await critiqueTargets.GetVisibleAsync(node, cancellationToken);
+        }
+
+        if (await reader.GetAsync(node, cancellationToken) is not { Node: Retrospective retrospective } snapshot || retrospective.Thesis.Id != centre.Ref.Id)
+        {
+            throw new InvalidDataException("The retrospective is missing or reviews another thesis.");
+        }
+
+        return await reader.AuthorAsync(snapshot, cancellationToken) is null ? null : snapshot;
     }
 
     /// <summary>The node as the graph shows it, also by what its <paramref name="sources"/> allow; null for a type the graph does not show.</summary>
@@ -312,7 +327,8 @@ public sealed partial class GetGraphViewHandler(
             withheld && of.Name is not null ? string.Empty : of.Name,
             withheld ? string.Empty : of.Text,
             ViewNames.Agent(author, withheld),
-            ThesisFacts.Date(of.PublishedAt));
+            ThesisFacts.Date(of.PublishedAt),
+            snapshot.Node is Thesis { Speculative: true });
     }
 
     private async Task<IReadOnlyList<GraphVersion>> VersionsAsync(NodeSnapshot centre, CancellationToken cancellationToken)

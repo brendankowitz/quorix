@@ -43,6 +43,12 @@ public sealed class InMemoryEdgeStore(InMemoryDatabase database) : IEdgeStore
         }
     }
 
+    public async Task<Page<Edge?>> ListOutgoingRowsAsync(NodeRef from, EdgeType type, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<Edge> page = await ListOutgoingAsync(from, type, limit, continuationToken, cancellationToken);
+        return new Page<Edge?>([.. page.Items.Select(e => e.Validate().Count == 0 ? e : null)], page.ContinuationToken);
+    }
+
     public Task<Page<Edge>> ListIncomingAsync(NodeRef target, EdgeType? type, int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         lock (_db.Gate)

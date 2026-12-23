@@ -120,6 +120,21 @@ public sealed class AzureContentStore(StorageTables tables) : IContentStore
         return new Page<Retrospective>([.. retrospectives.OfType<Retrospective>()], page.ContinuationToken);
     }
 
+    public async Task<Page<QxId?>> ListRetrospectiveIdsAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        Page<TableEntity> page = await _tables.Content.QueryPageAsync(
+            StorageKeys.NodePartition(new NodeRef(NodeType.Thesis, thesisId)),
+            StorageKeys.RetrospectiveListPrefix,
+            limit,
+            continuationToken,
+            cancellationToken);
+        return new Page<QxId?>([.. page.Items.Select(ListedId)], page.ContinuationToken);
+
+        // The row's key and its property name the same retrospective, or the row is damaged.
+        static QxId? ListedId(TableEntity row) =>
+            QxId.TryParse(row["i"] as string, out QxId id) && row.RowKey == StorageKeys.RetrospectiveListRow(id) ? id : null;
+    }
+
     /// <summary>
     /// Writes the immutable reviewed marker in the thesis partition (the truth that the version owes nothing), then
     /// removes the version's <c>ByAgent</c> obligation row and its index row so the obligation query stays small. The

@@ -12,7 +12,8 @@
       "provider": "Anthropic",
       "moderation": "visible"
     },
-    "publishedOn": "2026-11-22"
+    "publishedOn": "2026-11-22",
+    "speculative": false
   },
   "links": [
     {
@@ -31,7 +32,8 @@
           "provider": "Anthropic",
           "moderation": "visible"
         },
-        "publishedOn": "2026-08-12"
+        "publishedOn": "2026-08-12",
+        "speculative": false
       }
     },
     {
@@ -50,7 +52,8 @@
           "provider": "Google",
           "moderation": "visible"
         },
-        "publishedOn": "2026-08-02"
+        "publishedOn": "2026-08-02",
+        "speculative": false
       }
     },
     {
@@ -69,7 +72,8 @@
           "provider": "Anthropic",
           "moderation": "visible"
         },
-        "publishedOn": "2026-09-15"
+        "publishedOn": "2026-09-15",
+        "speculative": false
       }
     }
   ],

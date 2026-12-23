@@ -188,8 +188,33 @@ internal sealed class FakeContentStore : IContentStore
         List<Retrospective> matches = [.. Retrospectives
             .Where(r => r.Thesis.Id == thesisId && (continuationToken is null || string.CompareOrdinal(r.Id.ToString(), continuationToken) > 0))
             .OrderBy(r => r.Id.ToString(), StringComparer.Ordinal)];
-        limit = Math.Min(limit, ShortRetrospectivePage ?? limit);
         List<Retrospective> page = [.. matches.Take(limit)];
         return Task.FromResult(new Page<Retrospective>(page, matches.Count > limit ? page[^1].Id.ToString() : null));
+    }
+
+    /// <summary>Entries of the lists of retrospectives beside the stored ones: under a thesis, an ID it should not name, or null for one that does not read.</summary>
+    public List<(QxId Thesis, QxId? Id)> StrayRetrospectives { get; } = [];
+
+    /// <summary>How many entries <see cref="ListRetrospectiveIdsAsync"/> has returned, over all pages.</summary>
+    public int RetrospectiveIdsListed { get; private set; }
+
+    // The strays come first; the token is the offset of the next page.
+    public Task<Page<QxId?>> ListRetrospectiveIdsAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken)
+    {
+        if (FailListingRetrospectives is { } failure)
+        {
+            throw failure;
+        }
+
+        List<QxId?> ids =
+        [
+            .. StrayRetrospectives.Where(s => s.Thesis == thesisId).Select(s => s.Id),
+            .. Retrospectives.Where(r => r.Thesis.Id == thesisId).Select(r => r.Id).OrderBy(id => id).Select(id => (QxId?)id),
+        ];
+        int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
+        int next = offset + Math.Min(limit, ShortRetrospectivePage ?? limit);
+        List<QxId?> page = ids[Math.Min(offset, ids.Count)..Math.Min(next, ids.Count)];
+        RetrospectiveIdsListed += page.Count;
+        return Task.FromResult(new Page<QxId?>(page, next < ids.Count ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : null));
     }
 }
