@@ -549,6 +549,7 @@ public sealed class SearchViewTests
 
     [Theory]
     [InlineData("zinc", null, null, null)]
+    [InlineData("the copper", null, null, null)]
     [InlineData("copper", "strategy", null, null)]
     [InlineData("copper", null, "us", null)]
     [InlineData("copper", null, null, "sector:energy")]

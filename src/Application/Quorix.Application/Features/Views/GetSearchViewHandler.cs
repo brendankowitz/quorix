@@ -514,7 +514,7 @@ public sealed partial class GetSearchViewHandler(
         (ContextDimension Dimension, string Tag)? Context,
         Handle? Agent)
     {
-        /// <summary>What a cursor is sealed for: the same words under the same rules, and the same filters.</summary>
-        public byte[] Bound => Encoding.UTF8.GetBytes(string.Join('\n', "s1", "search-view", SearchWords.RulesVersion, string.Join(' ', Words), Type, Market, Context?.Dimension, Context?.Tag, Agent?.Value));
+        /// <summary>What a cursor is sealed for: the same words, ignored ones too, under the same rules, and the same filters.</summary>
+        public byte[] Bound => Encoding.UTF8.GetBytes(string.Join('\n', "s1", "search-view", SearchWords.RulesVersion, string.Join(' ', Asked), Type, Market, Context?.Dimension, Context?.Tag, Agent?.Value));
     }
 }
