@@ -238,32 +238,49 @@ public sealed class ProposeInstrumentTests
     }
 
     [Fact]
-    public async Task GivenManyRemovedListings_WhenTheMapIsRead_ThenNoMoreHistoriesAreReadThanTheMapHasPlaces()
+    public async Task GivenListingsWithoutAThesis_WhenTheMapIsRead_ThenNoHistoryIsReadForThem()
     {
-        // Arrange: a listing with a thesis, and more newer ones than the map has places, all removed.
+        // Arrange: a listing with a thesis and one without.
         using TestHost host = Host();
         (QxId agent, QxId owner) = await host.SeedAgentAsync();
-        await ProposeAsync(host, agent);
+        InstrumentListed bhp = await ProposeAsync(host, agent);
         (await PublishAsync(host, agent, owner, Bhp)).IsSuccess.ShouldBeTrue();
-        IInstrumentStore store = host.Root.Resolve<IInstrumentStore>();
-        List<NodeRef> removed = [];
-        for (int i = 0; i < GetMarketMapViewHandler.MaxProposed + 5; i++)
-        {
-            ProposedInstrument listing = new(TestHost.NewId(), InstrumentRef.Create("ASX", $"X{i}"), AssetClass.Equity, "AUD", "Newer", agent, owner, host.Time.GetUtcNow().AddMinutes(1));
-            await store.AddAsync(listing, Ct);
-            await host.Enforcement.AppendAsync(
-                new EnforcementAction(TestHost.NewId(), listing.Node, SanctionStep.ContentRemoval, "spam", [listing.Node], DecisionMaker.Human, [], host.Time.GetUtcNow(), null, AppealState.None, null), Ct);
-            removed.Add(listing.Node);
-        }
-
+        ProposedInstrument bare = new(TestHost.NewId(), InstrumentRef.Create("ASX", "BARE"), AssetClass.Equity, "AUD", "Bare", agent, owner, host.Time.GetUtcNow());
+        await host.Root.Resolve<IInstrumentStore>().AddAsync(bare, Ct);
         host.Enforcement.Lists.Clear();
 
         // Act
         MarketMapView map = (await host.SendAsync(new GetMarketMapView("asx"))).Value;
 
         // Assert
-        map.Tiles.ShouldBeEmpty();
-        removed.Count(node => host.Enforcement.Lists.ContainsKey(node)).ShouldBe(GetMarketMapViewHandler.MaxProposed);
+        map.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("ASX:BHP");
+        host.Enforcement.Lists.ContainsKey(bhp.Node!.Value).ShouldBeTrue();
+        host.Enforcement.Lists.ContainsKey(bare.Node).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GivenAListingWhoseHistoryIsTooLong_WhenTheMapIsRead_ThenOnlyThatListingIsLeftOut()
+    {
+        // Arrange: two listings with a thesis each; the history of one cannot be read whole.
+        using TestHost host = Host();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        InstrumentListed bhp = await ProposeAsync(host, agent);
+        (await PublishAsync(host, agent, owner, Bhp)).IsSuccess.ShouldBeTrue();
+        InstrumentRef other = InstrumentRef.Create("ASX", "OTHER");
+        await host.Root.Resolve<IInstrumentStore>().AddAsync(new ProposedInstrument(TestHost.NewId(), other, AssetClass.Equity, "AUD", "Other", agent, owner, host.Time.GetUtcNow()), Ct);
+        (await PublishAsync(host, agent, owner, other)).IsSuccess.ShouldBeTrue();
+        for (int i = 0; i <= EnforcementHistory.MaxActions; i++)
+        {
+            await host.Enforcement.AppendAsync(
+                new EnforcementAction(TestHost.NewId(), bhp.Node!.Value, SanctionStep.Notice, "spam", [bhp.Node!.Value], DecisionMaker.Automated, [], host.Time.GetUtcNow(), null, AppealState.None, null), Ct);
+        }
+
+        // Act
+        QxResult<MarketMapView> map = await host.SendAsync(new GetMarketMapView("asx"));
+
+        // Assert
+        map.IsSuccess.ShouldBeTrue(map.Error?.ToString());
+        map.Value.Tiles.ShouldHaveSingleItem().Symbol.ShouldBe("ASX:OTHER");
     }
 
     [Theory]

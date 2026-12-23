@@ -59,7 +59,7 @@ public sealed partial class GetMarketMapViewHandler(
         string? group = InstrumentDirectory.FilterGroup(request.Market);
         List<MarketMapTile> tiles = [];
         List<(ClaimResolution Resolution, ResolvedClaimSummary Summary)> resolved = [];
-        IReadOnlyList<Instrument> proposed = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        IReadOnlyList<Instrument> proposed = await ProposedAsync(group, cancellationToken);
         foreach (Instrument instrument in directory.Instruments.Where(i => InFilter(i, group)).Concat(proposed))
         {
             (string Code, string Label) market = InstrumentDirectory.Group(instrument.Ref, instrument.AssetClass) ?? (InstrumentDirectory.OtherGroup, instrument.Ref.Market);
@@ -110,6 +110,30 @@ public sealed partial class GetMarketMapViewHandler(
             Shifts: [],
             [.. resolved.OrderByDescending(r => r.Resolution.ResolvedAt).ThenBy(r => r.Resolution.ClaimId).Take(MaxResolved).Select(r => r.Summary)],
             await LearningsAsync(request.Market, cancellationToken)));
+    }
+
+    // The proposed instruments that may have a tile. The removal is read only for those with a thesis, one after the other.
+    private async Task<IReadOnlyList<Instrument>> ProposedAsync(string? group, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Instrument> newest = await directory.NewestProposedAsync(i => InFilter(i, group), MaxProposed, cancellationToken);
+        List<Instrument> shown = [];
+        foreach (Instrument instrument in await theses.WithListedThesisAsync(newest, cancellationToken))
+        {
+            try
+            {
+                if (!await directory.IsRemovedAsync(instrument.Ref, cancellationToken))
+                {
+                    shown.Add(instrument);
+                }
+            }
+            catch (EnforcementHistoryTooLongException exception)
+            {
+                // Whether it was removed cannot be told, so it is not shown. The symbol may be the reason for a removal: not logged.
+                LogListingHistoryTooLong(logger, exception);
+            }
+        }
+
+        return shown;
     }
 
     private static bool InFilter(Instrument instrument, string? group) =>
@@ -186,6 +210,9 @@ public sealed partial class GetMarketMapViewHandler(
 
         return summaries;
     }
+
+    [LoggerMessage(EventId = 3104, Level = LogLevel.Error, Message = "Market map: a listing has an enforcement history too long to read; it is left out.")]
+    private static partial void LogListingHistoryTooLong(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 3048, Level = LogLevel.Error, Message = "Market map: learning {Learning} has an enforcement history too long to read; it is left out.")]
     private static partial void LogHistoryTooLong(ILogger logger, string learning, Exception exception);
