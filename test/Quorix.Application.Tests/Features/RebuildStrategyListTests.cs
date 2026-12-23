@@ -86,7 +86,7 @@ public sealed class RebuildStrategyListTests
         first.Finished.ShouldBeFalse();
         reads.ShouldBe(RebuildStrategyListHandler.MaxPagesPerRun);
         second.Finished.ShouldBeTrue();
-        (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe(strategies);
+        (await ListedAsync(host)).Select(r => r.StrategyId!.Value).ShouldBe(strategies);
     }
 
     [Theory]
@@ -111,7 +111,7 @@ public sealed class RebuildStrategyListTests
 
         // Assert
         run.ShouldBe(new JobRun(2, true));
-        (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe([sound]);
+        (await ListedAsync(host)).Select(r => r.StrategyId!.Value).ShouldBe([sound]);
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, eventId.Id).ShouldBe((LogLevel.Error, 3110));
         message.ShouldContain(new NodeRef(NodeType.Strategy, damaged).ToString());
@@ -135,7 +135,7 @@ public sealed class RebuildStrategyListTests
         JobRun run = (await host.SendAsync(new RebuildStrategyList())).Value;
 
         run.ShouldBe(new JobRun(10, true));
-        (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe(strategies, ignoreOrder: true);
+        (await ListedAsync(host)).Select(r => r.StrategyId!.Value).ShouldBe(strategies, ignoreOrder: true);
     }
 
     [Fact]
@@ -157,7 +157,7 @@ public sealed class RebuildStrategyListTests
         // Assert
         saved.ShouldBeNull();
         run.ShouldBe(new JobRun(2, true));
-        (await ListedAsync(host)).Select(r => r.StrategyId).ShouldBe(strategies, ignoreOrder: true);
+        (await ListedAsync(host)).Select(r => r.StrategyId!.Value).ShouldBe(strategies, ignoreOrder: true);
     }
 
     [Fact]

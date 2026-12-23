@@ -118,10 +118,10 @@ internal static class GraphEntities
         Values.Enum<AppealState>(e, "ap"),
         Values.OptionalId(e, "ss"))
     {
-        RulesVersion = e.GetString("rl"),
-        SubjectVersion = e.GetInt32("sv"),
+        RulesVersion = Values.OptionalString(e, "rl"),
+        SubjectVersion = Values.OptionalInt(e, "sv"),
         SubjectHash = Values.OptionalHash(e, "sh"),
-        PriorTier = e.GetInt32("pt") is null ? null : DefinedTier(e, "pt"),
+        PriorTier = Values.OptionalInt(e, "pt") is null ? null : DefinedTier(e, "pt"),
         PriorAgentTiers = PriorTiers(e, "pa"),
     };
 
@@ -130,7 +130,7 @@ internal static class GraphEntities
 
     private static System.Collections.Immutable.ImmutableArray<AgentPriorTier> PriorTiers(TableEntity e, string name)
     {
-        if (e.GetString(name) is not { Length: > 0 } text)
+        if (Values.OptionalString(e, name) is not { Length: > 0 } text)
         {
             return [];
         }
