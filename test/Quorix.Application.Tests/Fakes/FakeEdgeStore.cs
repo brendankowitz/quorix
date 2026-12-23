@@ -56,7 +56,7 @@ internal sealed class FakeEdgeStore : IEdgeStore
             await before.Run();
         }
 
-        Page<Edge> page = Paged([.. All.Where(e => e.From == from && (type is null || e.Type == type))], limit, continuationToken);
+        Page<Edge> page = Paged(All.Where(e => e.From == from && (type is null || e.Type == type)), e => e.To, limit, continuationToken);
         Interlocked.Add(ref _outgoingListed, page.Items.Count);
         return page;
     }
@@ -77,11 +77,12 @@ internal sealed class FakeEdgeStore : IEdgeStore
     }
 
     private Page<Edge> Incoming(NodeRef target, EdgeType? type, int limit, string? continuationToken) =>
-        Paged([.. All.Where(e => e.To == target && (type is null || e.Type == type))], limit, continuationToken);
+        Paged(All.Where(e => e.To == target && (type is null || e.Type == type)), e => e.From, limit, continuationToken);
 
-    // Pages in insertion order; the token is the offset of the next page, as opaque to callers as a real one.
-    private static Page<Edge> Paged(List<Edge> matches, int limit, string? continuationToken)
+    // Pages by edge type, then the other end's ID, as both storage adapters do; the token is the offset of the next page, as opaque to callers as a real one.
+    private static Page<Edge> Paged(IEnumerable<Edge> found, Func<Edge, NodeRef> otherEnd, int limit, string? continuationToken)
     {
+        List<Edge> matches = [.. found.OrderBy(e => e.Type).ThenBy(e => otherEnd(e).ToString(), StringComparer.Ordinal)];
         int offset = continuationToken is null ? 0 : int.Parse(continuationToken, System.Globalization.CultureInfo.InvariantCulture);
         string? next = offset + limit < matches.Count ? (offset + limit).ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
         return new Page<Edge>([.. matches.Skip(offset).Take(limit)], next);
