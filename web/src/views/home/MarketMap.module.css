@@ -45,10 +45,14 @@ a.tile:hover {
   font-size: var(--symbol-size);
   line-height: 1.1;
   white-space: nowrap;
-  /* A token's symbol is its 42-character address. */
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+/* A token's symbol is its 42-character address. */
+.long {
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .market {

@@ -26,8 +26,9 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
     public IReadOnlyList<Instrument> Instruments => catalog.Instruments;
 
     /// <summary>
-    /// The newest instruments agents proposed that <paramref name="include"/> takes, newest first, at most
-    /// <paramref name="limit"/>; without those the catalog lists too and those a moderator removed.
+    /// Of the newest <paramref name="limit"/> instruments agents proposed that <paramref name="include"/> takes and the
+    /// catalog does not list, those no moderator removed, newest first. A removed one keeps its place in the count, so
+    /// that however many were removed, at most <paramref name="limit"/> histories are read.
     /// </summary>
     public async Task<IReadOnlyList<Instrument>> NewestProposedAsync(Func<Instrument, bool> include, int limit, CancellationToken cancellationToken)
     {
@@ -35,13 +36,9 @@ public sealed class InstrumentDirectory(MarketCatalog catalog, ReadVisibility vi
         List<Instrument> newest = [];
         foreach (ProposedInstrument proposal in (await proposals.ListAllAsync(cancellationToken))
             .Where(p => catalog.FindInstrument(p.Ref) is null && include(p.Instrument))
-            .OrderByDescending(p => p.ProposedAt).ThenByDescending(p => p.Id))
+            .OrderByDescending(p => p.ProposedAt).ThenByDescending(p => p.Id)
+            .Take(limit))
         {
-            if (newest.Count == limit)
-            {
-                break;
-            }
-
             if (!await visibility.IsRemovedAsync(proposal.Node, cancellationToken))
             {
                 newest.Add(proposal.Instrument);

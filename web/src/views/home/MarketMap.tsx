@@ -11,6 +11,9 @@ import styles from "./MarketMap.module.css";
 const MAP_WIDTH = 973;
 const MAP_HEIGHT = 462;
 
+/** Longer symbols are contract addresses: shown whole, over several lines, because their first characters alone do not tell two apart. */
+const LONG_SYMBOL = 20;
+
 function symbolSize(area: number): number {
   const small = Math.sqrt(11_000);
   const large = Math.sqrt(70_000);
@@ -50,7 +53,7 @@ export function MarketMap({ tiles, emptyAction }: { readonly tiles: readonly Mar
           const body = (
             <>
               <span className={styles.top}>
-                <span className={`${styles.symbol} mono`}>{tile.symbol}</span>
+                <span className={`${styles.symbol} ${tile.symbol.length > LONG_SYMBOL ? styles.long : ""} mono`}>{tile.symbol}</span>
                 <span className={styles.market}>{tile.marketLabel}</span>
               </span>
               {/* The fitted label suits the tile's treemap width; phones use a two-column grid, so they get the full one. */}
