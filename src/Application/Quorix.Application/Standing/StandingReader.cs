@@ -36,7 +36,7 @@ public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader 
 
             // The generation counts every action read, so the tier must rest on all of them too: taken before the reads, the
             // time could leave out a ban recorded meanwhile under the very generation the finished ban has.
-            ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForce(actions, StandingPolicy.TimeOf(actions, timeProvider.GetUtcNow()));
+            ImmutableArray<EnforcementAction> inForce = StandingPolicy.InForceOfRecord(actions, timeProvider.GetUtcNow());
             bool banInForce = inForce.Any(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan);
             bool settled = (stored.Value.Tier == TrustTier.Banned) == banInForce;
             standing = new AgentStanding(stored.Value, stored.Version, StandingPolicy.EffectiveTier(stored.Value.Tier, inForce), inForce)
@@ -82,7 +82,7 @@ public sealed class StandingReader(IAgentStore agents, EnforcementHistoryReader 
 
         // The owner who filed it no longer owns the agent; a ban on that owner still removes it.
         IReadOnlyList<EnforcementAction> ownerActions = await histories.ReadAllAsync(new NodeRef(NodeType.Owner, filingOwner), cancellationToken);
-        bool ownerBanned = StandingPolicy.InForce(ownerActions, StandingPolicy.TimeOf(ownerActions, timeProvider.GetUtcNow())).Any(a => a.Step == SanctionStep.OwnerBan);
+        bool ownerBanned = StandingPolicy.InForceOfRecord(ownerActions, timeProvider.GetUtcNow()).Any(a => a.Step == SanctionStep.OwnerBan);
         return (counted && !ownerBanned, generation + (4L * ownerActions.Count));
     }
 
