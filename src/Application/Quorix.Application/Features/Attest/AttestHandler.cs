@@ -128,6 +128,14 @@ public sealed class AttestHandler(
                     // A walk that came between stored a later decision, perhaps for another owner of the agent: only a
                     // standing read again, for the owner this report is filed under, says whether it counts.
                     (bool counted, long generation) = await standing.CountedAsync(request.AgentId, ownerId, token);
+
+                    // The quota, the queue and the reads above took time, in which the window may have ended. A report
+                    // another request of this agent stored inside the window is still its first one.
+                    if (timeProvider.GetUtcNow() >= options.ClosesAt(found.Claim))
+                    {
+                        return await attestations.GetAsync(request.ClaimId, request.AgentId, token) is null ? AttestationWrite.Closed : AttestationWrite.AlreadyExists;
+                    }
+
                     added = await attestations.TryAddAsync(attestation, counted, generation, token);
                 }
 

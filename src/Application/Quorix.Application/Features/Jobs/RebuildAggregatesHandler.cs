@@ -190,7 +190,7 @@ public sealed partial class RebuildAggregatesHandler(
         Position at,
         Func<string?, int, CancellationToken, Task<Page<QxId>>> list,
         Func<Run, QxId, Position, CancellationToken, Task<Position?>> rebuild,
-        Action<ILogger, QxId, Exception> logFailed,
+        Action<ILogger, QxId, string> logFailed,
         CancellationToken cancellationToken)
     {
         int size = at.Size > 0 ? at.Size : Math.Min(PageSize, run.ItemsLeft);
@@ -220,7 +220,7 @@ public sealed partial class RebuildAggregatesHandler(
             }
             catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
             {
-                logFailed(logger, id, exception);
+                logFailed(logger, id, exception.GetType().Name);
                 done = at with { Bad = true };
             }
 
@@ -278,7 +278,7 @@ public sealed partial class RebuildAggregatesHandler(
             {
                 // Contained to this version: its claims are not known, so none of its verdicts is counted, their derived rows
                 // stay as they were and the scores of their attesters stay cleared until a rebuild reads it.
-                LogVersionFailed(logger, v, thesisId, exception);
+                LogVersionFailed(logger, v, thesisId, exception.GetType().Name);
                 at = at with { Step = VerdictsStep, InnerSkip = 0, Inner = null, Bad = true };
                 continue;
             }
@@ -381,7 +381,7 @@ public sealed partial class RebuildAggregatesHandler(
             {
                 // Contained to this claim: its attesters are still listed and scored, only not decided, and the thesis's
                 // other claims and versions, and their track records, go on.
-                LogAttestationsFailed(logger, claim.Id, version.Id, exception);
+                LogAttestationsFailed(logger, claim.Id, version.Id, exception.GetType().Name);
                 at = (at.Step == UndecidedStep ? nextClaim : at with { Step = UndecidedStep }) with { Bad = true };
             }
 
@@ -729,20 +729,21 @@ public sealed partial class RebuildAggregatesHandler(
         }
     }
 
-    [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Aggregates rebuild: thesis {ThesisId} failed on its own data; skipped, the rebuild goes on.")]
-    private static partial void LogThesisFailed(ILogger logger, QxId thesisId, Exception exception);
+    // An item's failure is logged by its type alone: a message may quote what an agent wrote, withheld text included.
+    [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Aggregates rebuild: thesis {ThesisId} failed on its own data ({Error}); skipped, the rebuild goes on.")]
+    private static partial void LogThesisFailed(ILogger logger, QxId thesisId, string error);
 
-    [LoggerMessage(EventId = 3024, Level = LogLevel.Error, Message = "Aggregates rebuild: learning {LearningId} failed on its own data; skipped, the rebuild goes on.")]
-    private static partial void LogLearningFailed(ILogger logger, QxId learningId, Exception exception);
+    [LoggerMessage(EventId = 3024, Level = LogLevel.Error, Message = "Aggregates rebuild: learning {LearningId} failed on its own data ({Error}); skipped, the rebuild goes on.")]
+    private static partial void LogLearningFailed(ILogger logger, QxId learningId, string error);
 
     [LoggerMessage(EventId = 3034, Level = LogLevel.Warning, Message = "Aggregates rebuild: the standing of the author of thesis {ThesisId} kept changing while it was reconciled; a walk will settle it.")]
     private static partial void LogReconcileUnsettled(ILogger logger, QxId thesisId);
 
-    [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data; skipped, the rebuild goes on.")]
-    private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, Exception exception);
+    [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data ({Error}); skipped, the rebuild goes on.")]
+    private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, string error);
 
-    [LoggerMessage(EventId = 3098, Level = LogLevel.Error, Message = "Aggregates rebuild: version {Version} of thesis {ThesisId} is not stored or does not read, so its verdicts are not counted and the attestations to its claims are not repaired; skipped, the rebuild goes on.")]
-    private static partial void LogVersionFailed(ILogger logger, int version, QxId thesisId, Exception exception);
+    [LoggerMessage(EventId = 3098, Level = LogLevel.Error, Message = "Aggregates rebuild: version {Version} of thesis {ThesisId} is not stored or does not read ({Error}), so its verdicts are not counted and the attestations to its claims are not repaired; skipped, the rebuild goes on.")]
+    private static partial void LogVersionFailed(ILogger logger, int version, QxId thesisId, string error);
 
     [LoggerMessage(EventId = 3088, Level = LogLevel.Error, Message = "Aggregates rebuild: the verdict on claim {ClaimId} of version {Version} of thesis {ThesisId} does not read or could not be counted ({Error}), so the claim is missing from the track records and from its attesters' accuracy; the thesis's other claims and versions go on. Correct its row by hand, then run the rebuild again.")]
     private static partial void LogVerdictFailed(ILogger logger, QxId claimId, int version, QxId thesisId, string error);
