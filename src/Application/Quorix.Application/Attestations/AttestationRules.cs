@@ -230,8 +230,7 @@ public static class AttestationRules
 
     private static MetricValue? Number(List<ValidationError> errors, string text, string path, bool positive)
     {
-        if (!decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
-            || !MetricValue.TryFromDecimal(number, out MetricValue value))
+        if (!MetricValue.TryParse(text, out MetricValue value))
         {
             Require(errors, false, path, "Send a decimal number with at most six decimal places, such as 184.20.");
             return null;

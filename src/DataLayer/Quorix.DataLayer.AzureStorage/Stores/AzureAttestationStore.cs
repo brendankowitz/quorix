@@ -41,6 +41,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
     // marker, its owner's tally and the removal of a false tally, and the counts go with them.
     private const int MaxRecounted = (TableBatch.MaxEntities - 1) / 4;
 
+    // The most pages in a row that may hold only history rows of nobody (above a thousand rows). No write makes one, so a
+    // claim with more was damaged from outside, and reading on would keep the caller busy without an end.
+    private const int MaxPagesOfNobody = 10;
+
     private readonly StorageTables _tables = tables ?? throw new ArgumentNullException(nameof(tables));
 
     private TableClient Claims => _tables.Attestations;
@@ -346,8 +350,10 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
         fixes.AddRange(falseTallies.Values.Select(Delete));
         AttestationCounts correct = new(tallies.Sum(t => Counted(t, AttestationStance.Confirm)), tallies.Sum(t => Counted(t, AttestationStance.Dispute)), reports, closed);
         AttestationRecount done = new(attesters.Count, reports);
-        if (fixes.Count == 0 && Values.TryRead(countsRow, ToCounts, out AttestationCounts? counts) && counts == correct)
+        bool never = countsRow is null && attesters.Count == 0 && correct == AttestationCounts.None;
+        if (fixes.Count == 0 && (never || (Values.TryRead(countsRow, ToCounts, out AttestationCounts? counts) && counts == correct)))
         {
+            // Nothing to correct. A claim that nobody ever reported on has no row at all, and gets none here.
             return (await Claims.GetAsync(partition, CountsRow, cancellationToken))?.ETag == countsRow?.ETag ? done : null;
         }
 
@@ -404,13 +410,18 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     // The next attesters after an agent in ID order, each with what its history and its state fix, its state row and its
     // marker; and whether they are the last. An attester has at least one of the three. Rows of history whose key names no
-    // agent are of nobody: no write makes one, so they are passed over, and left for the listing to report.
+    // agent are of nobody: no write makes one, so they are passed over, up to a bound, and left for the listing to report.
     private async Task<(List<Attester> Page, bool Last)> AttestersAsync(string partition, string? after, int size, CancellationToken cancellationToken)
     {
         (Dictionary<string, List<TableEntity>> histories, string? next) = await HistoriesAsync(partition, After(after), size, cancellationToken);
-        while (next is not null && !histories.Keys.Any(IsAgent))
+        for (int page = 1; next is not null && !histories.Keys.Any(IsAgent); page++)
         {
-            (histories, next) = await HistoriesAsync(partition, next, size, cancellationToken);
+            if (page > MaxPagesOfNobody)
+            {
+                throw new DamagedAttestationsException(QxId.Parse(partition, CultureInfo.InvariantCulture));
+            }
+
+            (histories, next) = await HistoriesAsync(partition, next, MaxRecounted, cancellationToken);
         }
 
         Dictionary<string, TableEntity> states = await DerivedAsync(partition, StatePrefix, after, size, cancellationToken);
@@ -483,21 +494,29 @@ public sealed class AzureAttestationStore(StorageTables tables) : IAttestationSt
 
     private static bool ShowsWithdrawal(TableEntity? state) => state?["w"] is true;
 
-    // Whether any agent's history has a row. Rows whose key names no agent are passed over.
+    // Whether any agent's history has a row. Rows whose key names no agent are passed over; behind too many of them there
+    // may be one, so the answer is that there is.
     private async Task<bool> HasReportsAsync(string partition, CancellationToken cancellationToken)
     {
+        const int Rows = 100;
         string from = FirstAgent;
-        while (await Claims.TakeRangeAsync(partition, from, ClosedRow, 1, cancellationToken) is [{ } row])
+        for (int page = 0; page < MaxPagesOfNobody; page++)
         {
-            if (IsAgent(AgentKey(row.RowKey)))
+            List<TableEntity> rows = await Claims.TakeRangeAsync(partition, from, ClosedRow, Rows, cancellationToken);
+            if (rows.Any(r => IsAgent(AgentKey(r.RowKey))))
             {
                 return true;
             }
 
-            from = $"{row.RowKey} ";
+            if (rows.Count < Rows)
+            {
+                return false;
+            }
+
+            from = $"{rows[^1].RowKey} ";
         }
 
-        return false;
+        return true;
     }
 
     // Applies one agent's change: reads, decides on what was read, and writes, again while other writes win. A read that

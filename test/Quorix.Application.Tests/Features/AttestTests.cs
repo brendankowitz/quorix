@@ -273,6 +273,7 @@ public sealed class AttestTests
             (good with { ObservedValue = "true" }, "observed_value"),
             (good with { ObservedValue = "-1" }, "observed_value"),
             (good with { ObservedValue = "71.1234567" }, "observed_value"),
+            (good with { ObservedValue = "71.000000000000000000000000000001" }, "observed_value"),
             (good with { ObservedValue = "69" }, "stance"),
             (good with { Stance = AttestationStance.Dispute }, "stance"),
             (good with { Unit = null }, "unit"),
