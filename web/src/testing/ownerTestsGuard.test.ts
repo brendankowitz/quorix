@@ -1,6 +1,6 @@
 import type { FullResult, Suite, TestCase } from "@playwright/test/reporter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import OwnerTestsGuard from "../e2e/ownerTestsGuard";
+import OwnerTestsGuard from "./ownerTestsGuard";
 
 function testCase(project: string, file: string, outcome: ReturnType<TestCase["outcome"]>): TestCase {
   return {

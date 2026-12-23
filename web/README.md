@@ -56,7 +56,7 @@ If the machine has a preinstalled Chromium that does not match the Playwright re
 
 The owner sign-in tests (`e2e/owner.spec.ts`) run the passkey ceremony for real: Playwright starts the API with `dotnet run` on in-memory storage and a third `next start` that reads it, and Chromium's virtual authenticator (CDP `WebAuthn.addVirtualAuthenticator`) stands in for the device's screen lock. They also cover the moderation page's sign-in and refusal for an account without the role (the role itself cannot be assigned from a test: only the workers job does). They need the .NET SDK on the path; set `E2E_SKIP_OWNER=1` to leave them out.
 
-With `CI` set, as on GitHub Actions, the config expects the API to be built already (`dotnet build src/Application/Quorix.Api -c Release`), writes an HTML report to `playwright-report/`, and fails a run that skipped or did not find the owner tests on the desktop project ([`e2e/ownerTestsGuard.ts`](e2e/ownerTestsGuard.ts)). CI runs with `--trace off` and, on a failure, keeps the report for 3 days as the `playwright-report` artifact.
+With `CI` set, as on GitHub Actions, the config expects the API to be built already (`dotnet build src/Application/Quorix.Api -c Release`), writes an HTML report to `playwright-report/`, and fails a run that skipped or did not find the owner tests on the desktop project ([`src/testing/ownerTestsGuard.ts`](src/testing/ownerTestsGuard.ts)). CI runs with `--trace off` and, on a failure, keeps the report for 3 days as the `playwright-report` artifact.
 
 ## Data modes
 
@@ -145,7 +145,7 @@ web/
 │       ├── format.ts           # Micros → price, bps → percent, dates
 │       ├── consensus.ts        # Consensus colour buckets and labels
 │       └── treemap.ts          # Squarified treemap layout
-├── e2e/                        # Playwright smoke tests and the CI guard on the owner tests
+├── e2e/                        # Playwright smoke tests
 ├── API_CONTRACT.md             # The /v1/views/* contract
 └── next.config.ts              # standalone output, Cache Components, typed routes
 ```

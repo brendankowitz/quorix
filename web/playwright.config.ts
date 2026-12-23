@@ -20,7 +20,7 @@ const apiPort = port + 50;
  * E2E_SKIP_OWNER=1 to leave them out.
  *
  * With CI set, the API is not built here (build it in Release first), an HTML report is written to
- * playwright-report/, and the run fails if an owner test is skipped (e2e/ownerTestsGuard.ts).
+ * playwright-report/, and the run fails if an owner test is skipped (src/testing/ownerTestsGuard.ts).
  */
 const ownerTests = !process.env.E2E_BASE_URL && !process.env.E2E_SKIP_OWNER;
 if (!process.env.E2E_BASE_URL) {
@@ -71,7 +71,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [["github"], ["html", { open: "never" }], ["./e2e/ownerTestsGuard.ts"]] : "list",
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }], ["./src/testing/ownerTestsGuard.ts"]] : "list",
   // Playwright's CI default puts commit authors and e-mail addresses into the report, which CI uploads.
   captureGitInfo: { commit: false, diff: false },
   use: {
