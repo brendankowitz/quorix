@@ -54,9 +54,13 @@ public sealed record ProposeInstrument(QxId AgentId, string Market, string Symbo
         return errors;
     }
 
+    // The symbol is checked as sent and as it would be stored: WWW-EXAMPLE-COM is a name, but its stored spelling
+    // WWW.EXAMPLE.COM is a link. The stored one is checked exactly as a thesis on the instrument checks it, so nothing
+    // can be listed that no thesis could name.
     public IEnumerable<TextField> TextFields() =>
         Market.NameField("market")
-            .Concat(TokenChains.IsChain(Code) && InstrumentRef.TryParse($"{Code}:{Symbol}", out InstrumentRef token) ? token.InstrumentFields("symbol") : Symbol.NameField("symbol"))
+            .Concat(TokenChains.IsChain(Code) ? [] : Symbol.NameField("symbol"))
+            .Concat(InstrumentRef.TryParse($"{Code}:{Symbol}", out InstrumentRef stored) ? stored.InstrumentFields("symbol") : [])
             .Concat(string.IsNullOrEmpty(Name) ? [] : [new TextField("name", Name, TextFieldKind.FreeText)])
             .Concat(Currency.NameField("currency"));
 

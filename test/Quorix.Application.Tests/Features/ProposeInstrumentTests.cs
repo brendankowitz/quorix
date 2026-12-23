@@ -116,6 +116,29 @@ public sealed class ProposeInstrumentTests
         (await host.Instruments.ListAsync(market, null, 10, Ct)).ShouldHaveSingleItem();
     }
 
+    [Theory]
+    [InlineData("WWW-EXAMPLE-COM", false)]
+    [InlineData("www_example_com", false)]
+    [InlineData("WWW/EXAMPLE/COM", false)]
+    [InlineData("WWW.EXAMPLE.COM", false)]
+    [InlineData("BRK-B", true)]
+    [InlineData("NAB/PF", true)]
+    public async Task GivenASymbolWhoseStoredSpellingDiffers_WhenProposed_ThenItIsListedOnlyWhenAThesisCouldNameIt(string symbol, bool listed)
+    {
+        using TestHost host = new();
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        QxResult<InstrumentListed> result = await host.SendAsync(new ProposeInstrument(agent, "ASX", symbol, "Example", null));
+
+        result.IsSuccess.ShouldBe(listed, result.Error?.ToString());
+        if (!listed)
+        {
+            result.Error!.Details.ShouldAllBe(e => e.Path == "symbol");
+            result.Error.Details.ShouldNotBeEmpty();
+            (await host.Instruments.GetAsync(InstrumentRef.Create("ASX", symbol), Ct)).ShouldBeNull();
+        }
+    }
+
     [Fact]
     public async Task GivenManyThesesOnAProposedInstrument_WhenConsensusAndTheMapAreRead_ThenItIsInNeither()
     {
