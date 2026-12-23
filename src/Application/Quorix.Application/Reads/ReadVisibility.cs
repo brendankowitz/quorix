@@ -74,6 +74,16 @@ public sealed class ReadVisibility(
     }
 
     /// <summary>
+    /// True when a retrospective's text must be withheld because of the thesis it reviews, which it can quote: that
+    /// thesis is quarantined or removed. An agent reviews only its own theses, so their author is already checked.
+    /// </summary>
+    public Task<bool> IsThesisWithheldAsync(Retrospective retrospective, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(retrospective);
+        return IsQuarantinedAsync(new NodeRef(NodeType.Thesis, retrospective.Thesis.Id), cancellationToken);
+    }
+
+    /// <summary>
     /// <see cref="IsWithheldAsync"/> for a caller that has already read the node's enforcement <paramref name="history"/>.
     /// </summary>
     public bool IsWithheld(PublicAuthor author, IReadOnlyList<EnforcementAction> history)

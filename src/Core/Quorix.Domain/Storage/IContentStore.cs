@@ -36,9 +36,10 @@ public interface IContentStore
 
     /// <summary>
     /// Critiques of a target, oldest first, each with when its listing entry was first written (see
-    /// <see cref="Listed{T}"/>; republishing a listed critique keeps that time).
+    /// <see cref="Listed{T}"/>; republishing a listed critique keeps that time). One that cannot be read keeps its place without its content; a
+    /// storage fault still fails the call.
     /// </summary>
-    Task<Page<Listed<Critique>>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
+    Task<Page<StoredCritique>> ListCritiquesAsync(NodeRef target, int limit, string? continuationToken, CancellationToken cancellationToken);
 
     /// <summary>Retrospectives of any version of a thesis, oldest first.</summary>
     Task<Page<Retrospective>> ListRetrospectivesAsync(QxId thesisId, int limit, string? continuationToken, CancellationToken cancellationToken);

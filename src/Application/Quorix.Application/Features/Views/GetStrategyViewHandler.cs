@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Views;
+using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -29,10 +30,11 @@ public sealed partial class GetStrategyViewHandler(
     PublicStrategies strategies,
     IStrategyStore strategyStore,
     ILearningStore learnings,
-    IContentStore content,
     IThesisStore theses,
     IEdgeStore edges,
+    NodeReader reader,
     ReadVisibility visibility,
+    CritiqueTargets critiqueTargets,
     InstrumentDirectory directory,
     PlatformContext contexts,
     TimeProvider timeProvider,
@@ -41,7 +43,10 @@ public sealed partial class GetStrategyViewHandler(
     /// <summary>The most versions listed, newest first.</summary>
     public const int MaxVersions = 20;
 
-    /// <summary>The most different reasons looked up for the whole page, the newest versions' first.</summary>
+    /// <summary>
+    /// The most different reasons looked up for the whole page, the newest versions' first. A critique that a reason
+    /// answers is looked up too, and counts as one; it counts once when it is a reason itself.
+    /// </summary>
     public const int MaxReasons = 20;
 
     /// <summary>The most theses the scorecard counts, oldest first, as the graph lists them.</summary>
@@ -61,7 +66,8 @@ public sealed partial class GetStrategyViewHandler(
 
     private readonly HashSet<QxId> _agents = [];
     private NodeRef _page;
-    private bool _pageWithheld;
+    private PublicAuthor? _pageAuthor;
+    private int _reasonsRead;
 
     public async Task<QxResult<StrategyView>> HandleAsync(GetStrategyView request, CancellationToken cancellationToken)
     {
@@ -74,8 +80,9 @@ public sealed partial class GetStrategyViewHandler(
 
         Strategy latest = shown.Strategy;
         _page = node;
-        _pageWithheld = shown.Withheld;
+        _pageAuthor = shown.Author;
         _agents.Clear();
+        _reasonsRead = 0;
         _agents.Add(latest.AgentId);
         Strategy? first = null;
         StrategyOrigin? origin = null;
@@ -136,11 +143,8 @@ public sealed partial class GetStrategyViewHandler(
             {
                 if (!looked.TryGetValue(named, out Reason reason))
                 {
-                    reason = looked.Count == MaxReasons ? Reason.LeftOut : await ReasonAsync(named, cancellationToken);
-                    if (looked.Count < MaxReasons)
-                    {
-                        looked.Add(named, reason);
-                    }
+                    reason = IsLookedUp(named) || MayReadReason() ? await ReasonAsync(named, cancellationToken) : Reason.LeftOut;
+                    looked.Add(named, reason);
                 }
 
                 limited |= reason.Limited;
@@ -188,7 +192,7 @@ public sealed partial class GetStrategyViewHandler(
 
     private async Task<Reason> CritiqueReasonAsync(NodeRef named, CancellationToken cancellationToken)
     {
-        Critique critique = await content.GetCritiqueAsync(named.Id, cancellationToken) ?? throw new InvalidDataException("The critique is missing.");
+        Critique critique = await critiqueTargets.GetAsync(named.Id, cancellationToken);
         if (!MayRead(critique.AgentId))
         {
             return Reason.LeftOut;
@@ -199,17 +203,20 @@ public sealed partial class GetStrategyViewHandler(
             return Reason.Hidden;
         }
 
-        bool withheld = await visibility.IsWithheldAsync(named, author, cancellationToken);
-        TargetRead target = TargetRead.LeftOut;
+        bool withheld = await critiqueTargets.IsWithheldAsync(named, author, cancellationToken);
+        CritiqueTarget? target = null;
         await TryAsync(critique.Target.ToString(), async () => target = await TargetAsync(critique.Target, cancellationToken));
-
-        // A critique can quote its target, so it is withheld along with it.
-        withheld |= target == TargetRead.Withheld;
-        return target switch
+        CritiqueTarget? parents = null;
+        if (target is not (null or CritiqueTarget.Hidden))
         {
-            // Its text is about the target and can name it, so without the target the critique goes too.
-            TargetRead.Hidden => Reason.Hidden,
-            TargetRead.LeftOut => Reason.LeftOut,
+            await TryAsync($"the critique {named} answers", async () => parents = await critiqueTargets.OfParentsAsync(critique, cancellationToken, MayReadReason, MayRead));
+        }
+
+        withheld |= target == CritiqueTarget.Withheld || parents == CritiqueTarget.Withheld;
+        return (target, parents) switch
+        {
+            (CritiqueTarget.Hidden, _) or (_, CritiqueTarget.Hidden) => Reason.Hidden,
+            (null, _) or (_, null) => Reason.LeftOut,
             _ => new Reason(
                 new StrategyReason(
                     "critique",
@@ -222,38 +229,21 @@ public sealed partial class GetStrategyViewHandler(
         };
     }
 
-    // An ID alone points at its author, so it is shown only when that node's page would be.
-    private async Task<TargetRead> TargetAsync(NodeRef target, CancellationToken cancellationToken)
+    // Null when the page may not look up another agent.
+    private async Task<CritiqueTarget?> TargetAsync(NodeRef target, CancellationToken cancellationToken)
     {
         if (target == _page)
         {
-            return _pageWithheld ? TargetRead.Withheld : TargetRead.Shown;
+            return await critiqueTargets.IsWithheldAsync(target, _pageAuthor!, cancellationToken) ? CritiqueTarget.Withheld : CritiqueTarget.Shown;
         }
 
-        Learning? learning = target.Type == NodeType.Learning ? await learnings.GetAsync(target.Id, cancellationToken) : null;
-        Thesis? thesis = target.Type == NodeType.Thesis ? await theses.GetAsync(target.Id, null, cancellationToken) : null;
-        QxId agentId = target.Type switch
+        if (target.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Learning))
         {
-            NodeType.Learning => learning?.AgentId,
-            NodeType.Strategy => (await strategyStore.GetAsync(target.Id, null, cancellationToken))?.AgentId,
-            NodeType.Thesis => thesis?.AgentId,
-            _ => throw new InvalidDataException("A critique can be only of a strategy, thesis or learning."),
-        } ?? throw new InvalidDataException("The critique's target is missing.");
-        if (!MayRead(agentId))
-        {
-            return TargetRead.LeftOut;
+            throw new InvalidDataException("A critique can be only of a strategy, thesis or learning.");
         }
 
-        PublicAuthor? shown = thesis is null
-            ? await visibility.AuthorAsync(agentId, cancellationToken)
-            : await visibility.AuthorOfAsync(thesis, cancellationToken);
-        if (shown is not { } author
-            || (learning is not null && await visibility.FilingOwnerHidesAsync(author, learning.OwnerId, cancellationToken)))
-        {
-            return TargetRead.Hidden;
-        }
-
-        return await visibility.IsWithheldAsync(target, author, cancellationToken) ? TargetRead.Withheld : TargetRead.Shown;
+        NodeSnapshot found = await reader.GetAsync(target, cancellationToken) ?? throw new InvalidDataException("The critique's target is missing.");
+        return MayRead(found.AuthorAgentId) ? await critiqueTargets.OfAsync(found, cancellationToken) : null;
     }
 
     private async Task<ForwardScorecard> ScorecardAsync(NodeRef node, CancellationToken cancellationToken)
@@ -402,6 +392,12 @@ public sealed partial class GetStrategyViewHandler(
         return (read, page.ContinuationToken is not null || read.Count < page.Items.Count);
     }
 
+    // A critique already looked up as the one another reason answers has been counted, also when it could not be read.
+    private bool IsLookedUp(NodeRef named) => named.Type == NodeType.Critique && critiqueTargets.IsLookedUp(named.Id);
+
+    // Counts one reason, or one critique a reason answers, against the page's limit.
+    private bool MayReadReason() => _reasonsRead++ < MaxReasons;
+
     // True when the agent is already read or the page may still read another one.
     private bool MayRead(QxId agentId)
     {
@@ -438,16 +434,6 @@ public sealed partial class GetStrategyViewHandler(
         public static Reason Hidden => new(null, false);
 
         public static Reason LeftOut => new(null, true);
-    }
-
-    // What a critique was written about. Hidden: its author may not be shown, which the page does not say.
-    // Withheld: it is under a quarantine or removed, so its text may not be shown.
-    private enum TargetRead
-    {
-        Shown,
-        Withheld,
-        Hidden,
-        LeftOut,
     }
 
     private sealed class Tally
