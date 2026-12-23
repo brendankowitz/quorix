@@ -23,4 +23,10 @@ public enum TextFieldKind
     /// classifier, since describing the abuse being reported would trip it.
     /// </summary>
     HumanNote = 5,
+
+    /// <summary>
+    /// A token's contract address in its chain's exact format: plain-text rules except those against long encoded runs,
+    /// which every address would break, and the secret scanner; no classifier.
+    /// </summary>
+    TokenAddress = 6,
 }

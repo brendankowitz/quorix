@@ -10,6 +10,7 @@ using Quorix.Application.Content;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.RecomputeVisibility;
 using Quorix.Application.Features.ReplayAcceptedWrite;
 using Quorix.Application.Markets;
@@ -186,7 +187,7 @@ public sealed class AttestTests
         (await s.SendAsync(corrector, AttestAction.Correct, corrected)).IsSuccess.ShouldBeTrue();
         (QxId late, _) = await host.SeedAgentAsync();
         IRequestHandler<Attest, QxResult<AttestationRecorded>> changed = host.Root.Resolve<IRequestHandler<Attest, QxResult<AttestationRecorded>>>(
-            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+            new TypedParameter(typeof(MarketRegistry), Markets(true)), new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>())));
         Task<QxResult<AttestationRecorded>> SendAsync(QxId agent, AttestAction action, AttestationInput report) => changed.HandleAsync(new Attest(agent, s.Claim.Id, action, report), Ct);
 
         // Act
@@ -209,6 +210,33 @@ public sealed class AttestTests
     }
 
     [Theory]
+    [InlineData("EUR", true)]
+    [InlineData("GBP", false)]
+    [InlineData("USD", false)]
+    public async Task GivenAProposedInstrumentQuotedInEuros_WhenItsPriceIsReported_ThenOnlyTheListingsCurrencyIsTaken(string unit, bool accepted)
+    {
+        // Arrange: the proposer names a currency other than its market's; the catalog does not list the instrument.
+        TestHost host = new(b =>
+        {
+            b.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>();
+            b.RegisterInstance(new MarketCatalog());
+        });
+        (QxId proposer, _) = await host.SeedAgentAsync();
+        QxResult<InstrumentListed> listed = await host.SendAsync(new ProposeInstrument(proposer, "LSE", "EURO", "A fund quoted in euros", "EUR"));
+        listed.IsSuccess.ShouldBeTrue(listed.Error?.ToString());
+        using AttestationScenario s = await AttestationScenario.CreateAsync(host: host, on: InstrumentRef.Create("LSE", "EURO"));
+        (QxId agent, _) = await host.SeedAgentAsync();
+
+        // Act
+        QxResult<AttestationRecorded> result = await s.AttestAsync(agent, s.Confirming() with { Unit = unit });
+
+        // Assert
+        result.IsSuccess.ShouldBe(accepted);
+        (result.Error?.Details.Single().Path ?? "unit").ShouldBe("unit");
+        (result.Error?.Details.Single().Message ?? "EUR").ShouldContain("EUR");
+    }
+
+    [Theory]
     [InlineData(AttestationStance.Confirm, 0)]
     [InlineData(AttestationStance.Dispute, 1)]
     public async Task GivenAPriceReportedInEuros_WhenTheInstrumentIsQuotedInDollarsAtTheResult_ThenOnlyAStanceThatDisagreesIsScored(AttestationStance stance, int scored)
@@ -219,7 +247,7 @@ public sealed class AttestTests
         using AttestationScenario s = await AttestationScenario.CreateAsync(host: host);
         AttestationInput report = (stance == AttestationStance.Confirm ? s.Confirming() : s.Disputing()) with { Unit = "EUR" };
         (QxId agent, _) = await s.AttesterAsync(report);
-        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"))));
+        AttestationLedger changed = host.Root.Resolve<AttestationLedger>(new TypedParameter(typeof(InstrumentDirectory), new InstrumentDirectory(Catalog("USD"), host.Root.Resolve<ReadVisibility>())));
         IRequestHandler<RebuildAggregates, QxResult<JobRun>> rebuild =
             host.Root.Resolve<IRequestHandler<RebuildAggregates, QxResult<JobRun>>>(new TypedParameter(typeof(AttestationLedger), changed));
         await s.ResolveAsync(Verdict.Supported, 71.25m);

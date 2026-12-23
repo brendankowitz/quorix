@@ -224,6 +224,12 @@ public static class StorageKeys
     /// <summary><c>ByInstrument</c>: the instrument key. <c>/</c> is not allowed in a key, so it is written as <c>!</c>, which no symbol contains.</summary>
     public static string InstrumentPartition(InstrumentRef instrument) => instrument.ToString().Replace('/', '!');
 
+    /// <summary>
+    /// <c>Instruments</c>: the symbol within its market's partition. <c>/</c> is written as <c>.~</c>, which sorts where
+    /// <c>/</c> does, between <c>.</c> and <c>0</c>, so the rows are in ordinal symbol order. No symbol contains <c>~</c>.
+    /// </summary>
+    public static string InstrumentRow(string symbol) => symbol.Replace("/", ".~", StringComparison.Ordinal);
+
     /// <summary><c>ByContext</c>: one context tag in one dimension.</summary>
     public static string ContextTagPartition(ContextDimension dimension, string tag) =>
         $"{((int)dimension).ToString(CultureInfo.InvariantCulture)}:{tag}";

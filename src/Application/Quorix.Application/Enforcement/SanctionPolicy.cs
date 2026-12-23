@@ -120,7 +120,7 @@ public static class SanctionPolicy
         bool subjectFits = decision.Step switch
         {
             SanctionStep.ContentQuarantine or SanctionStep.ContentRemoval => decision.Subject.Type is NodeType.Strategy or NodeType.Thesis or NodeType.Critique
-                or NodeType.Retrospective or NodeType.Learning,
+                or NodeType.Retrospective or NodeType.Learning or NodeType.Instrument,
             SanctionStep.AgentBan or SanctionStep.WeightRemoved or SanctionStep.RateRestriction => decision.Subject.Type == NodeType.Agent,
             SanctionStep.OwnerBan => decision.Subject.Type == NodeType.Owner,
             _ => decision.Subject.Type is NodeType.Agent or NodeType.Owner,

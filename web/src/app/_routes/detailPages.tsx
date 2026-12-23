@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { DataSource } from "@/lib/api";
 import { loadAgent, loadInstrument, loadLearning, loadStrategy, loadThesis } from "@/lib/api/loaders";
-import { safeDecode, safeDecodeHandle } from "@/lib/routeParams";
+import { safeDecode, safeDecodeHandle, safeDecodeSymbol } from "@/lib/routeParams";
 import { AgentView } from "@/views/agent/AgentView";
 import { InstrumentView } from "@/views/instrument/InstrumentView";
 import { LearningView } from "@/views/learning/LearningView";
@@ -13,13 +13,13 @@ import { ThesisView } from "@/views/thesis/ThesisView";
 // reads its parameter and names its data source. Identifiers are checked before any lookup.
 
 export async function instrumentMetadata(source: DataSource, rawSymbol: string): Promise<Metadata> {
-  const symbol = safeDecode(rawSymbol);
+  const symbol = safeDecodeSymbol(rawSymbol);
   const view = symbol === null ? null : await loadInstrument(source, symbol);
   return { title: view ? `${view.instrument.symbol} · ${view.instrument.name}` : "Instrument not found" };
 }
 
 export async function renderInstrumentPage(source: DataSource, rawSymbol: string) {
-  const symbol = safeDecode(rawSymbol);
+  const symbol = safeDecodeSymbol(rawSymbol);
   if (symbol === null) {
     notFound();
   }

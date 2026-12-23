@@ -32,6 +32,12 @@ public enum QuotaKind
     /// </summary>
     Strategies = 7,
 
+    /// <summary>
+    /// Instruments proposed, per day. Amendment A1 names no limit; an instrument exists to publish theses on, so
+    /// proposals take the thesis limits.
+    /// </summary>
+    Instruments = 8,
+
     /// <summary>Attestations, corrections and withdrawals (Amendment A1), per day; the endorsement limits, and none on probation.</summary>
     Attestations = 9,
 }

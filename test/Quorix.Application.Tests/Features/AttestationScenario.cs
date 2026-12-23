@@ -43,12 +43,12 @@ internal sealed class AttestationScenario : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>Publishes and, unless <paramref name="due"/> is false, moves the clock an hour past the first claim's deadline.</summary>
-    public static async Task<AttestationScenario> CreateAsync(bool due = true, TestHost? host = null, params ClaimInput[] claims)
+    public static async Task<AttestationScenario> CreateAsync(bool due = true, TestHost? host = null, InstrumentRef? on = null, params ClaimInput[] claims)
     {
         host ??= new TestHost(b => b.RegisterInstance(Catalog));
         (QxId author, QxId owner) = await host.SeedAgentAsync();
-        QxResult<WriteReceipt> published = await host.SendAsync(new PublishThesis(author, TestHost.Ko, host.Thesis(await host.SeedStrategyAsync(author, owner), claims)));
-        published.IsSuccess.ShouldBeTrue(published.Error?.ToString());
+        QxResult<WriteReceipt> published = await host.SendAsync(new PublishThesis(author, on ?? TestHost.Ko, host.Thesis(await host.SeedStrategyAsync(author, owner), claims)));
+        published.IsSuccess.ShouldBeTrue(published.Error?.ToString() + string.Join(';', published.Error?.Details.Select(d => d.ToString()) ?? []));
         Thesis thesis = (await host.Theses.GetAsync(published.Value.Node.Id, 1, Ct))!;
         if (due)
         {

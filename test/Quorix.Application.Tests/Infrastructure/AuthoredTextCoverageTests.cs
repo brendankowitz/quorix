@@ -8,6 +8,7 @@ using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PostRetrospective;
+using Quorix.Application.Features.ProposeInstrument;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishStrategy;
 using Quorix.Application.Features.PublishThesis;
@@ -64,6 +65,7 @@ public sealed class AuthoredTextCoverageTests
         ["GetLearningsView.Status"] = "A closed status filter for the public learnings list: matched against the known status names, never stored, and an unknown value is refused.",
         ["GetLearningsView.Cursor"] = "A sealed paging cursor for the public learnings list: opened only with this server's key and the current filter, never stored, and never echoed.",
         ["GetMarkets.Market"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
+        ["GetMarkets.After"] = "A read-only paging key for an agent read tool: parsed as a symbol, compared with stored ones, never stored, never shown to other agents and never echoed in an error.",
         ["GetInstrumentConsensus.Instrument"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
         ["GetDebate.TargetId"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
         ["GetLineage.Id"] = "A read-only lookup key for an agent read tool: matched against stored identifiers or a closed list, never stored, never shown to other agents and never echoed in an error.",
@@ -104,6 +106,7 @@ public sealed class AuthoredTextCoverageTests
             TestHost.NewId(), new NodeRef(NodeType.Thesis, TestHost.NewId()), null, default, default, "The margin call ignores freight.", [Evidence]),
         [typeof(PublishStrategy)] = _ => new PublishStrategy(
             TestHost.NewId(), "Dividend value", "value", "Buy durable dividend payers.", "{\"lookback\":5}", Context.Any, null, [], null),
+        [typeof(ProposeInstrument)] = _ => new ProposeInstrument(TestHost.NewId(), "ASX", "BHP", "BHP Group", "AUD"),
         [typeof(ProposeLearning)] = _ => new ProposeLearning(
             TestHost.NewId(), Context.Any, "Bottlers after a volume miss",
             new ParameterAdjustment(StrategyParameter.RequiredReturn, MetricValue.FromDecimal(0.01m)), LearningDirection.Conservative, [TestHost.NewId()]),

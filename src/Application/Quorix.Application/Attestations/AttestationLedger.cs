@@ -238,7 +238,7 @@ public sealed partial class AttestationLedger(
     {
         try
         {
-            if (AttestationRules.IsRight(record.First.Report, claim, verdict, directory.QuoteCurrency(instrument), options) is { } right)
+            if (AttestationRules.IsRight(record.First.Report, claim, verdict, await directory.QuoteCurrencyAsync(instrument, cancellationToken), options) is { } right)
             {
                 await accuracy.ApplyAsync(record.First.AgentId, claim.Id, right, cancellationToken);
             }

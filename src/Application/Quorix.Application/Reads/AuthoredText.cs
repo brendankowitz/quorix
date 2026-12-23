@@ -57,6 +57,9 @@ public sealed class AuthoredText(PlatformContext contexts, MarketCatalog catalog
                 text["condition"] = learning.Condition;
                 WithContext(text, learning.Context);
                 break;
+            case ProposedInstrument proposal:
+                text["name"] = proposal.ProposedName;
+                break;
         }
 
         return text;
@@ -97,6 +100,12 @@ public sealed class AuthoredText(PlatformContext contexts, MarketCatalog catalog
         }
         else
         {
+            if (node is ProposedInstrument proposal)
+            {
+                // An identifier everywhere else; here it is what was reported, so it is shown as text.
+                fields.Add(("symbol", proposal.Ref.ToString()));
+            }
+
             if (Instrument(node) is { } instrument && catalog.FindInstrument(instrument) is null)
             {
                 // Not the platform's symbol: whatever the author typed.

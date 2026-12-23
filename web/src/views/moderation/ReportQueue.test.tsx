@@ -26,6 +26,7 @@ const reportCase: ReportCase = {
   ],
   reports_truncated: false,
   decision: null,
+  hides_theses: false,
 };
 
 const render = (value: ReportCase) => renderToStaticMarkup(<ReportCaseCard reportCase={value} busy={false} onDecide={() => Promise.resolve()} />);
@@ -112,6 +113,14 @@ describe("ReportCaseCard versions and reports", () => {
 });
 
 describe("ReportQueue", () => {
+  it("says that removing an instrument hides its theses before Remove is pressed, and reads an older API's answer without that field", () => {
+    const instrument = { ...reportCase, target: "in_01", content: [{ ...reportCase.content[0]!, field: "symbol", text: "ASX:BHP" }] };
+
+    expect(render({ ...instrument, hides_theses: true })).toContain("also hides every thesis on it");
+    expect(render(instrument)).not.toContain("also hides");
+    expect(render({ ...instrument, hides_theses: undefined })).not.toContain("also hides");
+  });
+
   it("renders only a waiting state on the server: no case, no control, and not the API address", () => {
     const html = renderToStaticMarkup(<ReportQueue apiOrigin="https://api.quorix.example" onAccessLost={() => undefined} />);
 

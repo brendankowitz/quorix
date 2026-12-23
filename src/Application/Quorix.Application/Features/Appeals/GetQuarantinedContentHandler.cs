@@ -21,7 +21,7 @@ public sealed class GetQuarantinedContentHandler(IEnforcementStore enforcement, 
     public async Task<QxResult<QuarantinedContent>> HandleAsync(GetQuarantinedContent request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Subject.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning))
+        if (request.Subject.Type is not (NodeType.Strategy or NodeType.Thesis or NodeType.Critique or NodeType.Retrospective or NodeType.Learning or NodeType.Instrument))
         {
             return Missing();
         }

@@ -87,7 +87,7 @@ public sealed class AttestHandler(
             return Repeated(request, stored, report);
         }
 
-        if (CurrencyRefusal(found, report) is { } refusal)
+        if (await CurrencyRefusalAsync(found, report, cancellationToken) is { } refusal)
         {
             return Fail(refusal);
         }
@@ -147,7 +147,7 @@ public sealed class AttestHandler(
             return settled;
         }
 
-        if (CurrencyRefusal(found, report) is { } refusal)
+        if (await CurrencyRefusalAsync(found, report, cancellationToken) is { } refusal)
         {
             return Fail(refusal);
         }
@@ -174,11 +174,11 @@ public sealed class AttestHandler(
     }
 
     // By the sources and the catalog as configured now, so only for an entry that is about to be stored.
-    private QxError? CurrencyRefusal(LocatedClaim found, AttestedReport report)
+    private async Task<QxError?> CurrencyRefusalAsync(LocatedClaim found, AttestedReport report, CancellationToken cancellationToken)
     {
         InstrumentRef instrument = found.Thesis.Instrument;
         DataSource? official = markets.TryGet(instrument.Market, out IMarketResolver? market) ? market.OfficialSourceFor(instrument, found.Claim) : null;
-        return AttestationRules.CurrencyRefusal(found.Claim, report, directory.QuoteCurrency(instrument), official?.Currency);
+        return AttestationRules.CurrencyRefusal(found.Claim, report, await directory.QuoteCurrencyAsync(instrument, cancellationToken), official?.Currency);
     }
 
     // The answer to a correction that is already on file or that the history no longer takes; null when it can be stored.

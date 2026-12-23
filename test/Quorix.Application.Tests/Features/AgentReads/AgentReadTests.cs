@@ -11,6 +11,7 @@ using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.ProposeLearning;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.PublishStrategy;
+using Quorix.Application.Markets;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
@@ -1000,6 +1001,55 @@ public sealed class AgentReadTests
         ecb.Listed.Single(i => i.Symbol == "EUR-USD").Currency.ShouldBe("USD");
         MarketInfo crypto = markets.Single(m => m.Code == "CRYPTO");
         (crypto.Scored, crypto.ScoredMetrics.Count).ShouldBe((false, 0));
+        MarketVerifications perInstrument = new(registry);
+        foreach (MarketInfo market in markets)
+        {
+            market.Listed.ShouldAllBe(i => perInstrument.Of(InstrumentRef.Create(market.Code, i.Symbol)) == market.Verification, market.Code);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAMarketWithAnEnabledSourceAndNoListedInstruments_WhenItIsRead_ThenItsSourcesStillCount(bool inCatalog)
+    {
+        // Arrange: NYSE is in the catalog with nothing listed, or not in it at all.
+        MarketRegistry registry = new([new UsEquityResolver(UsEquityResolver.Nyse, null, new RevenueOnlyFundamentals())]);
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(new MarketCatalog { Markets = inCatalog ? [.. DefaultMarketCatalog.Create().Markets.Where(m => m.Code == "NYSE")] : [] });
+            b.RegisterInstance(registry);
+        });
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        MarketInfo nyse = (await host.SendAsync(new GetMarkets(reader, "NYSE", null))).Value.Markets.ShouldHaveSingleItem();
+
+        // Assert
+        nyse.Listed.ShouldBeEmpty();
+        nyse.Verification.ShouldBe(new MarketVerification("mixed", null, "Revenue only"));
+        nyse.Scored.ShouldBeTrue();
+        nyse.ScoredMetrics.ShouldBe(["revenue"]);
+        nyse.Benchmark.ShouldBe("NYSE:SPY");
+    }
+
+    [Fact]
+    public async Task GivenListedInstrumentsWhoseMarketHasNoResolver_WhenItIsRead_ThenNoSourceIsClaimed()
+    {
+        // Arrange
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(DefaultMarketCatalog.Create());
+            b.RegisterInstance(new MarketRegistry([]));
+        });
+        (QxId reader, _) = await host.SeedAgentAsync();
+
+        // Act
+        IReadOnlyList<MarketInfo> markets = (await host.SendAsync(new GetMarkets(reader, null, null))).Value.Markets;
+
+        // Assert
+        markets.ShouldNotBeEmpty();
+        markets.ShouldAllBe(m => !m.Scored && m.ScoredMetrics.Count == 0 && m.Verification == new MarketVerification("peer", null, null));
     }
 
     private sealed class RevenueOnlyFundamentals : IFundamentalsSource

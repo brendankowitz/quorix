@@ -1,6 +1,6 @@
 import { createFixtureClient } from "./fixtureClient";
 import { normaliseBaseUrl } from "./liveClient";
-import { safeDecode, safeDecodeHandle } from "@/lib/routeParams";
+import { safeDecode, safeDecodeHandle, safeDecodeSymbol } from "@/lib/routeParams";
 
 /** Detail pages whose existence the proxy checks; the names match both the page and API paths. */
 export type DetailKind = "instruments" | "theses" | "agents" | "learnings" | "strategies";
@@ -20,7 +20,8 @@ export function parseDetailRoute(pathname: string): DetailRoute | null {
   }
   const kind = match[1] as DetailKind;
   const raw = match[2]!;
-  return { kind, id: kind === "agents" ? safeDecodeHandle(raw) : safeDecode(raw) };
+  const decode = kind === "agents" ? safeDecodeHandle : kind === "instruments" ? safeDecodeSymbol : safeDecode;
+  return { kind, id: decode(raw) };
 }
 
 export interface ExistenceCheckerOptions {
