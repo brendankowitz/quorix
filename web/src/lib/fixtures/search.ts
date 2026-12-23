@@ -116,6 +116,9 @@ export function sampleSearch(request: SearchRequest): SearchView {
     throw new QuorixApiError("The Quorix API answered 410 for /views/search.", 410, "/views/search");
   }
   const asked = [...new Set(searchWords(request.query))];
+  if (asked.length === 0) {
+    throw new QuorixApiError("The Quorix API answered 400 for /views/search.", 400, "/views/search");
+  }
   // A common word alone is searched all the same: it can be a symbol, whose words always count.
   const words = asked.length > MAX_QUERY_WORDS ? [] : asked.length === 1 ? asked : asked.filter((word) => !commonWords.has(word));
   const wants = (type: string) => request.type === undefined || request.type === type;
