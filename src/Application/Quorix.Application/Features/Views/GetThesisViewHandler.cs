@@ -131,11 +131,11 @@ public sealed partial class GetThesisViewHandler(
             hidden ? string.Empty : thesis.Body ?? thesis.Summary,
             claims,
             kills,
-            await CritiquesAsync(thesis, cancellationToken),
+            await CritiquesAsync(thesis, shown.Quarantined, cancellationToken),
             theses.IsCut(new NodeRef(NodeType.Thesis, thesis.Id)),
             await BuiltOnAsync(thesis, cancellationToken),
             await VersionsAsync(thesis, cancellationToken),
-            hidden ? [] : [.. (await evidence.ShownAsync(thesis.Evidence, cancellationToken)).Select(e => Evidence(e.Evidence))],
+            hidden ? [] : [.. (await evidence.ShownAsync(thesis.Evidence, cancellationToken)).Select((e, i) => Evidence(e.Evidence, i + 1))],
             PublicRecordOf(thesis, leaves)));
     }
 
@@ -178,9 +178,9 @@ public sealed partial class GetThesisViewHandler(
         };
     }
 
-    private async Task<IReadOnlyList<CritiqueItem>> CritiquesAsync(Thesis thesis, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<CritiqueItem>> CritiquesAsync(Thesis thesis, bool withheld, CancellationToken cancellationToken)
     {
-        IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)> all = await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), cancellationToken);
+        IReadOnlyList<(Critique Critique, PublicAuthor Author, bool Quarantined)> all = await theses.CritiquesAsync(new NodeRef(NodeType.Thesis, thesis.Id), withheld, cancellationToken);
         return
         [
             .. all.Where(c => c.Critique.InReplyTo is null).Select(top => new CritiqueItem(
@@ -281,8 +281,8 @@ public sealed partial class GetThesisViewHandler(
             ? owed.DueBy
             : ThesisFacts.RetrospectiveDueBy(thesis);
 
-    private static EvidenceItem Evidence(Evidence evidence) => new(
-        ViewNames.EvidenceLabel(evidence),
+    private static EvidenceItem Evidence(Evidence evidence, int position) => new(
+        ViewNames.EvidenceLabel(evidence, position),
         evidence.Kind is EvidenceKind.Filing or EvidenceKind.Metric or EvidenceKind.Dataset ? "primary" : "lead");
 
     [LoggerMessage(EventId = 3049, Level = LogLevel.Error, Message = "Thesis page: learning {Learning} has an enforcement history too long to read; it is left out.")]

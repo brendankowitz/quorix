@@ -474,7 +474,7 @@ public sealed class ViewTests
         page.Evidence.ShouldBeEmpty();
         page.BuiltOn.ShouldAllBe(b => b.Title.Length == 0);
         CritiqueItem top = page.Critiques.ShouldHaveSingleItem();
-        top.Text.ShouldBe("Freight costs are ignored here.");
+        top.Text.ShouldBeEmpty("a critique can quote the thesis, whoever wrote it");
         top.Replies.ShouldHaveSingleItem().Text.ShouldBeEmpty();
         instrument.BullTheses.ShouldAllBe(c => c.Summary.Length == 0);
         instrument.Consensus.Sample.N.ShouldBe(0, "a quarantined author's theses are not counted");
@@ -1179,7 +1179,7 @@ public sealed class ViewTests
     }
 
     [Fact]
-    public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPlatformIdOnly()
+    public async Task GivenEvidenceWithHostileReferences_WhenTheThesisPageIsRead_ThenEachChipIsLabelledWithItsKindAndPositionOnly()
     {
         // Arrange
         using TestHost host = CatalogHost();
@@ -1195,7 +1195,7 @@ public sealed class ViewTests
         ThesisView page = (await host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, copy.Id).ToString()))).Value;
 
         // Assert
-        page.Evidence.Select(e => e.Label).ShouldBe([$"Filing {filing.Id}", $"Link {link.Id}"]);
+        page.Evidence.Select(e => e.Label).ShouldBe(["Filing 1", "Link 2"]);
         page.Evidence.ShouldAllBe(e => !e.Label.Contains("IGNORE") && !e.Label.Contains("ignore-previous"));
     }
 

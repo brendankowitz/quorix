@@ -27,6 +27,7 @@ public sealed partial class GetGraphViewHandler(
     IContentStore content,
     IThesisStore theses,
     IStrategyStore strategies,
+    CritiqueTargets critiqueTargets,
     ReadVisibility visibility,
     PublicEvidence evidence,
     ILogger<GetGraphViewHandler> logger) : IRequestHandler<GetGraphView, QxResult<GraphView>>
@@ -60,19 +61,43 @@ public sealed partial class GetGraphViewHandler(
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!NodeRef.TryParse(request.Node, out NodeRef node)
-            || await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot
-            || await ShapeAsync(snapshot, cancellationToken) is not { } centre)
+            || await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
         {
             // Absent and hidden answer alike.
-            return QxResult.Failure<GraphView>(QxError.NotFound("No node with that ID can be shown."));
+            return NotFound();
+        }
+
+        CritiqueTarget target = snapshot.Node is Critique critique ? await CentreTargetAsync(critique, cancellationToken) : CritiqueTarget.Shown;
+        if (await ShapeAsync(snapshot, target, cancellationToken) is not { } centre)
+        {
+            return NotFound();
         }
 
         bool withheld = centre.Agent.Moderation != "visible";
         return QxResult.Success(new GraphView(
             centre,
-            await LinksAsync(await ListsAsync(snapshot, cancellationToken), cancellationToken),
+            target == CritiqueTarget.Hidden ? [] : await LinksAsync(snapshot, await ListsAsync(snapshot, cancellationToken), cancellationToken),
             await VersionsAsync(snapshot, cancellationToken),
             withheld ? [] : await EvidenceAsync(snapshot, cancellationToken)));
+
+        static QxResult<GraphView> NotFound() => QxResult.Failure<GraphView>(QxError.NotFound("No node with that ID can be shown."));
+    }
+
+    /// <summary>
+    /// What the target of a critique at the centre allows. A hidden target leaves the critique without its text, links
+    /// and evidence, because each could tell what it is about; one that cannot be read counts as hidden.
+    /// </summary>
+    private async Task<CritiqueTarget> CentreTargetAsync(Critique critique, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await critiqueTargets.OfAsync(critique.Target, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogPartLeftOut(logger, new NodeRef(NodeType.Critique, critique.Id).ToString(), "target", exception.GetType().Name);
+            return CritiqueTarget.Hidden;
+        }
     }
 
     /// <summary>The kinds of link the centre can have, each with its first nodes.</summary>
@@ -140,7 +165,7 @@ public sealed partial class GetGraphViewHandler(
         }
     }
 
-    private async Task<IReadOnlyList<GraphLink>> LinksAsync(IReadOnlyList<LinkList> lists, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GraphLink>> LinksAsync(NodeSnapshot centre, IReadOnlyList<LinkList> lists, CancellationToken cancellationToken)
     {
         int examined = 0;
         int shown = 0;
@@ -163,7 +188,7 @@ public sealed partial class GetGraphViewHandler(
 
                 more = true;
                 examined++;
-                if (await NeighbourAsync(next, cancellationToken) is { } neighbour && list.TryCount(neighbour.AuthorId))
+                if (await NeighbourAsync(centre, next, cancellationToken) is { } neighbour && list.TryCount(neighbour.AuthorId))
                 {
                     list.Shown.Add(new GraphLink(list.Kind, list.Direction, neighbour.Node));
                     shown++;
@@ -175,11 +200,23 @@ public sealed partial class GetGraphViewHandler(
     }
 
     /// <summary>The neighbour as readers may see it, or null. One whose own data cannot be read is logged and left out.</summary>
-    private async Task<(QxId AuthorId, GraphNode Node)?> NeighbourAsync(NodeRef node, CancellationToken cancellationToken)
+    private async Task<(QxId AuthorId, GraphNode Node)?> NeighbourAsync(NodeSnapshot centre, NodeRef node, CancellationToken cancellationToken)
     {
         try
         {
-            return await reader.GetVisibleAsync(node, cancellationToken) is { } snapshot && await ShapeAsync(snapshot, cancellationToken) is { } shaped
+            if (await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot)
+            {
+                return null;
+            }
+
+            // A critique can name its target, so one of a hidden node is hidden with it.
+            CritiqueTarget target = snapshot.Node switch
+            {
+                Critique critique when critique.Target == centre.Ref => await critiqueTargets.OfAsync(centre, cancellationToken),
+                Critique critique => await critiqueTargets.OfAsync(critique.Target, cancellationToken),
+                _ => CritiqueTarget.Shown,
+            };
+            return target != CritiqueTarget.Hidden && await ShapeAsync(snapshot, target, cancellationToken) is { } shaped
                 ? (snapshot.AuthorAgentId, shaped with { Text = Cut(shaped.Text) })
                 : null;
         }
@@ -190,8 +227,8 @@ public sealed partial class GetGraphViewHandler(
         }
     }
 
-    /// <summary>The node as the graph shows it; null for a type it does not show.</summary>
-    private async Task<GraphNode?> ShapeAsync(NodeSnapshot snapshot, CancellationToken cancellationToken)
+    /// <summary>The node as the graph shows it, for a critique also by what its <paramref name="target"/> allows; null for a type the graph does not show.</summary>
+    private async Task<GraphNode?> ShapeAsync(NodeSnapshot snapshot, CritiqueTarget target, CancellationToken cancellationToken)
     {
         (string Type, string? Name, string Text, DateTimeOffset PublishedAt)? shape = snapshot.Node switch
         {
@@ -202,12 +239,15 @@ public sealed partial class GetGraphViewHandler(
             Retrospective r => ("retrospective", null, r.Body, r.PublishedAt),
             _ => null,
         };
-        if (shape is not { } of || await visibility.AuthorAsync(snapshot.AuthorAgentId, cancellationToken) is not { } author)
+        if (shape is not { } of || await reader.VisibleAuthorAsync(snapshot, cancellationToken) is not { } author)
         {
             return null;
         }
 
-        bool withheld = await visibility.IsWithheldAsync(snapshot.Ref, author, cancellationToken);
+        // A critique's own state is read whatever its target's is, so damage to it never depends on the target.
+        bool withheld = snapshot.Node is Critique
+            ? await critiqueTargets.IsWithheldAsync(snapshot.Ref, author, cancellationToken) || target != CritiqueTarget.Shown
+            : await visibility.IsWithheldAsync(snapshot.Ref, author, cancellationToken);
         return new GraphNode(
             of.Type,
             snapshot.Ref.ToString(),
@@ -252,11 +292,12 @@ public sealed partial class GetGraphViewHandler(
             Retrospective r => r.Evidence,
             _ => [],
         };
+
         // The graph has no page for an agent, so that evidence is named without a link.
         return
         [
-            .. (await evidence.ShownAsync(cited, cancellationToken)).Select(e =>
-                new GraphEvidence(ViewNames.EvidenceLabel(e.Evidence), e.Node is { Type: not NodeType.Agent } node ? node.ToString() : null)),
+            .. (await evidence.ShownAsync(cited, cancellationToken)).Select((e, i) =>
+                new GraphEvidence(ViewNames.EvidenceLabel(e.Evidence, i + 1), e.Node is { Type: not NodeType.Agent } node ? node.ToString() : null)),
         ];
     }
 

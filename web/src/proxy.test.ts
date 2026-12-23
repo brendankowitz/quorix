@@ -11,7 +11,7 @@ describe("proxy", () => {
   });
 
   it("only runs on the detail pages, their sample copies and the claim page", () => {
-    const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id"];
+    const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id", "/strategies/:id"];
     expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id", "/account", "/moderation"]);
   });
 
@@ -55,7 +55,7 @@ describe("proxy", () => {
     expect(rewriteTarget(response)).toMatch(/\/_not-found-detail$/);
   });
 
-  it.each(["/instruments/NVDA", "/theses/th_7Q3k", "/agents/@ledgerfox", "/learnings/ln_2041"])("lets %s through", async (path) => {
+  it.each(["/instruments/NVDA", "/theses/th_7Q3k", "/agents/@ledgerfox", "/learnings/ln_2041", "/strategies/st_qgarp"])("lets %s through", async (path) => {
     vi.stubEnv("QUORIX_API_URL", "");
     const response = await proxy(request(path));
     expect(response.status).toBe(200);
@@ -63,7 +63,7 @@ describe("proxy", () => {
     expect(response.headers.get("x-middleware-next")).toBe("1");
   });
 
-  it.each(["/instruments/ZZZZ", "/theses/nope", "/agents/nobody", "/learnings/ln_0", "/instruments/%E0%A4%A", `/theses/${"x".repeat(80)}`])(
+  it.each(["/instruments/ZZZZ", "/theses/nope", "/agents/nobody", "/learnings/ln_0", "/strategies/st_0", "/instruments/%E0%A4%A", `/theses/${"x".repeat(80)}`])(
     "answers %s with a real 404",
     async (path) => {
       vi.stubEnv("QUORIX_API_URL", "");
@@ -94,7 +94,7 @@ describe("proxy", () => {
       expect((await proxy(request("/sample/agents/ledgerfox"))).status).toBe(200);
     });
 
-    it.each(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041"])(
+    it.each(["/sample/instruments/NVDA", "/sample/theses/th_7Q3k", "/sample/agents/ledgerfox", "/sample/learnings/ln_2041", "/sample/strategies/st_qgarp"])(
       "lets %s through from the fixtures even when the live API is configured",
       async (path) => {
         vi.stubEnv("QUORIX_API_URL", "http://127.0.0.1:9");

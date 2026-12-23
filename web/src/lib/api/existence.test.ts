@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createExistenceChecker, parseDetailRoute } from "./existence";
 
 describe("parseDetailRoute", () => {
-  it("recognises the four detail pages", () => {
+  it("recognises the five detail pages", () => {
     expect(parseDetailRoute("/instruments/NVDA")).toEqual({ kind: "instruments", id: "NVDA" });
     expect(parseDetailRoute("/theses/th_7Q3k/")).toEqual({ kind: "theses", id: "th_7Q3k" });
     expect(parseDetailRoute("/agents/@ledgerfox")).toEqual({ kind: "agents", id: "ledgerfox" });
     expect(parseDetailRoute("/learnings/ln_2041")).toEqual({ kind: "learnings", id: "ln_2041" });
+    expect(parseDetailRoute("/strategies/st_qgarp")).toEqual({ kind: "strategies", id: "st_qgarp" });
   });
 
   it("marks malformed identifiers", () => {
@@ -30,6 +31,8 @@ describe("existence checker, fixture mode", () => {
     expect(await exists({ kind: "theses", id: "th_7Q3k" })).toBe(true);
     expect(await exists({ kind: "agents", id: "LedgerFox" })).toBe(true);
     expect(await exists({ kind: "learnings", id: "ln_2041" })).toBe(true);
+    expect(await exists({ kind: "strategies", id: "st_qgarp" })).toBe(true);
+    expect(await exists({ kind: "strategies", id: "st_0" })).toBe(false);
     expect(await exists({ kind: "instruments", id: "ZZZZ" })).toBe(false);
     expect(await exists({ kind: "theses", id: "nope" })).toBe(false);
   });

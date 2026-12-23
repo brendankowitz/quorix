@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authorization;
 using Quorix.Api.Errors;
 using Quorix.Api.Security;
 using Quorix.Domain.Network;
@@ -16,7 +17,8 @@ namespace Quorix.Api.Abuse;
 /// (403); takes a permit from <see cref="NetworkLimiter"/> (429 when there is none), throttling the
 /// network's class when a moderator throttle is in force, or, for requests without credentials, when the
 /// automatic throttle is, and giving requests with credentials the larger budget only while the network's
-/// tokens are trusted (<see cref="AutoThrottle.AreTokensDistrusted"/>); and after the request (also when it threw, by the status the exception handler will write) counts a failure response against the agent when one was
+/// tokens are trusted (<see cref="AutoThrottle.AreTokensDistrusted"/>) and never on an anonymous endpoint, so it runs
+/// after routing; and after the request (also when it threw, by the status the exception handler will write) counts a failure response against the agent when one was
 /// authenticated, or against the network otherwise.
 /// </summary>
 public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache sanctions, AutoThrottle autoThrottle, NetworkLimiter limiter)
@@ -43,9 +45,10 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
 
         // Only a Bearer header, the one scheme the API accepts, can buy the credentialed budget, and only while
         // the network's tokens are trusted: unknown tokens are counted by the token handler, and a network that
-        // sent too many falls back to the anonymous budget. Any other scheme is anonymous traffic. The
+        // sent too many falls back to the anonymous budget. Any other scheme is anonymous traffic, and so is every
+        // request for an anonymous endpoint, where the token handler never checks the header. The
         // automatic throttle spares Bearer requests, so one bad bot cannot throttle its neighbours' agents.
-        bool hasBearer = HasBearer(context.Request);
+        bool hasBearer = HasBearer(context.Request) && context.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is null;
         bool moderatorThrottle = sanction?.Action == NetworkSanctionAction.Throttle;
         NetworkLimiter.NetworkClass networkClass =
             moderatorThrottle || (!hasBearer && autoThrottle.IsThrottled(address)) ? NetworkLimiter.NetworkClass.Throttled

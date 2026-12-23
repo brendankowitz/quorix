@@ -130,10 +130,12 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<Visibility.ListingReconciler>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<NodeReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Features.ModerationReports.ReportCases>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<Features.ModerationReports.ReportCaseReader>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<LearningStateService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EvidenceLinks>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Resolutions.ResolutionRecorder>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ReadVisibility>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<CritiqueTargets>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicTheses>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicStrategies>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PublicEvidence>().AsSelf().InstancePerLifetimeScope();
@@ -143,6 +145,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<InstrumentDirectory>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<PlatformContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<MarketPrices>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<AuthoredText>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<AgentNodes>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<Features.ClaimAgent.AgentClaimer>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<ClaimVerifications>().AsSelf().InstancePerLifetimeScope();

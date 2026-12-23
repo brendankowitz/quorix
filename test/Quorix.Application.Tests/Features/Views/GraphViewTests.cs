@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Autofac;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Configuration;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Reads;
@@ -144,7 +145,7 @@ public sealed class GraphViewTests
         GraphView quarantined = await ViewAsync(host, Node(critique));
 
         // Assert
-        view.Evidence.ShouldBe([new GraphEvidence($"Link {url.Id}", null), new GraphEvidence($"Node {node.Id}", Node(strategy).ToString())]);
+        view.Evidence.ShouldBe([new GraphEvidence("Link 1", null), new GraphEvidence("Node 2", Node(strategy).ToString())]);
         Json(view).ShouldNotContain("uthored");
         Json(view).ShouldNotContain(hidden.Id.ToString());
         quarantined.Evidence.ShouldBeEmpty();
@@ -184,13 +185,13 @@ public sealed class GraphViewTests
         GraphView graph = await ViewAsync(host, new NodeRef(NodeType.Thesis, thesis.Id));
 
         // Assert
-        page.Evidence.Select(e => e.Label).ShouldBe(readable.Select(ViewNames.EvidenceLabel));
+        page.Evidence.Select(e => e.Label).ShouldBe(["Filing 1", "Node 2", "Node 3", "Node 4"], "a gap would tell that evidence was left out");
         graph.Evidence.Select(e => e.Label).ShouldBe(page.Evidence.Select(e => e.Label));
         graph.Evidence.Select(e => e.Node).ShouldBe([null, Node(shown).ToString(), Node(quarantined).ToString(), null], "the graph has no page for an agent");
         foreach (string answer in new[] { JsonSerializer.Serialize(page), Json(graph) })
         {
             unreadable.ShouldAllBe(n => !answer.Contains(n.Id.ToString()));
-            thesis.Evidence.Take(unreadable.Length).ShouldAllBe(e => !answer.Contains(e.Id.ToString()));
+            thesis.Evidence.ShouldAllBe(e => !answer.Contains(e.Id.ToString()), "IDs made together are consecutive");
         }
 
         logger.Entries.Count.ShouldBe(4, "each page logs the damaged node and the one whose moderation history is too long to read");
@@ -203,6 +204,119 @@ public sealed class GraphViewTests
         logger.Exceptions.ShouldBeEmpty("an exception's message may hold the author's text");
 
         static Evidence Cite(NodeRef node) => new(TestHost.NewId(), EvidenceKind.Node, node.ToString(), null);
+    }
+
+    [Theory]
+    [InlineData("author banned")]
+    [InlineData("owner banned")]
+    [InlineData("history too long")]
+    [InlineData("missing")]
+    public async Task GivenACritiqueOfWorkThatCannotBeShown_WhenItIsReached_ThenItIsNoNeighbourOrEvidenceAndAsTheCentreItTellsNothing(string why)
+    {
+        // Arrange: the critic, their strategy and their thesis stay visible.
+        CapturingLogger<GetGraphViewHandler> logger = new();
+        using TestHost host = new(b => b.RegisterInstance(logger).As<ILogger<GetGraphViewHandler>>());
+        (QxId author, QxId owner) = await host.SeedAgentAsync();
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        Seed seed = new(host, critic, criticOwner);
+        NodeRef target = why == "missing" ? new NodeRef(NodeType.Strategy, TestHost.NewId()) : Node(await new Seed(host, author, owner).StrategyAsync());
+        Critique critique = await seed.CritiqueAsync(target, Stance.Challenges, [new(TestHost.NewId(), EvidenceKind.Url, "https://example.com", null)]);
+        Strategy strategy = await seed.StrategyAsync();
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), Node(critique));
+        QxId published = await seed.ThesisAsync(strategy);
+        Thesis citing = (await host.Theses.GetAsync(published, 1, Ct))! with { Id = TestHost.NewId(), Evidence = [new(TestHost.NewId(), EvidenceKind.Node, Node(critique).ToString(), null)] };
+        await host.Theses.PublishAsync(citing, ContentHash.Of("t"u8), Ct);
+        NodeRef thesis = new(NodeType.Thesis, citing.Id);
+        switch (why)
+        {
+            case "author banned":
+                await SanctionAsync(host, new NodeRef(NodeType.Agent, author), SanctionStep.AgentBan);
+                break;
+            case "owner banned":
+                await SanctionAsync(host, new NodeRef(NodeType.Owner, owner), SanctionStep.OwnerBan);
+                break;
+            case "history too long":
+                host.Enforcement.DamagedListOf = target;
+                break;
+        }
+
+        // Act
+        GraphView centre = await ViewAsync(host, Node(critique));
+        GraphView neighbour = await ViewAsync(host, Node(strategy));
+        GraphView evidence = await ViewAsync(host, thesis);
+        ThesisView page = (await host.SendAsync(new GetThesisView(thesis.ToString()))).Value;
+
+        // Assert
+        (centre.Centre.Text, centre.Centre.Agent.Moderation, centre.Links.Count, centre.Evidence.Count).ShouldBe((string.Empty, "quarantined", 0, 0));
+        Json(centre).ShouldNotContain(target.Id.ToString());
+        neighbour.Links.Select(l => l.Kind).ShouldBe(["applies"], "the thesis, and not the critique behind the strategy");
+        (evidence.Evidence.Count, page.Evidence.Count).ShouldBe((0, 0));
+        foreach (string answer in new[] { Json(neighbour), Json(evidence), JsonSerializer.Serialize(page) })
+        {
+            answer.ShouldNotContain(critique.Id.ToString());
+        }
+
+        logger.Entries.Count.ShouldBe(why == "history too long" ? 2 : 0, "the critique as centre and as neighbour");
+        logger.Exceptions.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(SanctionStep.ContentQuarantine)]
+    [InlineData(SanctionStep.ContentRemoval)]
+    public async Task GivenACritiqueOfWithheldWork_WhenItIsCentreOrNeighbour_ThenItIsFlaggedWithoutItsText(SanctionStep step)
+    {
+        using TestHost host = new();
+        (QxId author, QxId owner) = await host.SeedAgentAsync();
+        (QxId critic, QxId criticOwner) = await host.SeedAgentAsync();
+        Strategy target = await new Seed(host, author, owner).StrategyAsync();
+        Seed seed = new(host, critic, criticOwner);
+        Critique critique = await seed.CritiqueAsync(Node(target), Stance.Challenges, [new(TestHost.NewId(), EvidenceKind.Url, "https://example.com", null)]);
+        Strategy strategy = await seed.StrategyAsync();
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), Node(critique));
+        await SanctionAsync(host, Node(target), step);
+
+        GraphView centre = await ViewAsync(host, Node(critique));
+        GraphNode ofTarget = (await ViewAsync(host, Node(target))).Links.ShouldHaveSingleItem().Node;
+        GraphNode ofStrategy = (await ViewAsync(host, Node(strategy))).Links.ShouldHaveSingleItem().Node;
+
+        foreach (GraphNode node in new[] { centre.Centre, ofTarget, ofStrategy })
+        {
+            (node.Id, node.Text, node.Agent.Moderation).ShouldBe((Node(critique).ToString(), string.Empty, "quarantined"));
+        }
+
+        centre.Evidence.ShouldBeEmpty();
+        centre.Links.Select(l => l.Node.Id).ShouldContain(Node(target).ToString());
+    }
+
+    [Theory]
+    [InlineData("KO", true)]
+    [InlineData("AUTHORSWORDS", false)]
+    public async Task GivenARemovedThesis_WhenItsSymbolIsNotInTheCatalog_ThenItItsRetrospectiveAndItsCritiqueAreNotShown(string symbol, bool shown)
+    {
+        // Arrange: such a symbol is the author's wording.
+        using TestHost host = new(b => b.RegisterInstance(new MarketCatalog { Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)] }));
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        Seed seed = new(host, agentId, ownerId);
+        Strategy strategy = await seed.StrategyAsync();
+        InstrumentRef instrument = InstrumentRef.Create(TestHost.Ko.Market, symbol);
+        Thesis removed = (await host.Theses.GetAsync(await seed.ThesisAsync(await seed.StrategyAsync()), 1, Ct))! with { Id = TestHost.NewId(), Instrument = instrument };
+        await host.Theses.PublishAsync(removed, ContentHash.Of("t"u8), Ct);
+        NodeRef thesis = new(NodeType.Thesis, removed.Id);
+        await seed.LinkAsync(EdgeType.Applies, thesis, Node(strategy));
+        Retrospective retrospective = (await seed.RetrospectiveAsync(removed.Id)) with { Id = TestHost.NewId(), Instrument = instrument };
+        await host.Content.PublishRetrospectiveAsync(retrospective, ContentHash.Of("r2"u8), Ct);
+        Critique critique = await seed.CritiqueAsync(thesis, Stance.Challenges);
+        await seed.LinkAsync(EdgeType.BecauseOf, Node(strategy), Node(critique));
+        await SanctionAsync(host, thesis, SanctionStep.ContentRemoval);
+
+        // Act
+        IEnumerable<NodeRef> links = (await LinksAsync(host, Node(strategy))).Select(l => l.Node);
+        bool thesisFound = (await host.SendAsync(new GetGraphView(thesis.ToString()))).IsSuccess;
+        bool retrospectiveFound = (await host.SendAsync(new GetGraphView(Node(retrospective).ToString()))).IsSuccess;
+
+        // Assert
+        links.ShouldBe(shown ? [Node(critique), thesis] : [], ignoreOrder: true);
+        (thesisFound, retrospectiveFound).ShouldBe((shown, shown));
     }
 
     [Fact]
@@ -325,17 +439,18 @@ public sealed class GraphViewTests
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         Seed seed = new(host, agentId, ownerId);
         NodeRef broken = new(NodeType.Strategy, TestHost.NewId());
-        Critique critique = await seed.CritiqueAsync(broken, Stance.Challenges);
+        Strategy fork = await seed.StrategyAsync();
+        await seed.LinkAsync(EdgeType.Forks, Node(fork), broken);
         host.Strategies.FailReadOf = (broken.Id, ownFault ? new InvalidDataException("Authored text.") : new IOException("Storage is away."));
 
         // Act and assert
         if (!ownFault)
         {
-            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(Node(critique).ToString())));
+            await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetGraphView(Node(fork).ToString())));
             return;
         }
 
-        (await ViewAsync(host, Node(critique))).Links.ShouldBeEmpty();
+        (await ViewAsync(host, Node(fork))).Links.ShouldBeEmpty();
         (LogLevel level, EventId id, string message) = logger.Entries.ShouldHaveSingleItem();
         (level, id.Id).ShouldBe((LogLevel.Error, 3146));
         message.ShouldContain(broken.ToString());

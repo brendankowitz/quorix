@@ -187,7 +187,7 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
         }
 
         // "~" sorts after every character of a handle.
-        return [.. (await _tables.Handles.TakeRangeAsync(prefix[..StorageKeys.HandlePartitionLength], prefix, prefix + "~", limit, cancellationToken)).Select(Holder)];
+        return [.. (await _tables.Handles.TakeRangeAsync(prefix[..StorageKeys.HandlePartitionLength], prefix, prefix + "~", limit, cancellationToken, TablePaging.SearchPages)).Select(Holder)];
     }
 
     public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)

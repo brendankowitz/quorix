@@ -59,3 +59,9 @@
   font-weight: 500;
   line-height: 1.3;
 }
+
+.preformatted {
+  font-family: var(--qx-font-mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+}

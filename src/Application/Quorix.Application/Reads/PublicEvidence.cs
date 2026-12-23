@@ -11,11 +11,11 @@ namespace Quorix.Application.Reads;
 /// <summary>
 /// The one rule for the evidence public views list: evidence that points to a Quorix node readers may not see is left
 /// out, without a mark or a count, whether that node is hidden, missing, cannot be read or is not stored on its own (a
-/// claim). A quarantined node is served flagged, so evidence may still point to it. The caller withholds the whole list
+/// claim), or is a critique of such a node, because a critique can name what it is about. A quarantined node is served flagged, so evidence may still point to it. The caller withholds the whole list
 /// while its own item is withheld. Costs the reads of each node cited, at most
 /// <see cref="Quorix.Domain.Content.ContentLimits.MaxEvidencePerObject"/> an item. Scoped; not thread-safe.
 /// </summary>
-public sealed partial class PublicEvidence(NodeReader reader, ReadVisibility visibility, ILogger<PublicEvidence> logger)
+public sealed partial class PublicEvidence(NodeReader reader, CritiqueTargets critiqueTargets, ReadVisibility visibility, ILogger<PublicEvidence> logger)
 {
     /// <summary>The evidence readers may see, in its order, with the node it points to when it points to one.</summary>
     public async Task<IReadOnlyList<(Evidence Evidence, NodeRef? Node)>> ShownAsync(IEnumerable<Evidence> cited, CancellationToken cancellationToken)
@@ -42,7 +42,8 @@ public sealed partial class PublicEvidence(NodeReader reader, ReadVisibility vis
     {
         try
         {
-            if (await reader.GetVisibleAsync(node, cancellationToken) is null)
+            if (await reader.GetVisibleAsync(node, cancellationToken) is not { } snapshot
+                || (snapshot.Node is Critique critique && await critiqueTargets.OfAsync(critique.Target, cancellationToken) == CritiqueTarget.Hidden))
             {
                 return false;
             }
