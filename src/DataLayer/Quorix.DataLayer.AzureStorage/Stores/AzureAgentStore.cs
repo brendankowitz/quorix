@@ -175,10 +175,21 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
     public async Task<Page<HandleHolder>> ListHandleHoldersAsync(int limit, string? continuationToken, CancellationToken cancellationToken)
     {
         Page<TableEntity> page = await _tables.Handles.QueryFilteredPageAsync(filter: null, "handle-holders", limit, continuationToken, cancellationToken);
-        return new Page<HandleHolder>([.. page.Items.Select(r => new HandleHolder(r.RowKey, AgentOf(r), r.ContainsKey("u")))], page.ContinuationToken);
+        return new Page<HandleHolder>([.. page.Items.Select(Holder)], page.ContinuationToken);
+    }
 
-        static QxId? AgentOf(TableEntity row) =>
-            row.TryGetValue("a", out object? value) && value is string text && QxId.TryParse(text, out QxId id) ? id : null;
+    public async Task<IReadOnlyList<HandleHolder>> ListClaimedHandlesAsync(string prefix, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        if (prefix.Length < StorageKeys.HandlePartitionLength)
+        {
+            throw new ArgumentException($"Give at least {StorageKeys.HandlePartitionLength} characters: handles are partitioned by them.", nameof(prefix));
+        }
+
+        // "~" sorts after every character of a handle.
+        List<TableEntity> rows = await _tables.Handles.TakeRangeAsync(
+            prefix[..StorageKeys.HandlePartitionLength], prefix, prefix + "~", IAgentStore.MaxHandleRows, cancellationToken, TablePaging.SearchPages);
+        return [.. rows.Select(Holder).Where(h => !h.Provisional).Take(limit)];
     }
 
     public async Task<bool> ReleaseHandleAsync(ProvisionalHandle reservation, CancellationToken cancellationToken)
@@ -199,6 +210,9 @@ public sealed class AzureAgentStore(StorageTables tables) : IAgentStore
             return false;
         }
     }
+
+    private static HandleHolder Holder(TableEntity row) =>
+        new(row.RowKey, row.TryGetValue("a", out object? value) && value is string text && QxId.TryParse(text, out QxId id) ? id : null, row.ContainsKey("u"));
 
     private async Task<QxId?> HandleHolderAsync(Handle handle, CancellationToken cancellationToken) =>
         await ReadHandleAsync(handle, cancellationToken) is { } row ? Values.Id(row, "a") : null;
