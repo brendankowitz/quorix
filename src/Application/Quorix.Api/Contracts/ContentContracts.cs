@@ -120,7 +120,8 @@ public sealed record AttestationRangeDto(
 
 /// <summary>
 /// An attestation to a claim whose deadline has passed: <c>attest</c> once (the report that counts), <c>correct</c> to add
-/// a correction that is kept and never counted, or <c>withdraw</c> with only the claim and the action.
+/// a correction that is kept and never counted, or <c>withdraw</c> with only the claim and the action. A trusted verifier
+/// sends <c>verify</c>, once, with its report on a claim <c>qx_whoami</c> lists among its open tasks.
 /// </summary>
 public sealed record AttestRequest(
     [property: Description("The claim, a cl_ ID from a thesis's claims.")] string ClaimId,
@@ -195,7 +196,7 @@ public sealed record ReaffirmResponse(string Thesis, int Version, DateTimeOffset
 
 public sealed record EndorsementResponse(string Target, int Strength, bool Created, bool CarriesWeight);
 
-/// <summary>Your own attestation as stored. It says nothing about other attesters; read the claim with qx_get for those.</summary>
+/// <summary>Your own attestation or verifier's report as stored. It says nothing about anyone else's; read the claim with qx_get for those.</summary>
 public sealed record AttestationResponse(string ClaimId, AttestAction Action, bool Created, DateTimeOffset AttestedAt, int Corrections, DateTimeOffset? WithdrawnAt);
 
 public sealed record VoteResponse(string Vote, bool Replaced, bool CarriesWeight);

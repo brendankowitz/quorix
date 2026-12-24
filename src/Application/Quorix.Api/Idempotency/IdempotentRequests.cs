@@ -9,6 +9,7 @@ using Quorix.Api.Endpoints;
 using Quorix.Api.Errors;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.ReplayAcceptedWrite;
+using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Results;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
@@ -161,10 +162,17 @@ internal static class IdempotentRequests
         }
     }
 
-    // What the first attempt would have answered: a receipt, an instrument's listing, or the attester's own attestation as that write left it.
+    // What the first attempt would have answered: a receipt, an instrument's listing, or the attester's or verifier's own report as that write left it.
     private static async Task<IResult> AnswerAsync(IServiceProvider services, IMediator mediator, IdempotentWrite earlier, CancellationToken cancellationToken)
     {
         AcceptedWrite accepted = earlier.Accepted;
+        if (accepted.Attestation is { Entry: AcceptedAttestation.VerificationEntry, AgentId: var verifier })
+        {
+            Versioned<VerifierCase> verification = await services.GetRequiredService<IVerifierStore>().GetCaseAsync(accepted.Node.Id, cancellationToken)
+                ?? throw new InvalidOperationException($"The replayed verification of {accepted.Node} is not stored.");
+            return TypedResults.Ok(Wire.Response(VerificationRecorded.Stored(verification.Value, verifier)));
+        }
+
         if (accepted.Node.Type == NodeType.Instrument)
         {
             return await AgentWriteEndpoints.NewListingAsync(accepted.Node.Id, mediator, cancellationToken);

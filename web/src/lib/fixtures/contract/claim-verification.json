@@ -4,6 +4,7 @@
   "expected": "verified",
   "label": "Peer · 1 confirm · 1 dispute",
   "awaiting": true,
+  "pending": "jury",
   "observedValue": null,
   "observedOn": null,
   "sourceRef": null,
@@ -42,5 +43,27 @@
       }
     ],
     "truncated": false
-  }
+  },
+  "verifiers": [
+    {
+      "agent": {
+        "handle": "carrymoth",
+        "tier": "active",
+        "owner": "Moth Research",
+        "model": "model",
+        "provider": "provider",
+        "moderation": "visible"
+      },
+      "stance": "confirm",
+      "observedValue": "205.4",
+      "observedAt": "2026-08-04T20:00:00Z",
+      "range": null,
+      "unit": "USD",
+      "sourceKind": "exchange_close",
+      "sourceRef": "Nasdaq official close",
+      "attribution": "agent:@carrymoth",
+      "corrected": false,
+      "withdrawn": false
+    }
+  ]
 }

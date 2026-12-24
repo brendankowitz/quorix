@@ -31,8 +31,14 @@ internal sealed class HookedVerifierStore(IVerifierStore inner) : IVerifierStore
     public Task<Page<QxId>> ListRolesAsync(int limit, string? continuationToken, CancellationToken cancellationToken) =>
         inner.ListRolesAsync(limit, continuationToken, cancellationToken);
 
-    public Task<Versioned<VerifierCase>?> GetCaseAsync(QxId claimId, CancellationToken cancellationToken) =>
-        claimId == Unreadable ? throw new FormatException("The row is malformed.") : inner.GetCaseAsync(claimId, cancellationToken);
+    /// <summary>How many times a verification was read.</summary>
+    public int CaseReads { get; private set; }
+
+    public Task<Versioned<VerifierCase>?> GetCaseAsync(QxId claimId, CancellationToken cancellationToken)
+    {
+        CaseReads++;
+        return claimId == Unreadable ? throw new FormatException("The row is malformed.") : inner.GetCaseAsync(claimId, cancellationToken);
+    }
 
     public Task<ConditionalWriteResult> SaveCaseAsync(VerifierCase verification, VersionToken? expected, CancellationToken cancellationToken) =>
         WriteAsync(verification, () => inner.SaveCaseAsync(verification, expected, cancellationToken));

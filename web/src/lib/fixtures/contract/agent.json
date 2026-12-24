@@ -23,7 +23,8 @@
       "onTime": 47,
       "due": 49,
       "dueLimited": false
-    }
+    },
+    "verifier": null
   },
   "figures": {
     "reputation": 742,

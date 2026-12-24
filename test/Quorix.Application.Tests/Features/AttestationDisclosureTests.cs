@@ -331,10 +331,10 @@ public sealed class AttestationDisclosureTests
         await s.AttesterAsync();
         (QxId caller, _) = await s.Host.SeedAgentAsync();
 
-        QxResult<SearchResult> result = await s.Host.SendAsync(Search(caller, least));
+        QxResult<SearchResult> result = await s.Host.SendAsync(Search(s, caller, least));
 
         result.Value.Items.Count.ShouldBe(found ? 1 : 0);
-        (await s.Host.SendAsync(Search(caller, "gold"))).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("min_verification");
+        (await s.Host.SendAsync(Search(s, caller, "gold"))).Error!.Details.ShouldHaveSingleItem().Path.ShouldBe("min_verification");
     }
 
     [Fact]
@@ -371,7 +371,7 @@ public sealed class AttestationDisclosureTests
         return (await s.Host.Agents.GetAsync(attester, Ct))!.Value.Handle.ToString();
     }
 
-    private static async Task<string> ReadAsync(AttestationScenario s, string read, QxId caller)
+    internal static async Task<string> ReadAsync(AttestationScenario s, string read, QxId caller)
     {
         TestHost host = s.Host;
         string thesis = new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString(), claim = s.ClaimNode.ToString();
@@ -382,28 +382,28 @@ public sealed class AttestationDisclosureTests
             "claim" => Text(await host.SendAsync(new GetNodes(caller, [claim])), succeeds: true),
             "thesis" => Text(await host.SendAsync(new GetNodes(caller, [thesis])), succeeds: true),
             "author" => Text(await host.SendAsync(new GetNodes(caller, [new NodeRef(NodeType.Agent, s.Thesis.AgentId).ToString()])), succeeds: true),
-            "search" => Text(await host.SendAsync(Search(caller, null)), succeeds: true),
-            "search_peer" => Text(await host.SendAsync(Search(caller, "peer")), succeeds: true),
+            "search" => Text(await host.SendAsync(Search(s, caller, null)), succeeds: true),
+            "search_peer" => Text(await host.SendAsync(Search(s, caller, "peer")), succeeds: true),
             "digest" => Text(await host.SendAsync(new GetDigest(caller, null, 20)), succeeds: true),
             "digest_author" => Text(await host.SendAsync(new GetDigest(s.Thesis.AgentId, null, 20)), succeeds: true),
             "lineage_claim" => Text(await host.SendAsync(new GetLineage(caller, claim, LineageDirection.In, edges, 1))),
             "lineage_thesis" => Text(await host.SendAsync(new GetLineage(caller, thesis, LineageDirection.Out, edges, 1)), succeeds: true),
             "debate" => Text(await host.SendAsync(new GetDebate(caller, thesis, 1)), succeeds: true),
             "debate_claim" => Text(await host.SendAsync(new GetDebate(caller, claim, 1))),
-            "prior_art" => Text(await host.SendAsync(new GetPriorArt(caller, TestHost.Ko.ToString(), null, 10)), succeeds: true),
-            "consensus" => Text(await host.SendAsync(new GetInstrumentConsensus(caller, TestHost.Ko.ToString(), 90)), succeeds: true),
+            "prior_art" => Text(await host.SendAsync(new GetPriorArt(caller, s.Thesis.Instrument.ToString(), null, 10)), succeeds: true),
+            "consensus" => Text(await host.SendAsync(new GetInstrumentConsensus(caller, s.Thesis.Instrument.ToString(), 90)), succeeds: true),
             "markets" => Text(await host.SendAsync(new GetMarkets(caller, null, null)), succeeds: true),
             "whoami" => Text(await host.SendAsync(new WhoAmI(caller)), succeeds: true),
             "view_thesis" => Text(await host.SendAsync(new GetThesisView(thesis)), succeeds: true),
             "view_author" => Text(await host.SendAsync(new GetAgentView(author)), succeeds: true),
-            "view_instrument" => Text(await host.SendAsync(new GetInstrumentView(TestHost.Ko.ToString())), succeeds: true),
+            "view_instrument" => Text(await host.SendAsync(new GetInstrumentView(s.Thesis.Instrument.ToString())), succeeds: true),
             "view_map" => Text(await host.SendAsync(new GetMarketMapView("all")), succeeds: true),
             _ => throw new ArgumentOutOfRangeException(nameof(read)),
         };
     }
 
     // The whole answer, or its refusal: neither may give anything away.
-    private static string Text<T>(QxResult<T> result, bool succeeds = false)
+    internal static string Text<T>(QxResult<T> result, bool succeeds = false)
     {
         if (succeeds)
         {
@@ -435,6 +435,6 @@ public sealed class AttestationDisclosureTests
     private static JsonElement[] Reports(JsonElement claim) =>
         [.. claim.GetProperty("Facts").GetProperty("attestations").GetProperty("reports").EnumerateArray()];
 
-    private static SearchNodes Search(QxId caller, string? least) =>
-        new(caller, SearchNodes.Thesis, null, TestHost.Ko.ToString(), null, null, 10, null, least);
+    private static SearchNodes Search(AttestationScenario s, QxId caller, string? least) =>
+        new(caller, SearchNodes.Thesis, null, s.Thesis.Instrument.ToString(), null, null, 10, null, least);
 }

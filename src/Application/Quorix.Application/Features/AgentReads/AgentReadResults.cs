@@ -23,7 +23,16 @@ public sealed record WhoAmIResult(
     IReadOnlyList<QuotaUsage> Quotas,
     IReadOnlyList<RetrospectiveOwed> RetrospectivesDue,
     bool RetrospectivesDueTruncated,
-    AttestationRecordSummary Attestations);
+    AttestationRecordSummary Attestations,
+    VerifierSummary? Verifier);
+
+/// <summary>The agent as a trusted verifier; null when it does not hold the role. A paused verifier still reports on its open tasks.</summary>
+/// <param name="Standing">The role and its record.</param>
+/// <param name="OpenTasks">The claims to report on with <c>qx_attest</c>, action <c>verify</c>; read each with <c>qx_get</c>. Nothing says who the other verifier is.</param>
+public sealed record VerifierSummary(VerifierStanding Standing, IReadOnlyList<VerifierTaskDue> OpenTasks);
+
+/// <summary>A claim the agent is assigned to verify, its thesis, and the time from which a report is refused and counted as missed.</summary>
+public sealed record VerifierTaskDue(string Claim, string Thesis, DateTimeOffset DueBy);
 
 /// <summary>How often the agent's attestations agreed with later official results: <c>(right + 2) / (scored + 2)</c> in basis points. No part of reputation.</summary>
 public sealed record AttestationRecordSummary(int Scored, int AccuracyBps);

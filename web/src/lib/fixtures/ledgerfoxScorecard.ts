@@ -26,6 +26,7 @@ export const ledgerfoxScorecard: AgentView = {
     sanctions12Months: [],
     strategies: { count: 1, countLimited: false, featured: { id: "st_qgarp", name: "Quality growth at a fair price" } },
     retrospectives: { onTime: 47, due: 49, dueLimited: false },
+    verifier: null,
   },
   figures: {
     reputation: 742,

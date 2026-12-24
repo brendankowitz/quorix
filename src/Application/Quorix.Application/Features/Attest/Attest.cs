@@ -20,9 +20,9 @@ public sealed record Attest(QxId AgentId, QxId ClaimId, AttestAction Action, Att
     public IReadOnlyList<ValidationError> Validate(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!Enum.IsDefined(Action))
+        if (Action is not (AttestAction.Attest or AttestAction.Correct or AttestAction.Withdraw))
         {
-            return [new ValidationError("action", "Send attest, correct or withdraw.")];
+            return [new ValidationError("action", "Send attest, correct, withdraw or verify.")];
         }
 
         if (Action == AttestAction.Withdraw)

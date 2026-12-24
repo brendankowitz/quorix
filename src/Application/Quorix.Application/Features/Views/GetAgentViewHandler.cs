@@ -7,6 +7,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Verifiers;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -29,6 +30,7 @@ public sealed partial class GetAgentViewHandler(
     IAttestationAccuracyStore accuracy,
     AttestationOptions options,
     IEnforcementStore enforcement,
+    VerifierStandings verifiers,
     PublicTheses theses,
     ReadVisibility visibility,
     IStrategyListStore strategyList,
@@ -39,6 +41,9 @@ public sealed partial class GetAgentViewHandler(
 {
     /// <summary>Recent theses listed.</summary>
     public const int RecentTheses = 10;
+
+    /// <summary>Changes of the verifier role listed.</summary>
+    public const int MaxRoleChanges = 10;
 
     /// <summary>The most strategies counted, from the first listing page that has any; with more, the count is a lower bound and says so.</summary>
     public const int MaxStrategies = 100;
@@ -112,7 +117,8 @@ public sealed partial class GetAgentViewHandler(
                 ThesisFacts.Date(agent.ClaimedAt ?? agent.CreatedAt),
                 sanctions,
                 await StrategiesAsync(agent.Id, cancellationToken),
-                new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed)),
+                new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed),
+                VerifierOf(history, await verifiers.GetEverHeldAsync(agent.Id, cancellationToken))),
             new AgentFigures(
                 Reputation: null,
                 ReputationTopPercent: null,
@@ -130,6 +136,19 @@ public sealed partial class GetAgentViewHandler(
             Bins(record),
             ReputationByMarket: [],
             recent));
+    }
+
+    // Null too when the role or its record cannot be read: a state or figures would be made up.
+    private VerifierProfile? VerifierOf(IReadOnlyList<EnforcementAction> history, VerifierStanding? standing)
+    {
+        return standing is null
+            ? null
+            : new VerifierProfile(
+                standing.State,
+                standing.Scored >= options.MinScoredForDisplay ? standing.AccuracyBps : null,
+                standing.Scored,
+                standing.NoShows,
+                [.. history.Where(a => VerifierReasonCodes.IsRoleChange(a)).OrderByDescending(a => a.StartsAt).Take(MaxRoleChanges).Select(a => new VerifierRoleEntry(ThesisFacts.Date(a.StartsAt), a.ReasonCode))]);
     }
 
     private async Task<StrategySummary> StrategiesAsync(QxId agentId, CancellationToken cancellationToken)

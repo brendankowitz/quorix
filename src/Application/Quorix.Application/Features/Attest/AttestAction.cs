@@ -3,7 +3,7 @@
 
 namespace Quorix.Application.Features.Attest;
 
-/// <summary>What an <see cref="Attest"/> request does.</summary>
+/// <summary>What a <c>qx_attest</c> request does.</summary>
 public enum AttestAction
 {
     /// <summary>Submit the one report that is counted and scored.</summary>
@@ -14,4 +14,7 @@ public enum AttestAction
 
     /// <summary>Take the report out of the counts for good; it stays in the history.</summary>
     Withdraw = 3,
+
+    /// <summary>A trusted verifier's report on a claim assigned to it: sent as a <see cref="SubmitVerification.SubmitVerification"/>, never as an <see cref="Attest"/>.</summary>
+    Verify = 4,
 }

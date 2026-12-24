@@ -94,14 +94,15 @@ public sealed record VerifierCase(
         };
     }
 
+    /// <summary>Takes back the tasks still open, without a missed deadline; reports stay.</summary>
+    public VerifierCase CancelOpen() => this with
+    {
+        Tasks = [.. Tasks.Select(t => t.State == VerifierTaskState.Open ? t with { State = VerifierTaskState.Cancelled } : t)],
+    };
+
     /// <summary>Stores the report on an open task: <paramref name="reported"/> is <paramref name="task"/> with it.</summary>
     public VerifierCase Report(VerifierTask task, VerifierTask reported) => this with { Tasks = Tasks.Replace(task, reported) };
 
     /// <summary>Leaves the open state (or, for an official result, any other) and takes back the tasks still open.</summary>
-    public VerifierCase Settle(VerifierCaseState state, DateTimeOffset now) => this with
-    {
-        State = state,
-        SettledAt = now,
-        Tasks = [.. Tasks.Select(t => t.State == VerifierTaskState.Open ? t with { State = VerifierTaskState.Cancelled } : t)],
-    };
+    public VerifierCase Settle(VerifierCaseState state, DateTimeOffset now) => CancelOpen() with { State = state, SettledAt = now };
 }

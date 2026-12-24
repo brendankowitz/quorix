@@ -412,6 +412,41 @@ public sealed class VerifyClaimsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task GivenAClaimHiddenBeforeItsTasksWereDue_WhenTheyWouldBeMissed_ThenNobodyTakesANoShowOrIsDrawnUntilItIsShownAgain(bool official)
+    {
+        // Arrange: the author is banned, so no verifier can read the claim.
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 4);
+        (QxId a, QxId b) = await s.AssignAsync();
+        NodeRef subject = new(NodeType.Agent, s.Thesis.AgentId);
+        EnforcementAction ban = await s.Host.ApplySanctionAsync(new SanctionDecision(
+            subject, SanctionStep.AgentBan, "spam", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+        s.Host.Time.Advance(TimeSpan.FromHours(73));
+
+        // Act
+        if (official)
+        {
+            await s.Claims.ResolveAsync(Verdict.Supported, 71m);
+        }
+        else
+        {
+            await s.VerifyAsync();
+        }
+
+        VerifierCase hidden = await s.CaseAsync();
+        await s.Host.OverturnAsync(ban);
+        await s.VerifyAsync();
+
+        // Assert
+        hidden.State.ShouldBe(official ? VerifierCaseState.Official : VerifierCaseState.Open);
+        hidden.Tasks.Select(t => t.State).ShouldBe([VerifierTaskState.Cancelled, VerifierTaskState.Cancelled]);
+        (await s.Host.VerifierRecords.ListMissedAsync(a, 10, Ct)).ShouldBeEmpty();
+        (await s.Host.VerifierRecords.ListMissedAsync(b, 10, Ct)).ShouldBeEmpty();
+        (await s.CaseAsync()).OpenTasks.Count().ShouldBe(official ? 0 : 2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task GivenAVerifierSanctionedForAFalseAttestationAfterItReported_WhenTheJobRuns_ThenItLosesTheRoleForGoodUnlessOverturned(bool overturned)
     {
         // Arrange: a sanction that leaves the agent able to write.

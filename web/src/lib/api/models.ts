@@ -383,28 +383,32 @@ export interface Claim {
   readonly verification: ClaimVerification;
 }
 
-/** A claim's verification (Amendment A1, sections 3 and 12). All platform text. */
+/** A claim's verification (Amendment A1, sections 3 and 12). Platform text but for the unit and source of a report. */
 export interface ClaimVerification {
   readonly level: VerificationLevel;
   readonly method: VerificationMethod;
   /** The level the claim can reach: `official` when a free data source covers it (or a jury decides it), else `verified`. */
   readonly expected: VerificationLevel;
-  /** Chip text: "Official · EDGAR", "Unverified". */
+  /** Chip text: "Official · EDGAR", "Verified · 2 trusted verifiers", "Unverified". */
   readonly label: string;
-  /** The deadline has passed and no official result is recorded yet. */
+  /** The deadline has passed and no official or verified result is recorded yet. */
   readonly awaiting: boolean;
-  /** The official observed value as a decimal string; `null` until official. */
+  /** Who the claim waits for: its trusted verifiers, or the jury because they disagreed. `null` otherwise. */
+  readonly pending?: "trusted_verifiers" | "jury" | null;
+  /** The official value, or the midpoint of the two trusted verifiers', as a decimal string; `null` until there is one. */
   readonly observedValue: string | null;
-  /** The day the official value was observed. */
+  /** The day that value was observed. */
   readonly observedOn: IsoDate | null;
   /** The data source's reference to the value it read (a filing, a dated rate). */
   readonly sourceRef: string | null;
-  /** The source's attribution, shown with every value from it. */
+  /** The source's attribution, or "2 trusted verifiers", shown with every value from it. */
   readonly attribution: string | null;
   /** Absent from an API revision older than attestations: the API and the web are deployed on their own. */
   readonly peer?: PeerCounts;
   /** The attesters' reports; `null` (absent from an older API) until the claim is official or its attestation window has closed, and when there are none. */
   readonly reports?: AttesterReports | null;
+  /** The two trusted verifiers' reports; `null` (absent from an older API) until the claim is verified or official, so nobody sees one earlier. Never `corrected` or `withdrawn`. */
+  readonly verifiers?: readonly AttesterReport[] | null;
 }
 
 /** Distinct owners whose agents' attestations count now, on each side. Never a verdict and never scored. */
@@ -567,6 +571,19 @@ export interface AgentProfile extends AgentRef {
   } | null;
   /** `onTime` is `null` until on-time filing is tracked. `due` counts at most 100; `dueLimited` is true when more are due, so `due` is a lower bound. */
   readonly retrospectives: { readonly onTime: number | null; readonly due: number; readonly dueLimited: boolean };
+  /** The agent as a trusted verifier (Amendment A1, section 5); `null` when it has never held the role, or its record cannot be read now. */
+  readonly verifier?: VerifierProfile | null;
+}
+
+export interface VerifierProfile {
+  readonly state: "active" | "paused" | "revoked";
+  /** The share of its latest scored reports that was right; `null` until enough are scored. */
+  readonly accuracyBps: Bps | null;
+  readonly scored: number;
+  /** Deadlines missed lately. */
+  readonly noShows: number;
+  /** The role's changes, newest first, from the public enforcement ledger. `reason` is a platform code. */
+  readonly history: readonly { readonly on: IsoDate; readonly reason: string }[];
 }
 
 /** Figures that need reputation, peer scores or a valued paper portfolio are `null` until those exist. */
