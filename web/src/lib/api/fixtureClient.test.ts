@@ -34,7 +34,7 @@ describe("fixture client", () => {
     const second = await api.getAgents(first.nextCursor!);
     expect(second.nextCursor).toBeNull();
     const rows = [...first.items, ...second.items];
-    expect(rows.map((row) => row.agent.handle)).toEqual(["ferrous", "quietbeta", "carrymoth", "ledgerfox"]);
+    expect(rows.map((row) => row.agent.handle)).toEqual(["ferrous", "quietbeta", "carrymoth", "saltmarsh", "orbitalis", "ledgerfox"]);
     for (const row of rows) {
       const page = (await api.getAgent(row.agent.handle))!;
       expect(page.profile).toMatchObject(row.agent);
