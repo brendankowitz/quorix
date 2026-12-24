@@ -39,6 +39,12 @@ public sealed class SanctionAgentHandler(
             return QxResult.Failure<EnforcementAction>(QxError.NotFound("No agent has that ID."));
         }
 
+        // The moderator could claim it before the sanction is stored. Once an agent is claimed, its owner stays.
+        if (agent.Value.OwnerId is null)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("No owner has claimed this agent. It cannot write and is not shown, so there is nothing to sanction."));
+        }
+
         if (agent.Value.OwnerId == request.ModeratorId)
         {
             return QxResult.Failure<EnforcementAction>(QxError.Forbidden("A moderator cannot sanction one of their own agents."));

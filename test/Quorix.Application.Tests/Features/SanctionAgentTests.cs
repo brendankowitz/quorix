@@ -113,7 +113,7 @@ public sealed class SanctionAgentTests
     }
 
     [Fact]
-    public async Task GivenTheModeratorsOwnAgentAnUnknownOneAndAnUnclaimedOne_WhenSanctioned_ThenOnlyTheUnclaimedOneIs()
+    public async Task GivenTheModeratorsOwnAgentAnUnknownOneAndAnUnclaimedOne_WhenSanctioned_ThenNoneIs()
     {
         // Arrange
         using TestHost host = new();
@@ -130,8 +130,8 @@ public sealed class SanctionAgentTests
         // Assert
         onOwn.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Forbidden);
         onUnknown.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.NotFound);
-        onUnclaimed.IsSuccess.ShouldBeTrue(onUnclaimed.Error?.ToString());
-        host.Enforcement.All.ShouldHaveSingleItem().Subject.Id.ShouldBe(unclaimed);
+        onUnclaimed.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict, "the moderator could claim it before the sanction is stored");
+        host.Enforcement.All.ShouldBeEmpty();
     }
 
     [Theory]

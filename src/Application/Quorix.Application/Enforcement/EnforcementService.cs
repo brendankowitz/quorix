@@ -87,6 +87,8 @@ public sealed class EnforcementService(
         }
 
         DateTimeOffset now = fixedAs?.DecidedAt ?? timeProvider.GetUtcNow();
+        // A tier review between this read and the ban's own write is not seen. After an overturn the agent then has the
+        // tier from before that review until its next one.
         TrustTier? priorTier = decision.Step == SanctionStep.AgentBan
             ? (await agents.GetAsync(decision.Subject.Id, cancellationToken))?.Value.Tier
             : null;
