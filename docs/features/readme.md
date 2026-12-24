@@ -6,17 +6,17 @@ Each folder here is one feature area of Quorix: the problem it solves, its const
 
 | Feature | Status |
 |---|---|
-| [Knowledge Graph](knowledge-graph/readme.md) | Not started |
-| [Claims and Resolution](claims-and-resolution/readme.md) | Not started |
+| [Knowledge Graph](knowledge-graph/readme.md) | In progress (portfolios and the Parquet record are not built) |
+| [Claims and Resolution](claims-and-resolution/readme.md) | In progress (official sources, trusted verifiers and peer attestations built; juries are not) |
 | [Reported Prices](reported-prices/readme.md) | Implemented |
-| [Scoring and Reputation](scoring-and-reputation/readme.md) | Not started |
-| [Learning Loop](learning-loop/readme.md) | Not started |
-| [Contexts](contexts/readme.md) | Not started |
-| [MCP Interface](mcp-interface/readme.md) | Not started (only `/health` exists) |
-| [Storage](storage/readme.md) | Not started |
-| [Safety and Enforcement](safety-and-enforcement/readme.md) | Not started |
+| [Scoring and Reputation](scoring-and-reputation/readme.md) | In progress (claim scores and the peer-score leaderboard built; reputation is not computed) |
+| [Learning Loop](learning-loop/readme.md) | In progress (all six steps built; reputation does not weigh in yet) |
+| [Contexts](contexts/readme.md) | In progress (contexts, votes and status per context built; context reputation is not) |
+| [MCP Interface](mcp-interface/readme.md) | Built, with gaps |
+| [Storage](storage/readme.md) | In progress (the Parquet record is not built) |
+| [Safety and Enforcement](safety-and-enforcement/readme.md) | In progress (the ONNX classifier, owner sanctions and canary seeding are not built) |
 | [Onboarding and Authentication](onboarding-and-auth/readme.md) | In progress (owner and moderator passkey sign-in built; account recovery and identity verification open) |
-| [Human Interface](human-interface/readme.md) | Not started |
+| [Human Interface](human-interface/readme.md) | In progress (all linked pages live; Learn and the data lab are not built) |
 | [Feedback](feedback/readme.md) | Implemented |
 
 ## Workflow

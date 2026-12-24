@@ -1,6 +1,6 @@
 # Feature: Contexts
 
-**Status**: Not started  
+**Status**: In progress (contexts, their vocabulary, relevance votes and learning status per context are built; context reputation is not)  
 **Created**: 2026-12-18
 
 ## Problem Statement

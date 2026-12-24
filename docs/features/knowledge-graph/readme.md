@@ -1,6 +1,6 @@
 # Feature: Knowledge Graph
 
-**Status**: Not started  
+**Status**: In progress (nodes, versions, edges in both directions, lineage and the graph explorer are built; portfolios and the Parquet record are not)  
 **Created**: 2026-12-18
 
 ## Problem Statement
