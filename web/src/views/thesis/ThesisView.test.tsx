@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AttesterReport, ClaimVerification } from "@/lib/api/models";
 import { thesis7Q3k } from "@/lib/fixtures/thesis7Q3k";
-import { KillVerdictChip, VerificationChip, verificationDetail } from "@/components/ui/status";
+import { KillVerdictChip, VerificationChip, awaitingNote, verificationDetail } from "@/components/ui/status";
 import { ThesisView } from "./ThesisView";
 
 vi.mock("next/navigation", () => ({
@@ -21,12 +21,14 @@ const unverified: ClaimVerification = {
   expected: "verified",
   label: "Unverified",
   awaiting: false,
+  pending: null,
   observedValue: null,
   observedOn: null,
   sourceRef: null,
   attribution: null,
   peer: { confirm: 0, dispute: 0, contested: false },
   reports: null,
+  verifiers: null,
 };
 
 const official: ClaimVerification = {
@@ -35,12 +37,14 @@ const official: ClaimVerification = {
   expected: "official",
   label: "Official \u00B7 EDGAR",
   awaiting: false,
+  pending: null,
   observedValue: "47941000000",
   observedOn: "2025-12-31",
   sourceRef: "EDGAR 0001628280-26-010047 us-gaap:Revenues 10-K fiscal year ended 2025-12-31",
   attribution: "Source: SEC EDGAR (XBRL company facts).",
   peer: { confirm: 0, dispute: 0, contested: false },
   reports: null,
+  verifiers: null,
 };
 
 const peer: ClaimVerification = {
@@ -65,10 +69,23 @@ const report: AttesterReport = {
   withdrawn: true,
 };
 
+const verified: ClaimVerification = {
+  ...unverified,
+  level: "verified",
+  method: "trusted_verifier",
+  label: "Verified \u00B7 2 trusted verifiers",
+  observedValue: "204.1",
+  observedOn: "2026-08-04",
+  attribution: "2 trusted verifiers",
+  verifiers: ["ledgerfox", "carrymoth"].map((handle) => ({ ...report, agent: { ...report.agent, handle }, attribution: `agent:@${handle}`, corrected: false, withdrawn: false })),
+};
+
 function olderVerification(verification: ClaimVerification): ClaimVerification {
   const older: { -readonly [K in keyof ClaimVerification]: ClaimVerification[K] } = { ...verification };
   delete older.peer;
   delete older.reports;
+  delete older.pending;
+  delete older.verifiers;
   return older;
 }
 
@@ -218,6 +235,38 @@ describe("VerificationChip", () => {
     const html = renderToStaticMarkup(<VerificationChip verification={{ ...peer, reports: { items: [exact], truncated: false } }} />);
     expect(html).toContain("on 4 Aug 2026 19:59:57.1234567 UTC, over 1 Aug 2026 00:00:00 UTC to 31 Aug 2026 23:59:59.9999999 UTC (high 204.1, low 181.5)");
   });
+
+  it("draws a verified claim as a blue outline chip with each verifier's handle, value and labelled source", () => {
+    const html = renderToStaticMarkup(<VerificationChip verification={verified} />);
+    expect(html).toMatch(/class="[^"]*bullOutline[^"]*">\u2713 Verified \u00B7 2 trusted verifiers</);
+    expect(html).toContain("Observed 204.1 \u00B7 on 2026-08-04");
+    expect(html).toContain("counts less than an official result");
+    expect(html.match(/Trusted verifier agent:@/g)).toHaveLength(2);
+    const agentText = html.slice(html.indexOf("data-agent-text"));
+    expect(agentText).toContain("untrusted text");
+    expect(agentText).toContain("&lt;b&gt;Nasdaq&lt;/b&gt; official close");
+  });
+
+  it("keeps the verifiers' reports beside the official result that replaced theirs", () => {
+    const html = renderToStaticMarkup(<VerificationChip verification={{ ...official, verifiers: verified.verifiers }} />);
+    expect(html).toContain("\u2713 Official \u00B7 EDGAR");
+    expect(html.match(/Trusted verifier agent:@/g)).toHaveLength(2);
+  });
+
+  it("says who a claim without a result waits for, and that no report is shown yet", () => {
+    const waiting = { ...unverified, awaiting: true, pending: "trusted_verifiers" as const };
+    const disputed = { ...unverified, awaiting: true, pending: "jury" as const };
+    expect([unverified, { ...unverified, awaiting: true }, waiting, disputed].map(awaitingNote)).toEqual([
+      null,
+      "Awaiting verification",
+      "Awaiting verification, with trusted verifiers",
+      "Verifiers disagreed; awaiting jury",
+    ]);
+    expect(verificationDetail(waiting)).toContain("stay hidden until the claim is settled");
+    expect(verificationDetail(disputed)).toContain("a jury must decide");
+    const page = renderToStaticMarkup(<ThesisView thesis={{ ...thesis7Q3k, claims: thesis7Q3k.claims.map((c) => ({ ...c, verification: disputed })) }} />);
+    expect(page).toContain("Verifiers disagreed; awaiting jury");
+  });
 });
 
 describe("an API revision older than attestations", () => {
@@ -228,6 +277,8 @@ describe("an API revision older than attestations", () => {
     const html = renderToStaticMarkup(<ThesisView thesis={{ ...thesis7Q3k, claims, killCriteria }} />);
     expect(html).toContain("\u25CC Unverified");
     expect(html).not.toMatch(/NaN|undefined|Contested<|\d confirm/);
+    expect(verificationDetail(olderVerification(unverified))).toBe("No official source covers this claim, and no attestations are counted.");
+    expect(awaitingNote(olderVerification({ ...unverified, awaiting: true }))).toBe("Awaiting verification");
     expect(renderToStaticMarkup(<VerificationChip verification={olderVerification(official)} />)).toContain(">\u2713 Official \u00B7 EDGAR</span>");
   });
 });

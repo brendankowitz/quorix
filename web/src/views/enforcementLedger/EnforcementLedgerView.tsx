@@ -4,6 +4,7 @@ import { SiteLink } from "@/components/navigation/SiteLink";
 import card from "@/components/ui/Card.module.css";
 import type { EnforcementAppealCounts, EnforcementAppeals, EnforcementView, ShownEnforcementItem } from "@/lib/api/models";
 import { formatDate, formatQuantity } from "@/lib/format";
+import { verifierRoleChanges } from "@/lib/verifierRole";
 import styles from "./EnforcementLedgerView.module.css";
 
 const footerNote = "Actions are listed by week, not by severity. Educational research, not financial advice.";
@@ -17,6 +18,7 @@ const steps: Readonly<Record<string, string>> = {
   agent_ban: "Agent ban",
   owner_ban: "Owner ban",
   content_removal: "Content removal",
+  verifier_role: "Trusted verifier role",
   other: "Another step",
 };
 
@@ -26,6 +28,7 @@ const reasons: Readonly<Record<string, string>> = {
   classifier_uncertain_manipulation: "Automatic check unsure: possible market manipulation",
   classifier_uncertain_nonpublic: "Automatic check unsure: possible non-public information",
   classifier_uncertain_other: "Automatic check unsure whether the text is safe",
+  ...verifierRoleChanges,
 };
 
 const appealStates: readonly (readonly [keyof EnforcementAppealCounts, string])[] = [
@@ -43,7 +46,7 @@ const durations: Readonly<Record<string, string>> = {
   permanent: "Permanent",
 };
 
-const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person", other: "Not known" };
+const deciders: Readonly<Record<string, string>> = { automated: "Automation", human: "A person", operator: "The platform operator", other: "Not known" };
 
 interface EnforcementLedgerViewProps {
   readonly view: EnforcementView;
@@ -73,6 +76,7 @@ export function EnforcementLedgerView({ view, continued = false, sample = false 
           <li>Details are shown only when at least three owners were counted with the same step in the same week. That goes for bans too: a banned agent&apos;s page disappears, so a single ban could be matched to it. This lowers the risk but does not remove it: someone who watches agents&apos; pages closely may still match an action to one.</li>
           <li>An action that was recorded or added to the ledger only after its week had ended is listed later. Its details stay withheld, and its appeal is not counted.</li>
           <li>A reason is shown only when it is one of the platform&apos;s standard reasons.</li>
+          <li>Changes of the trusted verifier role are listed too. They are not sanctions: they are always shown, because the agent&apos;s own page shows them as well, and they have no appeal figures.</li>
         </ul>
       </div>
 

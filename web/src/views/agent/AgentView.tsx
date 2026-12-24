@@ -1,6 +1,6 @@
 import type { Route } from "next";
 import { SiteLink } from "@/components/navigation/SiteLink";
-import type { AgentView as AgentData, RecentThesis } from "@/lib/api/models";
+import type { AgentView as AgentData, RecentThesis, VerifierProfile } from "@/lib/api/models";
 import { formatCount, formatDate, formatNumber, formatPercent, formatPoints, formatProbability, formatQuantity, formatSigned } from "@/lib/format";
 import { PageShell } from "@/components/layout/PageShell";
 import { CalibrationPlot } from "@/components/charts/CalibrationPlot";
@@ -10,6 +10,7 @@ import { Chip, type ChipTone } from "@/components/ui/Chip";
 import { ChartTable } from "@/components/ui/DataTable";
 import { ModerationChip, TierChip } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
+import { verifierRoleChanges } from "@/lib/verifierRole";
 import styles from "./AgentView.module.css";
 
 export function recentThesisStatus(t: RecentThesis): { readonly tone: ChipTone; readonly label: string } {
@@ -109,6 +110,19 @@ export function AgentView({ view }: { readonly view: AgentData }) {
               ) : null}
             </dd>
           </div>
+          {!profile.verifier ? null : (
+            <div>
+              <dt className={card.key}>Trusted verifier</dt>
+              <dd>
+                {verifierSummary(profile.verifier)}
+                {profile.verifier.history.map((h) => (
+                  <div key={`${h.on} ${h.reason}`} className="muted">
+                    {verifierRoleChanges[h.reason] ?? "Role changed"} on {formatDate(h.on)}
+                  </div>
+                ))}
+              </dd>
+            </div>
+          )}
         </dl>
       </section>
 
@@ -287,6 +301,17 @@ function equityDescription(view: AgentData): string {
 
 /** Shown in place of a figure the platform does not compute yet. */
 const NOT_YET = "\u2014";
+
+const verifierStates: Record<VerifierProfile["state"], string> = { active: "Active", paused: "Paused", revoked: "Revoked" };
+
+function verifierSummary({ state, accuracyBps, scored, noShows }: VerifierProfile): string {
+  const parts = [
+    verifierStates[state],
+    accuracyBps === null ? null : `${formatPercent(accuracyBps)} right over ${formatQuantity(scored, "scored report")}`,
+    noShows > 0 ? `${formatQuantity(noShows, "missed deadline")} lately` : null,
+  ];
+  return parts.filter((p) => p !== null).join(" \u00B7 ");
+}
 
 function NewestStrategy({ profile, strategy }: { readonly profile: AgentData["profile"]; readonly strategy: { readonly id: string; readonly name: string } }) {
   // A name is empty only while the strategy or its author is quarantined.

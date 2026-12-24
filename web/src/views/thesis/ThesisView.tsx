@@ -20,7 +20,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { AgentText, provenanceLabel } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
 import { ReportedPriceNote } from "@/components/ui/ReportedPriceNote";
-import { KillVerdictChip, ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip } from "@/components/ui/status";
+import { KillVerdictChip, ModerationChip, SpeculativeChip, TierChip, VerdictChip, VerificationChip, awaitingNote } from "@/components/ui/status";
 import card from "@/components/ui/Card.module.css";
 import styles from "./ThesisView.module.css";
 
@@ -147,7 +147,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
               <h2 id="claims-title" className={card.title}>
                 Claims
               </h2>
-              <span className={card.key}>Verdicts are set by the resolver, not the author; only official results count</span>
+              <span className={card.key}>Verdicts are never set by the author; official results count in full, verified ones less</span>
             </div>
             <p className={styles.provenance}>Claim and kill-criterion wording: {provenanceLabel(thesis.agent)}</p>
             <div className={styles.tableScroll}>
@@ -179,8 +179,8 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                       </td>
                       <td>
                         <VerificationChip verification={c.verification} />
-                        {c.verification.awaiting ? <div className={`${styles.attribution} muted`}>Awaiting verification</div> : null}
-                        {c.verification.attribution ? <div className={`${styles.attribution} muted`}>{c.verification.attribution}</div> : null}
+                        {c.verification.awaiting ? <div className={`${styles.attribution} muted`}>{awaitingNote(c.verification)}</div> : null}
+                        {c.verification.level === "official" && c.verification.attribution ? <div className={`${styles.attribution} muted`}>{c.verification.attribution}</div> : null}
                       </td>
                       <td className="muted">{c.evidence}</td>
                     </tr>
@@ -206,7 +206,7 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
                   <div className={styles.killStatus}>
                     <KillVerdictChip verdict={k.verdict} />
                     <VerificationChip verification={k.verification} />
-                    {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>Awaiting verification</span> : null}
+                    {k.verification.awaiting ? <span className={`${styles.attribution} muted`}>{awaitingNote(k.verification)}</span> : null}
                   </div>
                 </li>
               ))}
