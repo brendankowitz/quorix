@@ -327,6 +327,7 @@ public sealed class VerifyClaimsTests
     public enum Loss
     {
         Revoked,
+        RevokedAndGrantedAgain,
         Suspended,
         Banned,
         OwnerBanned,
@@ -371,7 +372,7 @@ public sealed class VerifyClaimsTests
     }
 
     [Fact]
-    public async Task GivenAVerifierPausedWithATaskOpen_WhenItReports_ThenTheReportCounts()
+    public async Task GivenAVerifierPausedAndReinstatedWithATaskOpen_WhenItReports_ThenTheReportCounts()
     {
         // Arrange
         using VerifierScenario s = await VerifierScenario.CreateAsync();
@@ -381,11 +382,103 @@ public sealed class VerifyClaimsTests
 
         // Act
         await s.ReportAsync(paused, s.Claims.Confirming());
+        s.Host.Time.Advance(TimeSpan.FromHours(1));
+        await s.SetRoleAsync(paused, VerifierRoleAction.Reinstate);
         await s.ReportAsync(other, s.Claims.Confirming());
         await s.VerifyAsync();
 
         // Assert
         (await s.CaseAsync()).State.ShouldBe(VerifierCaseState.Agreed);
+    }
+
+    [Fact]
+    public async Task GivenAVerifierLostBeforeItsDeadline_WhenTheJobRunsOnlyAfterIt_ThenOnlyTheOtherTakesANoShow()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId lost, QxId late) = await s.AssignAsync();
+        await s.SetRoleAsync(lost, VerifierRoleAction.Revoke);
+        s.Host.Time.Advance(TimeSpan.FromHours(73));
+
+        // Act
+        await s.VerifyAsync();
+
+        // Assert
+        (await s.CaseAsync()).Tasks.Single(t => t.AgentId == lost).State.ShouldBe(VerifierTaskState.Cancelled);
+        (await s.Host.VerifierRecords.ListMissedAsync(lost, 10, Ct)).ShouldBeEmpty();
+        (await s.Host.VerifierRecords.ListMissedAsync(late, 10, Ct)).ShouldHaveSingleItem();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAVerifierSanctionedForAFalseAttestationAfterItReported_WhenTheJobRuns_ThenItLosesTheRoleForGoodUnlessOverturned(bool overturned)
+    {
+        // Arrange: a sanction that leaves the agent able to write.
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId dishonest, QxId other) = await s.AssignAsync();
+        await s.ReportAsync(dishonest, s.Claims.Confirming());
+        await s.ReportAsync(other, s.Claims.Confirming());
+        NodeRef subject = new(NodeType.Agent, dishonest);
+        EnforcementAction sanction = await s.Host.ApplySanctionAsync(new SanctionDecision(
+            subject, SanctionStep.RateRestriction, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId()], TimeSpan.FromDays(7)));
+        if (overturned)
+        {
+            await s.Host.OverturnAsync(sanction);
+        }
+
+        // Act
+        await s.VerifyAsync();
+        await s.VerifyAsync();
+
+        // Assert
+        (await s.Host.Verifiers.GetRoleAsync(dishonest, Ct)).ShouldNotBeNull().Value.State.ShouldBe(overturned ? VerifierRoleState.Active : VerifierRoleState.Revoked);
+        (await s.VerdictAsync() is not null).ShouldBe(overturned, "its report settles nothing");
+        s.Host.Enforcement.All.Count(a => a.ReasonCode == "verifier_role_revoked" && a.DecidedBy == DecisionMaker.Automated && a.Subject == subject).ShouldBe(overturned ? 0 : 1);
+    }
+
+    // The official verdict is stored, and the run that stored it stops before it closes the verification.
+    [Theory]
+    [InlineData(71, 0)]
+    [InlineData(73, 2)]
+    public async Task GivenAnOfficialVerdictWhoseClosureComesAfterTheDeadline_WhenClosed_ThenOnlyADeadlineBeforeTheVerdictIsANoShow(int verdictAfterHours, int noShows)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId first, QxId second) = await s.AssignAsync();
+        s.Host.Time.Advance(TimeSpan.FromHours(verdictAfterHours));
+        await s.Host.Theses.TryRecordResolutionAsync(s.Claims.Resolution(Verdict.Supported, 71m), Ct);
+        s.Host.Time.Advance(TimeSpan.FromHours(10));
+
+        // Act
+        await s.VerifyAsync();
+
+        // Assert
+        (await s.CaseAsync()).State.ShouldBe(VerifierCaseState.Official);
+        int missed = (await s.Host.VerifierRecords.ListMissedAsync(first, 10, Ct)).Count + (await s.Host.VerifierRecords.ListMissedAsync(second, 10, Ct)).Count;
+        missed.ShouldBe(noShows);
+    }
+
+    [Fact]
+    public async Task GivenAnOwnerWhoPublishesInTheMarketDuringARun_WhenTheNextClaimIsDrawnFor_ThenItsVerifierIsNoLongerDrawn()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 1);
+        (QxId publisher, QxId owner) = await s.Host.SeedAgentAsync();
+        (QxId verifier, _) = await s.VerifierAsync(owner);
+        QxId[] roles = [.. (await s.Host.Verifiers.ListRolesAsync(100, null, Ct)).Items];
+        await using ILifetimeScope scope = s.Host.Root.BeginLifetimeScope();
+        VerifierDraw draw = scope.Resolve<VerifierDraw>();
+        VerifierCase request = VerifierCase.Request(s.Claim.Id, s.Thesis.Ref, s.Host.Time.GetUtcNow());
+
+        // Act
+        IReadOnlyList<(QxId AgentId, QxId OwnerId)> before = await draw.DrawAsync(roles, request, s.Thesis, Ct);
+        await s.PublishAsync(publisher, owner);
+        IReadOnlyList<(QxId AgentId, QxId OwnerId)> after = await draw.DrawAsync(roles, request, s.Thesis, Ct);
+
+        // Assert
+        before.Select(d => d.AgentId).ShouldContain(verifier);
+        after.ShouldBeEmpty("two are needed and one is left");
     }
 
     [Fact]
@@ -680,7 +773,7 @@ public sealed class VerifyClaimsTests
         using VerifierScenario s = await VerifierScenario.CreateAsync(configure: b => b.RegisterInstance(logger).As<ILogger<VerifyClaimsHandler>>());
         (QxId agent, _) = await s.Host.SeedAgentAsync();
         DateTimeOffset now = s.Host.Time.GetUtcNow();
-        VerifierRole role = new(agent, VerifierRoleState.Active, "verifier_role_granted", now, "github:quorix-operator", 1, 1, now, TestHost.RulesVersion);
+        VerifierRole role = new(agent, VerifierRoleState.Active, "verifier_role_granted", now, "github:quorix-operator", 1, 1, now, now, TestHost.RulesVersion);
         NodeRef other = new(NodeType.Agent, TestHost.NewId());
         for (int attempt = 0; attempt < VerifierRoleChanges.MaxIdAttempts; attempt++)
         {
@@ -928,6 +1021,10 @@ public sealed class VerifyClaimsTests
         {
             case Loss.Revoked:
                 await s.SetRoleAsync(agent, VerifierRoleAction.Revoke);
+                break;
+            case Loss.RevokedAndGrantedAgain:
+                await s.SetRoleAsync(agent, VerifierRoleAction.Revoke);
+                await s.SetRoleAsync(agent, VerifierRoleAction.Grant);
                 break;
             case Loss.Suspended:
                 await SanctionAsync(s, agent, SanctionStep.Suspension);

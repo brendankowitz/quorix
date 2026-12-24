@@ -22,7 +22,7 @@ public sealed class VerifierOptionsTests
     {
         Dictionary<string, string> settings = new()
         {
-            ["Verification:VerifierFallbackDays"] = "1",
+            ["Verification:Resolution:VerifierFallbackDays"] = "1",
             ["Verification:TrustedVerifiers:ReportHours"] = "2",
             ["Verification:TrustedVerifiers:MaxOpenTasks"] = "3",
             ["Verification:TrustedVerifiers:OwnerIndependenceDays"] = "4",
@@ -46,7 +46,7 @@ public sealed class VerifierOptionsTests
     }
 
     [Theory]
-    [InlineData("Verification:VerifierFallbackDays", "0")]
+    [InlineData("Verification:Resolution:VerifierFallbackDays", "0")]
     [InlineData("Verification:TrustedVerifiers:ReportHours", "-1")]
     [InlineData("Verification:TrustedVerifiers:Pause:MinAccuracy", "1.1")]
     [InlineData("Verification:TrustedVerifiers:Pause:NoShowLimit", "three")]

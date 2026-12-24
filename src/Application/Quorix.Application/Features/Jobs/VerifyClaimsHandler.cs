@@ -131,7 +131,8 @@ public sealed partial class VerifyClaimsHandler(
 
     // The agents that may be drawn. An operator grants each role by hand, so there are few and all are read; the ledger
     // entry of each one's latest change is written again on the way, for a change that stopped before it. An agent whose
-    // entry cannot be written is not drawn, as the public record does not show its role; the other claims go on.
+    // entry cannot be written is not drawn, as the public record does not show its role; the other claims go on. One
+    // sanctioned for a false attestation since it got the role loses it here, before any of its reports can settle a claim.
     private async Task<IReadOnlyList<QxId>> ReadRolesAsync(CancellationToken cancellationToken)
     {
         List<QxId> active = [];
@@ -152,6 +153,11 @@ public sealed partial class VerifyClaimsHandler(
                     }
 
                     await roles.RecordAsync(role.Value, cancellationToken);
+                    if (role.Value.IsHeld && await roles.IsBarredAsync(agentId, cancellationToken))
+                    {
+                        await roles.TryChangeAsync(role, agentId, VerifierRoleState.Revoked, VerifierReasonCodes.Revoked, null, role.Value.Order, cancellationToken);
+                        continue;
+                    }
                 }
                 catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
                 {
@@ -223,14 +229,14 @@ public sealed partial class VerifyClaimsHandler(
         throw new InvalidOperationException($"The verification of claim {claimId} kept changing while the run moved it on.");
     }
 
-    // The verification as it should stand now: deadlines first, so one missed before the verifier lost its role is still
-    // a no-show; then verifiers lost; then the outcome, or whoever is still needed.
+    // The verification as it should stand now: verifiers lost first, so a loss before the deadline is never a no-show however
+    // late the job runs (nor is a deadline missed shortly before the loss); then deadlines; then the outcome, or whoever is
+    // still needed.
     private async Task<VerifierCase> StepAsync(VerifierCase stored, Thesis thesis, Claim claim, IReadOnlyList<QxId> active, CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
-        VerifierCase verification = stored.Expire(now);
         HashSet<QxId> lost = [];
-        foreach (VerifierTask task in verification.Tasks.Where(t => t.State is VerifierTaskState.Open or VerifierTaskState.Reported))
+        foreach (VerifierTask task in stored.Tasks.Where(t => t.State is VerifierTaskState.Open or VerifierTaskState.Reported))
         {
             if (!await StillVerifiesAsync(task, cancellationToken))
             {
@@ -239,7 +245,7 @@ public sealed partial class VerifyClaimsHandler(
         }
 
         // The array of tasks is compared by reference, so an unchanged one is kept: the row is written only when it changed.
-        verification = lost.Count > 0 ? verification.Cancel(lost.Contains) : verification;
+        VerifierCase verification = stored.Cancel(lost.Contains).Expire(now);
         if (verification.Tasks.SequenceEqual(stored.Tasks))
         {
             verification = stored;
@@ -294,7 +300,7 @@ public sealed partial class VerifyClaimsHandler(
 
     // A paused verifier keeps its task. One whose agent changed owners does not: it was drawn for its owner's independence.
     private async Task<bool> StillVerifiesAsync(VerifierTask task, CancellationToken cancellationToken) =>
-        await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is { Value.IsHeld: true }
+        await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is { Value: var role } && role.Covers(task)
         && await standing.GetAsync(task.AgentId, cancellationToken) is { CanWrite: true, OwnerId: { } owner }
         && owner == task.OwnerId;
 

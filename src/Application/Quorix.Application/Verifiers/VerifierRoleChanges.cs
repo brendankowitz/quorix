@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
+using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -22,6 +23,17 @@ public sealed class VerifierRoleChanges(IVerifierStore verifiers, IEnforcementSt
 {
     /// <summary>IDs tried for one entry before giving up; each is taken by chance once in 4,096 for every other role change of its millisecond.</summary>
     public const int MaxIdAttempts = 8;
+
+    /// <summary>The sanction reason that bars an agent from the role for good (Amendment A1, section 5.4).</summary>
+    public const string FalseAttestation = "false_attestation";
+
+    /// <summary>True when a sanction for a false attestation, not overturned since, bars the agent from the role, whether it is still in force or not.</summary>
+    public async Task<bool> IsBarredAsync(QxId agentId, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agentId), cancellationToken);
+        HashSet<QxId> superseded = [.. history.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
+        return history.Any(a => a.ReasonCode == FalseAttestation && a.Appeal != AppealState.Overturned && !superseded.Contains(a.Id));
+    }
 
     /// <summary>
     /// Stores a change of the role read as <paramref name="current"/> (null when the agent never had one) and its ledger
@@ -54,6 +66,7 @@ public sealed class VerifierRoleChanges(IVerifierStore verifiers, IEnforcementSt
             (current?.Value.Sequence ?? 0) + 1,
             order,
             state == VerifierRoleState.Active || current is null ? at : current.Value.CheckedFrom,
+            current is { Value.IsHeld: true } held ? held.Value.GrantedAt : at,
             rules.CurrentVersion);
         if ((await verifiers.SaveRoleAsync(changed, current?.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
         {
@@ -71,7 +84,7 @@ public sealed class VerifierRoleChanges(IVerifierStore verifiers, IEnforcementSt
     public async Task<bool> TryRememberRevocationAsync(QxId agentId, string changedBy, long order, CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
-        VerifierRole never = new(agentId, VerifierRoleState.Revoked, VerifierReasonCodes.Revoked, now, changedBy, 0, order, now, rules.CurrentVersion);
+        VerifierRole never = new(agentId, VerifierRoleState.Revoked, VerifierReasonCodes.Revoked, now, changedBy, 0, order, now, now, rules.CurrentVersion);
         return (await verifiers.SaveRoleAsync(never, null, cancellationToken)).Status == ConditionalWriteStatus.Updated;
     }
 

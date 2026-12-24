@@ -14,19 +14,20 @@ public sealed class VerifierAgreementTests
 {
     private static readonly DateTimeOffset By = new(2026, 3, 13, 0, 0, 0, TimeSpan.Zero);
 
-    // The tolerance is around the midpoint: half a percent for a price; for a fundamentals value 0.1 percent, and at least
+    // The difference may be the tolerance at the midpoint: half a percent for a price; for a fundamentals value 0.1 percent, and at least
     // one unit, or a hundredth per share.
     [Theory]
-    [InlineData("price", "99.5", "100.5", true)]
-    [InlineData("price", "99.499", "100.501", false)]
-    [InlineData("return", "-0.1005", "-0.0995", true)]
+    [InlineData("price", "99.75", "100.25", true)]
+    [InlineData("price", "99.749", "100.251", false)]
+    [InlineData("return", "-0.10025", "-0.09975", true)]
     [InlineData("return", "-0.0001", "0.0001", false)]
-    [InlineData("revenue", "999000", "1001000", true)]
-    [InlineData("revenue", "998999", "1001001", false)]
-    [InlineData("revenue", "9", "11", true)]
-    [InlineData("eps_diluted", "0.99", "1.01", true)]
-    [InlineData("eps_diluted", "0.98", "1.02", false)]
-    public void GivenTwoValuesForTheDeadline_WhenCompared_ThenEachMustLieWithinTheMetricsToleranceOfTheMidpoint(string metric, string first, string second, bool agree)
+    [InlineData("revenue", "999500", "1000500", true)]
+    [InlineData("revenue", "999499", "1000501", false)]
+    [InlineData("revenue", "9.5", "10.5", true)]
+    [InlineData("revenue", "9", "11", false)]
+    [InlineData("eps_diluted", "0.995", "1.005", true)]
+    [InlineData("eps_diluted", "0.99", "1.01", false)]
+    public void GivenTwoValuesForTheDeadline_WhenCompared_ThenTheyMustLieWithinTheMetricsToleranceOfEachOther(string metric, string first, string second, bool agree)
     {
         VerifierAgreement? agreement = Of(metric, first, second);
 

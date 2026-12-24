@@ -16,8 +16,7 @@ namespace Quorix.Application.Verifiers;
 
 /// <summary>
 /// Draws verifiers for a claim at random, each eligible agent with equal weight (Amendment A1, sections 5.1 and 5.3).
-/// Independence is by owner only: there are no detection clusters yet. One per job run, as it keeps what it learned
-/// about owners for the run.
+/// Independence is by owner only: there are no detection clusters yet. It is read from storage at every draw.
 /// </summary>
 public sealed partial class VerifierDraw(
     IVerifierStore verifiers,
@@ -34,8 +33,6 @@ public sealed partial class VerifierDraw(
     public const int MaxThesesPerOwner = 500;
 
     private const int PageSize = 100;
-
-    private readonly Dictionary<(QxId Owner, string Market), bool> _independent = [];
 
     /// <summary>
     /// One verifier for each of the verification's empty places, or none when there are too few: never some of them.
@@ -145,19 +142,10 @@ public sealed partial class VerifierDraw(
         }
     }
 
-    // Whether no agent the owner holds now has a thesis whose latest version it published in the market recently. An
-    // agent's theses are listed by when each was first published, so a revision can be anywhere in the list.
+    // Whether no agent the owner holds now has a thesis whose latest version it published in the market recently. Read at
+    // every draw, as the owner may have published since the last one. An agent's theses are listed by when each was first
+    // published, so a revision can be anywhere in the list.
     private async Task<bool> IsIndependentAsync(QxId ownerId, string market, CancellationToken cancellationToken)
-    {
-        if (_independent.TryGetValue((ownerId, market), out bool known))
-        {
-            return known;
-        }
-
-        return _independent[(ownerId, market)] = await ReadIndependentAsync(ownerId, market, cancellationToken);
-    }
-
-    private async Task<bool> ReadIndependentAsync(QxId ownerId, string market, CancellationToken cancellationToken)
     {
         DateTimeOffset since = timeProvider.GetUtcNow().AddDays(-options.OwnerIndependenceDays);
         int read = 0;

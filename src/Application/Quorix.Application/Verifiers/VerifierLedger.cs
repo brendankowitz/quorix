@@ -115,7 +115,8 @@ public sealed partial class VerifierLedger(
 
             if (verification.State != VerifierCaseState.Official)
             {
-                verification = verification.Expire(timeProvider.GetUtcNow()).Settle(VerifierCaseState.Official, timeProvider.GetUtcNow());
+                // As of the verdict: this can run again long after it, and a task it ended is no no-show.
+                verification = verification.Expire(verdict.ResolvedAt).Settle(VerifierCaseState.Official, timeProvider.GetUtcNow());
                 if ((await verifiers.SaveCaseAsync(verification, version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
                 {
                     continue;

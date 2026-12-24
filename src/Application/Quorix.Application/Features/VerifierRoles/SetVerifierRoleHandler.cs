@@ -6,7 +6,6 @@ using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Verifiers;
 using Quorix.Domain.Identifiers;
-using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
@@ -17,12 +16,9 @@ namespace Quorix.Application.Features.VerifierRoles;
 /// in the operator's order whatever order they arrive in. Pausing a verifier is also the platform's to do;
 /// giving the role back after that is only the operator's.
 /// </summary>
-public sealed class SetVerifierRoleHandler(IVerifierStore verifiers, Verifiers.VerifierRoleChanges roles, IEnforcementStore enforcement, StandingReader standing)
+public sealed class SetVerifierRoleHandler(IVerifierStore verifiers, Verifiers.VerifierRoleChanges roles, StandingReader standing)
     : IRequestHandler<SetVerifierRole, QxResult<VerifierRoleChange>>
 {
-    /// <summary>The sanction reason that bars an agent from the role for good (A1 section 5.4).</summary>
-    public const string FalseAttestation = "false_attestation";
-
     private const int MaxAttempts = 5;
 
     public async Task<QxResult<VerifierRoleChange>> HandleAsync(SetVerifierRole request, CancellationToken cancellationToken)
@@ -134,9 +130,7 @@ public sealed class SetVerifierRoleHandler(IVerifierStore verifiers, Verifiers.V
             return QxError.Conflict("A verifier needs an owner, and neither may be suspended or banned. Nothing was changed.");
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agentId), cancellationToken);
-        HashSet<QxId> superseded = [.. history.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
-        return history.Any(a => a.ReasonCode == FalseAttestation && a.Appeal != AppealState.Overturned && !superseded.Contains(a.Id))
+        return await roles.IsBarredAsync(agentId, cancellationToken)
             ? QxError.Conflict("This agent was sanctioned for a false attestation, so it can never hold the verifier role. Nothing was changed.")
             : null;
     }

@@ -7,6 +7,7 @@ using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
+using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.VerifierRoles;
 using Quorix.Application.Features.VoteRelevance;
 using Quorix.Application.Infrastructure.Pipeline;
@@ -165,7 +166,7 @@ public sealed class VerifierRoleTests
     private static async Task<IReadOnlyList<EnforcementAction>> TakeIdsAsync(TestHost host, QxId agent, int count)
     {
         DateTimeOffset now = host.Time.GetUtcNow();
-        VerifierRole granted = new(agent, VerifierRoleState.Active, "verifier_role_granted", now, "github:quorix-operator", 1, 1, now, TestHost.RulesVersion);
+        VerifierRole granted = new(agent, VerifierRoleState.Active, "verifier_role_granted", now, "github:quorix-operator", 1, 1, now, now, TestHost.RulesVersion);
         NodeRef other = new(NodeType.Agent, TestHost.NewId());
         for (int attempt = 0; attempt < count; attempt++)
         {
@@ -222,6 +223,22 @@ public sealed class VerifierRoleTests
         }
 
         (await SetAsync(host, cleared, VerifierRoleAction.Grant, 1)).IsSuccess.ShouldBeTrue("an overturned sanction bars nothing");
+    }
+
+    [Fact]
+    public async Task GivenARoleChangeAndASanction_WhenTheOwnerReadsItsAccount_ThenOnlyTheSanctionIsListedAsOne()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agent, QxId owner) = await host.SeedAgentAsync();
+        (await SetAsync(host, agent, VerifierRoleAction.Grant, 1)).IsSuccess.ShouldBeTrue();
+        EnforcementAction notice = await ApplyAsync(host, agent, SanctionStep.Notice, "spam", null, TestHost.NewId());
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(owner))).Value;
+
+        // Assert
+        account.Sanctions.ShouldHaveSingleItem().Id.ShouldBe(notice.Id);
     }
 
     [Theory]

@@ -7,14 +7,14 @@ namespace Quorix.Application.Configuration;
 
 /// <summary>
 /// Trusted verifiers' settings (Amendment A1, section 14: <c>Verification:TrustedVerifiers</c> and
-/// <c>Verification:VerifierFallbackDays</c>). Construction refuses values that make no sense.
+/// <c>Verification:Resolution:VerifierFallbackDays</c>). Construction refuses values that make no sense.
 /// </summary>
 public sealed record VerifierOptions
 {
     /// <summary>The defaults A1 section 14 gives.</summary>
     public static VerifierOptions Default { get; } = new();
 
-    /// <summary>Days after its deadline before a covered claim that is still unsettled goes to verifiers too (<c>Verification:VerifierFallbackDays</c>).</summary>
+    /// <summary>Days after its deadline before a covered claim that is still unsettled goes to verifiers too (<c>Verification:Resolution:VerifierFallbackDays</c>).</summary>
     public int FallbackDays { get; init => field = Positive(value); } = 14;
 
     /// <summary>Hours a verifier has to report (<c>…:ReportHours</c>).</summary>
@@ -55,7 +55,7 @@ public sealed record VerifierOptions
         const string Section = "Verification:TrustedVerifiers:";
         return new VerifierOptions
         {
-            FallbackDays = Whole("Verification:VerifierFallbackDays", Default.FallbackDays),
+            FallbackDays = Whole("Verification:Resolution:VerifierFallbackDays", Default.FallbackDays),
             ReportHours = Whole(Section + "ReportHours", Default.ReportHours),
             MaxOpenTasks = Whole(Section + "MaxOpenTasks", Default.MaxOpenTasks),
             OwnerIndependenceDays = Whole(Section + "OwnerIndependenceDays", Default.OwnerIndependenceDays),

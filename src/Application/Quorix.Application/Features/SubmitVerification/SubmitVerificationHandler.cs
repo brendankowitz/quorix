@@ -99,7 +99,7 @@ public sealed class SubmitVerificationHandler(
             || (task.Report is null
                 && (task.State == VerifierTaskState.Cancelled
                     || task.OwnerId != ownerId
-                    || await verifiers.GetRoleAsync(request.AgentId, cancellationToken) is not { Value.IsHeld: true })))
+                    || await verifiers.GetRoleAsync(request.AgentId, cancellationToken) is not { Value: var role } || !role.Covers(task))))
         {
             return (null, Fail(NotAssigned));
         }

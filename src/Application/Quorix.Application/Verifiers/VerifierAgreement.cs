@@ -17,8 +17,9 @@ public sealed record VerifierAgreement(Verdict Verdict, MetricValue? Observed, D
 {
     /// <summary>
     /// What the two reports establish together, or null when they disagree: the verdicts must match, prices and amounts must be in one currency and, for a claim tested at its
-    /// deadline, each value must lie within the metric's tolerance of their midpoint. A touch claim is decided by the
-    /// range each report was checked against when it was sent, so its values are not compared.
+    /// deadline, the two values must lie within the metric's tolerance of each other. A touch claim is decided by the
+    /// range each report was checked against when it was sent: any interval that reached the level will do, so two sound reports can
+    /// name different prices, and their values are not compared.
     /// </summary>
     /// <exception cref="InvalidDataException">A report has lost the value or the unit that decides it.</exception>
     public static VerifierAgreement? Of(AttestedReport first, AttestedReport second, Claim claim, AttestationOptions options)
@@ -46,7 +47,7 @@ public sealed record VerifierAgreement(Verdict Verdict, MetricValue? Observed, D
             // Halved to even in decimal, so a sum past the range of micro-units cannot overflow.
             midpoint = new MetricValue((long)Math.Round(((decimal)a.Micros + b.Micros) / 2, MidpointRounding.ToEven));
             decimal middle = midpoint.Value.ToDecimal();
-            if (Math.Abs(a.ToDecimal() - b.ToDecimal()) / 2 > AttestationRules.Tolerance(claim, middle, options))
+            if (Math.Abs(a.ToDecimal() - b.ToDecimal()) > AttestationRules.Tolerance(claim, middle, options))
             {
                 return null;
             }
