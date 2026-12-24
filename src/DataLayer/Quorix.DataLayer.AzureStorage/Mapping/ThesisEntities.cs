@@ -142,7 +142,11 @@ internal static class ThesisEntities
         new(Values.Id(e, "c"), Values.Enum<ClaimCheckResult>(e, "r"), Values.Time(e, "t"), Values.OptionalString(e, "s"));
 
     public static TableEntity Verdict(ClaimResolution r) =>
-        new TableEntity(StorageKeys.ObjectPartition(r.Thesis.Id), StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))
+        new TableEntity(
+            StorageKeys.ObjectPartition(r.Thesis.Id),
+            r.Verification.Level == VerificationLevel.Verified
+                ? StorageKeys.VerifiedVerdictRow(r.Thesis.Version, r.ClaimId)
+                : StorageKeys.VerdictRow(r.Thesis.Version, r.ClaimId))
         {
             ["c"] = r.ClaimId.ToString(),
             ["vd"] = (int)r.Verdict,
@@ -167,8 +171,8 @@ internal static class ThesisEntities
         Values.OptionalLong(e, "ob") is { } observed ? new MetricValue(observed) : null,
         Verification(e));
 
-    // A1 section 9 lists these properties on the claim row; they are kept on the verdict row instead, because today
-    // only an official result is recorded and it is the verdict: one insert-only row holds both, written atomically.
+    // A1 section 9 lists these properties on the claim row; they are kept on the verdict row instead: one
+    // insert-only row holds the verdict and how it was reached, written atomically.
     private static ClaimVerification Verification(TableEntity e)
     {
         try

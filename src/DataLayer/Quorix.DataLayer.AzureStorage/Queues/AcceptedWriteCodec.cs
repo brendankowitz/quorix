@@ -10,7 +10,7 @@ namespace Quorix.DataLayer.AzureStorage.Queues;
 /// <summary>
 /// <see cref="AcceptedWrite"/> as <c>{"n":"th_…","v":1,"h":"…","a":ticks}</c>; <c>v</c> is omitted for
 /// unversioned nodes and <c>a</c> is UTC ticks. <c>q</c> holds a quarantine, and <c>t</c> the agent (<c>g</c>) and entry
-/// (<c>e</c>) of a write to a claim's attestations.
+/// (<c>e</c>) of a write to a claim's attestations or verification.
 /// </summary>
 public sealed class AcceptedWriteCodec : IQueueMessageCodec<AcceptedWrite>
 {

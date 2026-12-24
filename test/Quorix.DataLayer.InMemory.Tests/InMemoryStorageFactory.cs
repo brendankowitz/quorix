@@ -67,6 +67,8 @@ public sealed class InMemoryStorageFactory : IStorageFactory
             LearningEvidence = new InMemoryLearningEvidenceStore(db),
             Attestations = new InMemoryAttestationStore(db),
             AttestationAccuracy = new InMemoryAttestationAccuracyStore(db),
+            Verifiers = new InMemoryVerifierStore(db),
+            VerifierRecords = new InMemoryVerifierRecordStore(db),
             Maintenance = new InMemoryMaintenanceStore(db),
             Accepted = new InMemoryAcceptedQueue(clock, MaxDequeueCount),
             Visibility = new InMemoryVisibilityQueue(clock, MaxDequeueCount),

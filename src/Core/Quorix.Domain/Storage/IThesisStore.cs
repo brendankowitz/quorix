@@ -171,7 +171,10 @@ public interface IThesisStore
 
     /// <summary>
     /// Records a final verdict for a claim. Insert-if-absent: returns true when recorded now, false
-    /// when the claim already has a verdict (which is kept). Pending verdicts are not recorded.
+    /// when the claim already has one (which is kept). Pending verdicts are not recorded. A verdict of trusted verifiers
+    /// (<see cref="VerificationLevel.Verified"/>) is kept apart from the official one: each is recorded once, in either
+    /// order, and every read returns the official one when there is one. Only an official verdict on a kill criterion
+    /// makes a retrospective owed, because an obligation cannot be taken back if an official result later disagrees.
     /// </summary>
     /// <exception cref="ArgumentException">The verdict is <see cref="Verdict.Pending"/>.</exception>
     Task<bool> TryRecordResolutionAsync(ClaimResolution resolution, CancellationToken cancellationToken);
@@ -186,6 +189,12 @@ public interface IThesisStore
 
     /// <summary>Verdicts recorded for a thesis version's claims (at most eight, so not paged).</summary>
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The verdicts a thesis version's claims had at <paramref name="at"/>. A claim whose official verdict came later shows the
+    /// trusted verifiers' if they had settled it by then.
+    /// </summary>
+    Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsOfAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken);
 
     /// <summary>
     /// The verdict recorded for one claim of a thesis version, or null. Unlike <see cref="GetResolutionsAsync"/>, it does not

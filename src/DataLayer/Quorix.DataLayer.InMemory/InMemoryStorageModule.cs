@@ -65,6 +65,8 @@ public sealed class InMemoryStorageModule : Module
         builder.RegisterType<InMemoryLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryAttestationStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.RegisterType<InMemoryAttestationAccuracyStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryVerifierStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
+        builder.RegisterType<InMemoryVerifierRecordStore>().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.Register(c => new InMemoryAcceptedQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance().PreserveExistingDefaults();
         builder.Register(c => new InMemoryVisibilityQueue(c.Resolve<TimeProvider>())).AsSelf().AsImplementedInterfaces().SingleInstance();
     }

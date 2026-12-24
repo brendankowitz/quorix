@@ -18,7 +18,7 @@ namespace Quorix.Domain.Storage;
 /// <param name="OwnerId">The owner of the version's author.</param>
 /// <param name="Side">The version's direction.</param>
 /// <param name="ExpiresAt">When the version expires.</param>
-/// <param name="Killed">True when a kill criterion of the version has a supported verdict; once true it stays.</param>
+/// <param name="Killed">True when a kill criterion of the version has a supported official verdict; once true it stays, so a trusted verifiers' one, which an official one can replace, is left out.</param>
 /// <param name="Hidden">True when the author may not be shown (banned, owner banned, unclaimed or missing).</param>
 /// <param name="Generation">The author's visibility generation the hidden decision was read at.</param>
 public sealed record DirectionEntry(

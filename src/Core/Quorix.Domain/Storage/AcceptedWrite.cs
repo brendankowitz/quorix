@@ -18,6 +18,6 @@ public sealed record AcceptedWrite(NodeRef Node, int? Version, ContentHash Hash,
     /// </summary>
     public AcceptedQuarantine? Quarantine { get; init; }
 
-    /// <summary>For a write to a claim's attestations: the record it stores under <see cref="Node"/>, the claim. Null for every other write.</summary>
+    /// <summary>For a write to a claim's attestations or verification: the record it stores under <see cref="Node"/>, the claim. Null for every other write.</summary>
     public AcceptedAttestation? Attestation { get; init; }
 }

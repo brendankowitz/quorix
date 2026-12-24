@@ -296,6 +296,87 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         (await Store.GetResolutionAsync(new VersionRef(thesis.Id, 2), supported.ClaimId, Ct)).ShouldBeNull("another version has its own verdicts");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAVerifiedAndAnOfficialVerdict_WhenRecordedInEitherOrder_ThenEveryReadReturnsTheOfficialOne(bool verifiedFirst)
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimResolution verified = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Rejected, Samples.Now.AddDays(5), null, MetricValue.FromDecimal(58m), ClaimVerification.ByTrustedVerifiers(Samples.Now));
+        ClaimResolution official = verified with { Verdict = Verdict.Supported, Observed = MetricValue.FromDecimal(73m), Verification = ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now) };
+        ClaimResolution elsewhere = verified with { ClaimId = thesis.Claims[1].Id };
+        await Store.TryRecordResolutionAsync(elsewhere, Ct);
+
+        // Act
+        foreach (ClaimResolution verdict in verifiedFirst ? new[] { verified, official } : [official, verified])
+        {
+            (await Store.TryRecordResolutionAsync(verdict, Ct)).ShouldBeTrue("each level keeps its own verdict");
+            (await Store.TryRecordResolutionAsync(verdict, Ct)).ShouldBeFalse();
+        }
+
+        // Assert
+        ClaimResolution[] expected = [.. new[] { official, elsewhere }.OrderBy(r => r.ClaimId)];
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).OrderBy(r => r.ClaimId).ShouldBe(expected);
+        (await Store.GetResolutionsFromAsync(thesis.Id, 1, Ct)).Select(l => l.Item).OrderBy(r => r.ClaimId).ShouldBe(expected);
+        (await Store.GetResolutionAsync(thesis.Ref, official.ClaimId, Ct)).ShouldBe(official);
+        (await Store.GetResolutionAsync(thesis.Ref, elsewhere.ClaimId, Ct)).ShouldBe(elsewhere, "the verifiers' verdict where no official one is stored");
+    }
+
+    [Fact]
+    public async Task GivenAnOfficialVerdictThatReplacedTheVerifiers_WhenReadAsOfAnEarlierTime_ThenTheVerdictOfThatTimeIsReturned()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset monday = Samples.Now.AddDays(5), friday = monday.AddDays(4);
+        ClaimResolution verified = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, monday, null, null, ClaimVerification.ByTrustedVerifiers(Samples.Now));
+        ClaimResolution official = verified with { Verdict = Verdict.Rejected, ResolvedAt = friday, Verification = ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now) };
+        await Store.TryRecordResolutionAsync(verified, Ct);
+        await Store.TryRecordResolutionAsync(official, Ct);
+
+        // Act and assert
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, monday.AddTicks(-1), Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, friday.AddTicks(-1), Ct)).ShouldBe([verified]);
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, friday, Ct)).ShouldBe([official]);
+    }
+
+    [Fact]
+    public async Task GivenAnUnscoredFinalVerdictBesideTheVerifiers_WhenTheClaimIsRead_ThenEveryReadReturnsTheVerifiers()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimResolution verified = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Rejected, Samples.Now, null, null, ClaimVerification.ByTrustedVerifiers(Samples.Now));
+        await Store.TryRecordResolutionAsync(verified with { Verdict = Verdict.Inconclusive, Verification = ClaimVerification.Unverified }, Ct);
+        await Store.TryRecordResolutionAsync(verified, Ct);
+
+        // Act and assert
+        (await Store.GetResolutionAsync(thesis.Ref, verified.ClaimId, Ct)).ShouldBe(verified);
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBe([verified]);
+    }
+
+    [Fact]
+    public async Task GivenAKillCriterionVerifiersFoundMet_WhenRecorded_ThenOnlyAnOfficialVerdictMakesARetrospectiveOwed()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset at = Samples.Now.AddDays(4);
+        ClaimResolution verified = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, at, null, null, ClaimVerification.ByTrustedVerifiers(at));
+
+        // Act
+        await Store.TryRecordResolutionAsync(verified, Ct);
+        RetrospectiveDue? afterVerified = await Store.GetAwaitingRetrospectiveAsync(thesis.Ref, at, Ct);
+        await Store.TryRecordResolutionAsync(verified with { Verification = ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", at) }, Ct);
+        RetrospectiveDue? afterOfficial = await Store.GetAwaitingRetrospectiveAsync(thesis.Ref, at, Ct);
+
+        // Assert
+        afterVerified.ShouldBeNull();
+        afterOfficial.ShouldNotBeNull().Trigger.ShouldBe(RetroTrigger.KillCriterionMet);
+    }
+
     [Fact]
     public async Task GivenAChosenVerdict_WhenAnotherIsChosen_ThenTheFirstIsKeptAndIsNotTheClaimsVerdict()
     {

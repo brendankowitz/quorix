@@ -131,6 +131,29 @@ public abstract class ScheduleStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Fact]
+    public async Task GivenAnActionWhoseIdAnothersHolds_WhenAppendedAndThenTwiceUnderItsNextId_ThenTheRefusalStoresNothingAndItIsListedOnce()
+    {
+        // Arrange
+        NodeRef subject = new(NodeType.Agent, Samples.NewId());
+        EnforcementAction holder = Samples.Enforcement(new NodeRef(NodeType.Agent, Samples.NewId()));
+        await Storage.Enforcement.AppendAsync(holder, Ct);
+        EnforcementAction next = Samples.Enforcement(subject);
+
+        // Act: a run and its repeat, each trying the taken ID first.
+        List<WriteOutcome> outcomes = [];
+        for (int run = 0; run < 2; run++)
+        {
+            outcomes.Add(await Storage.Enforcement.AppendAsync(next with { Id = holder.Id }, Ct));
+            outcomes.Add(await Storage.Enforcement.AppendAsync(next, Ct));
+        }
+
+        // Assert
+        outcomes.ShouldBe([WriteOutcome.Conflict, WriteOutcome.Created, WriteOutcome.Conflict, WriteOutcome.AlreadyExists]);
+        (await Storage.Enforcement.ListAsync(subject, 10, null, Ct)).Items.ShouldHaveSingleItem().Id.ShouldBe(next.Id);
+        (await Storage.Enforcement.ListAsync(holder.Subject, 10, null, Ct)).Items.ShouldHaveSingleItem().ReasonCode.ShouldBe(holder.ReasonCode);
+    }
+
+    [Fact]
     public async Task GivenEnforcementActions_WhenAppendedReplayedAndChanged_ThenTheyListNewestFirstAndChangesAreRefused()
     {
         // Arrange

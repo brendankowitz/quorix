@@ -124,6 +124,17 @@ public sealed partial class PublicTheses(
     }
 
     /// <summary>
+    /// The verdicts a version's claims had at <paramref name="at"/>. Read apart from <see cref="ResolutionsAsync(VersionRef, CancellationToken)"/>
+    /// only when one was decided since, because an official verdict may have replaced the trusted verifiers' of that time.
+    /// </summary>
+    public async Task<IReadOnlyList<ClaimResolution>> ResolutionsAsOfAsync(Thesis version, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+        IReadOnlyList<ClaimResolution> now = await ResolutionsAsync(version, cancellationToken);
+        return now.All(v => v.ResolvedAt <= at) ? now : await theses.GetResolutionsAsOfAsync(version.Ref, at, cancellationToken);
+    }
+
+    /// <summary>
     /// The verdicts recorded on the latest <see cref="MaxHistoryVersions"/> versions of the thesis, with
     /// their claims, in version order. A revision keeps its earlier versions' verdicts (INV-6); the market map's
     /// recently resolved list reads this (track records come from the maintained tallies,

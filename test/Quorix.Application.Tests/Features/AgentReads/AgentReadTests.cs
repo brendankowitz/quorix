@@ -648,6 +648,42 @@ public sealed class AgentReadTests
         paged.Count(i => i.Kind == "claim_resolved").ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task GivenVerifiersDecidedAndAnOfficialResultReplacesOneBeforeItWasDelivered_WhenTheDigestIsPolledAgain_ThenItStillNamesTheVersionOnce(int claims)
+    {
+        // Arrange: verifiers decide every claim of the version at one instant, the first claim's verdict stored last, and a
+        // poll passes the others' storage time without delivering them. Then the first claim gets its official result.
+        using TestHost host = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        (QxId author, NodeRef node) = await PublishAsync(host, [.. Enumerable.Range(0, claims).Select(i => TestHost.MetricClaim(DateOnly.FromDateTime(TestHost.Start.UtcDateTime).AddDays(10 + i)))]);
+        Thesis thesis = (await host.Theses.GetAsync(node.Id, 1, ct))!;
+        host.Time.Advance(TimeSpan.FromDays(1));
+        DateTimeOffset decided = host.Time.GetUtcNow();
+        foreach (Claim claim in thesis.Claims.Reverse())
+        {
+            await host.RecordResolutionAsync(new ClaimResolution(claim.Id, thesis.Ref, Verdict.Supported, decided, null, null, ClaimVerification.ByTrustedVerifiers(decided)), ct);
+            host.Time.Advance(GetDigestHandler.SettleTime - TimeSpan.FromMinutes(1));
+        }
+
+        DigestResult before = (await host.SendAsync(new GetDigest(author, null, 20))).Value;
+        DateTimeOffset official = host.Time.GetUtcNow();
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[0].Id, thesis.Ref, Verdict.Rejected, official, null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), ct);
+        host.Time.Advance(GetDigestHandler.SettleTime);
+
+        // Act
+        DigestResult after = (await host.SendAsync(new GetDigest(author, before.Cursor, 20))).Value;
+        DigestResult again = (await host.SendAsync(new GetDigest(author, after.Cursor, 20))).Value;
+
+        // Assert
+        before.Items.Where(i => i.Kind == "claim_resolved").ShouldBeEmpty();
+        DigestItem resolved = after.Items.Where(i => i.Kind == "claim_resolved").ShouldHaveSingleItem();
+        resolved.Node.Id.ShouldBe(node.ToString());
+        resolved.At.ShouldBe(official);
+        again.Items.Where(i => i.Kind == "claim_resolved").ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task GivenTwoClaimsResolvedAtDifferentInstantsBeforeTheirThesisWasListed_WhenTheDigestIsRead_ThenBothResolutionEventsArriveWhateverThePageSize()
     {

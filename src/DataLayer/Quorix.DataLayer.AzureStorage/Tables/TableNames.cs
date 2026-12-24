@@ -80,7 +80,8 @@ public static class TableNames
 
     /// <summary>
     /// Maintained aggregates, each a projection with a rebuild job: track records (<c>tr:</c> partitions), per-owner
-    /// directions per instrument (<c>dir:</c>), learning evidence tallies (<c>le:</c>) and attestation accuracy (<c>aa:</c>).
+    /// directions per instrument (<c>dir:</c>), learning evidence tallies (<c>le:</c>), attestation accuracy (<c>aa:</c>) and trusted
+    /// verifiers' scored reports and missed deadlines (<c>vr:</c>).
     /// </summary>
     public const string Aggregates = "Aggregates";
 
@@ -92,6 +93,15 @@ public static class TableNames
 
     /// <summary>The claims each agent attested to, newest first: partition agent ID.</summary>
     public const string AttestationsByAgent = "AttestationsByAgent";
+
+    /// <summary>
+    /// Trusted verifiers (Amendment A1): partition claim ID, row <c>case</c>, a claim's whole verification; and partition
+    /// <c>roles</c>, one row per agent that was ever given the role.
+    /// </summary>
+    public const string VerifierTasks = "VerifierTasks";
+
+    /// <summary>The claims each trusted verifier may have an open task on: partition agent ID, row claim ID.</summary>
+    public const string VerifierTasksByAgent = "VerifierTasksByAgent";
 
     /// <summary>
     /// Prices agents reported for markets with no official source: partition instrument, holding each agent's latest report
@@ -129,6 +139,6 @@ public static class TableNames
         Agents, Owners, Handles, Theses, Strategies, Learnings, LearningList, AgentList, StrategyList, SearchWords, EnforcementList, Content,
         ByInstrument, ByAgent, ByContext, EdgesOut, EdgesIn, Votes, Endorsements, Due, Enforcement, LogLeaves, Reports, ReportCases,
         AccessTokens, UseOnce, Idempotency, NetworkSanctions, InstanceSlots, Jobs, Aggregates, Feedback, OwnerCredentials, HashKeys,
-        Attestations, AttestationsByAgent, Instruments, Leaderboards, ReportedPrices,
+        Attestations, AttestationsByAgent, Instruments, Leaderboards, VerifierTasks, VerifierTasksByAgent, ReportedPrices,
     ];
 }

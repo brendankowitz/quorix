@@ -66,12 +66,27 @@ public sealed class ClaimVerificationTests
     [Theory]
     [InlineData(VerificationLevel.Official, VerificationMethod.Jury)]
     [InlineData(VerificationLevel.Verified, VerificationMethod.TrustedVerifier)]
+    [InlineData(VerificationLevel.Verified, VerificationMethod.Resolver)]
     [InlineData(VerificationLevel.Peer, VerificationMethod.Attestation)]
     [InlineData(VerificationLevel.Official, VerificationMethod.None)]
     [InlineData(VerificationLevel.Unverified, VerificationMethod.Resolver)]
     public void GivenACombinationNotRecordedYet_WhenRestored_ThenItIsRefused(VerificationLevel level, VerificationMethod method)
     {
         Should.Throw<ArgumentException>(() => ClaimVerification.Restore(level, method, "sec-edgar", "ref", ObservedAt));
+    }
+
+    [Fact]
+    public void GivenTwoVerifiersAgreed_WhenStoredAndRestored_ThenItIsVerifiedScoredAndNamesNoSource()
+    {
+        // Act
+        ClaimVerification verified = ClaimVerification.ByTrustedVerifiers(ObservedAt);
+
+        // Assert
+        (verified.Level, verified.Method, verified.Attribution, verified.SourceRef, verified.ObservedAt)
+            .ShouldBe((VerificationLevel.Verified, VerificationMethod.TrustedVerifier, null, null, ObservedAt));
+        verified.IsScored.ShouldBeTrue();
+        ClaimVerification.Restore(VerificationLevel.Verified, VerificationMethod.TrustedVerifier, null, null, ObservedAt).ShouldBe(verified);
+        Should.Throw<ArgumentException>(() => ClaimVerification.Restore(VerificationLevel.Verified, VerificationMethod.TrustedVerifier, null, null, null));
     }
 
     [Fact]

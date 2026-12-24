@@ -150,6 +150,7 @@ public abstract class AcceptedQueueContract(IStorageFactory factory) : StorageCo
     [InlineData(AcceptedAttestation.ReportEntry)]
     [InlineData(3)]
     [InlineData(AcceptedAttestation.WithdrawalEntry)]
+    [InlineData(AcceptedAttestation.VerificationEntry)]
     public async Task GivenAWriteToAClaimsAttestations_WhenEnqueuedAndReceived_ThenItsAgentAndEntryRoundTrip(int entry)
     {
         // Arrange

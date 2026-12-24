@@ -69,6 +69,8 @@ public sealed class AzureStorageModule(AzureStorageOptions options) : Module
         builder.RegisterType<AzureLearningEvidenceStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAttestationStore>().AsImplementedInterfaces().SingleInstance();
         builder.RegisterType<AzureAttestationAccuracyStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureVerifierStore>().AsImplementedInterfaces().SingleInstance();
+        builder.RegisterType<AzureVerifierRecordStore>().AsImplementedInterfaces().SingleInstance();
 
         builder.Register(c => new AzureTransparencyLog(
                 c.Resolve<AzureStorageClients>().Blobs.GetBlobContainerClient(_options.TransparencyLogContainer),

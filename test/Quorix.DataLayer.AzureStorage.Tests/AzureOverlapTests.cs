@@ -117,7 +117,7 @@ public sealed class AzureOverlapTests(AzuriteFixture fixture)
     }
 
     [Theory]
-    [InlineData("e", -2)]
+    [InlineData("e", -3)]
     [InlineData("e", 4)]
     [InlineData("e", int.MaxValue)]
     [InlineData("e", "1")]

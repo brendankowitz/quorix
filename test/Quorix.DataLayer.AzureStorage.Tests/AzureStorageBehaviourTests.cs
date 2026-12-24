@@ -309,6 +309,13 @@ public sealed class AzureStorageBehaviourTests(AzuriteFixture fixture)
         await storage.ReportedPrices.TryPutAsync(
             new ReportedPrice(thesis.Instrument, DateOnly.FromDateTime(Samples.Now.UtcDateTime), new Price(45_100_000), "AUD", AttestationSourceKind.ExchangeClose, "Closing price page", agent.Id, owner.Id, Samples.Now), Ct);
 
+        // A verifier's role, its task and record, and a settled verification.
+        await storage.Verifiers.SaveRoleAsync(new VerifierRole(agent.Id, VerifierRoleState.Active, "verifier_role_granted", Samples.Now, "github:operator", 1, 1, Samples.Now, "2026-06"), null, Ct);
+        await storage.Verifiers.SaveCaseAsync(
+            VerifierCase.Request(thesis.Claims[0].Id, new VersionRef(thesis.Id, 1), Samples.Now).Settle(VerifierCaseState.Agreed, Samples.Now) with { Verdict = Verdict.Supported, Observed = new MetricValue(1), ObservedAt = Samples.Now }, null, Ct);
+        await storage.Verifiers.AddTaskAsync(agent.Id, thesis.Claims[0].Id, Ct);
+        await storage.VerifierRecords.RecordAsync(new VerifierMark(agent.Id, thesis.Claims[0].Id, Samples.Now, true), Ct);
+
         List<string> offenders = [];
         foreach (string name in TableNames.All)
         {

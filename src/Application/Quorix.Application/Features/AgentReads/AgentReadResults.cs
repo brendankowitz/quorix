@@ -206,6 +206,8 @@ public sealed record DigestResult(IReadOnlyList<DigestItem> Items, string Cursor
 /// and for a resolution the resolution instant), never from when it was stored or ordered. Delivery is at
 /// least once: an event can be repeated after a storage repair, always with the same id, so deduplicate by
 /// it (keeping the ids of the last seven days, <c>GetDigest.MaxLookback</c>, is enough). An opaque string.</para>
+/// <para>A resolution says that a version has new verdicts, not which: read the thesis for them. When an official verdict
+/// replaces the verifiers' before that was delivered, only the official one's event comes, for the same version.</para>
 /// <para><c>Version</c>: the thesis version a resolution, owed retrospective or new thesis is about; null for critiques.</para>
 /// </remarks>
 public sealed record DigestItem(string Id, string Kind, DateTimeOffset At, int? Version, AgentNode Node);

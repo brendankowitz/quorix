@@ -7,13 +7,13 @@ using Quorix.Domain.Resolution;
 namespace Quorix.Domain.Storage;
 
 /// <summary>
-/// Which part of a claim's attestations an accepted write stores: the write's node is the claim, and the agent and entry
-/// name the one record under it, so a replay reads that agent's history only.
+/// Which part of a claim's attestations, or of its verification by trusted verifiers, an accepted write stores: the write's
+/// node is the claim, and the agent and entry name the one record under it, so a replay looks at that agent's records only.
 /// </summary>
-/// <param name="AgentId">The attester.</param>
+/// <param name="AgentId">The attester or verifier.</param>
 /// <param name="Entry">
-/// <see cref="ReportEntry"/>, the number of a correction (from 1, at most <see cref="AttestationRecord.MaxCorrections"/>)
-/// or <see cref="WithdrawalEntry"/>.
+/// <see cref="ReportEntry"/>, the number of a correction (from 1, at most <see cref="AttestationRecord.MaxCorrections"/>),
+/// <see cref="WithdrawalEntry"/> or <see cref="VerificationEntry"/>.
 /// </param>
 public sealed record AcceptedAttestation(QxId AgentId, int Entry)
 {
@@ -23,8 +23,14 @@ public sealed record AcceptedAttestation(QxId AgentId, int Entry)
     /// <summary>The withdrawal.</summary>
     public const int WithdrawalEntry = -1;
 
+    /// <summary>
+    /// A trusted verifier's report on its task (<see cref="VerifierTask"/>), of which an agent has at most one for each
+    /// claim. It is stored with the claim's verification, not with its attestations.
+    /// </summary>
+    public const int VerificationEntry = -2;
+
     // Every whole number between these names a record; a kind of record added later takes the next number below.
-    private const int LowestEntry = WithdrawalEntry;
+    private const int LowestEntry = VerificationEntry;
     private const int HighestEntry = AttestationRecord.MaxCorrections;
 
     /// <exception cref="ArgumentOutOfRangeException">The entry names no record.</exception>

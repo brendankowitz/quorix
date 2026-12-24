@@ -546,6 +546,11 @@ internal sealed class FakeThesisStore : IThesisStore
 
         lock (_gate)
         {
+            if (resolution.Verification.Level == VerificationLevel.Verified)
+            {
+                return Task.FromResult(_verified.TryAdd(resolution.ClaimId, new Listed<ClaimResolution>(resolution, Clock.GetUtcNow())));
+            }
+
             _resolutionListedAt.TryAdd(resolution.ClaimId, Clock.GetUtcNow());
             bool recorded = _resolutions.TryAdd(resolution.ClaimId, resolution);
             ClaimResolution kept = _resolutions[resolution.ClaimId];
@@ -578,6 +583,16 @@ internal sealed class FakeThesisStore : IThesisStore
 
     private int _resolutionReads;
 
+    // The verdicts of trusted verifiers, kept apart from the official ones as the real stores do.
+    private readonly Dictionary<QxId, Listed<ClaimResolution>> _verified = [];
+
+    private IEnumerable<Listed<ClaimResolution>> Verdicts(DateTimeOffset at) =>
+        _resolutions.Values.Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))
+            .Concat(_verified.Values)
+            .Where(r => r.Item.ResolvedAt <= at)
+            .GroupBy(r => r.Item.ClaimId)
+            .Select(g => g.MaxBy(r => r.Item.Verification.Level)!);
+
     // When each verdict was first recorded, by Clock; a replay never moves it.
     private readonly Dictionary<QxId, DateTimeOffset> _resolutionListedAt = [];
 
@@ -601,9 +616,12 @@ internal sealed class FakeThesisStore : IThesisStore
     /// <summary>When set and true for a thesis version, reading its verdicts fails as a malformed stored verdict would.</summary>
     public Func<VersionRef, bool>? FailReadingResolutions { get; set; }
 
-    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        GetResolutionsAsOfAsync(thesis, DateTimeOffset.MaxValue, cancellationToken);
+
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsOfAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
-        IReadOnlyList<ClaimResolution> found = Resolutions(thesis);
+        IReadOnlyList<ClaimResolution> found = Resolutions(thesis, at);
         return found.Any(r => r.ClaimId == DamagedResolution)
             ? throw new InvalidDataException($"A verdict row of {thesis} does not read.")
             : Task.FromResult(found);
@@ -617,13 +635,13 @@ internal sealed class FakeThesisStore : IThesisStore
 
     public Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
     {
-        ClaimResolution? found = claimId == LostResolution ? null : Resolutions(thesis).FirstOrDefault(r => r.ClaimId == claimId);
+        ClaimResolution? found = claimId == LostResolution ? null : Resolutions(thesis, DateTimeOffset.MaxValue).FirstOrDefault(r => r.ClaimId == claimId);
         return found is not null && claimId == DamagedResolution
             ? throw new InvalidDataException($"The verdict row of claim {claimId} does not read.")
             : Task.FromResult(found);
     }
 
-    private IReadOnlyList<ClaimResolution> Resolutions(VersionRef thesis)
+    private IReadOnlyList<ClaimResolution> Resolutions(VersionRef thesis, DateTimeOffset at)
     {
         if (FailReadingResolutions?.Invoke(thesis) == true)
         {
@@ -634,7 +652,7 @@ internal sealed class FakeThesisStore : IThesisStore
         lock (_gate)
         {
             HashSet<QxId> claims = _versions.TryGetValue(thesis, out (Thesis Thesis, ContentHash Hash) v) ? [.. v.Thesis.Claims.Select(c => c.Id)] : [];
-            return [.. _resolutions.Values.Where(r => claims.Contains(r.ClaimId))];
+            return [.. Verdicts(at).Select(r => r.Item).Where(r => claims.Contains(r.ClaimId))];
         }
     }
 
@@ -652,10 +670,9 @@ internal sealed class FakeThesisStore : IThesisStore
         Interlocked.Increment(ref _resolutionReads);
         lock (_gate)
         {
-            return [.. _resolutions.Values
-                .Where(r => r.Thesis.Id == thesisId && r.Thesis.Version >= fromVersion)
-                .OrderBy(r => r.Thesis.Version)
-                .Select(r => new Listed<ClaimResolution>(r, _resolutionListedAt[r.ClaimId]))];
+            return [.. Verdicts(DateTimeOffset.MaxValue)
+                .Where(r => r.Item.Thesis.Id == thesisId && r.Item.Thesis.Version >= fromVersion)
+                .OrderBy(r => r.Item.Thesis.Version)];
         }
     }
 

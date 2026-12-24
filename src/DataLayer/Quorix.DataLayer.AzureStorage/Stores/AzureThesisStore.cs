@@ -293,7 +293,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
                 resolution.Thesis);
 
         // Repeated on replays (recorded == false) so a crash before the projection write is healed.
-        if (kept.Verdict == Verdict.Supported)
+        if (kept.Verdict == Verdict.Supported && kept.Verification.Level != VerificationLevel.Verified)
         {
             await ProjectKillAsync(kept, cancellationToken);
         }
@@ -301,19 +301,41 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         return recorded;
     }
 
-    public async Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        GetResolutionsAsOfAsync(thesis, DateTimeOffset.MaxValue, cancellationToken);
+
+    public async Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsOfAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         List<TableEntity> rows = await _tables.Theses.QueryPrefixAsync(
             StorageKeys.ObjectPartition(thesis.Id),
-            StorageKeys.VersionRow(thesis.Version) + ":verdict:",
+            StorageKeys.VerdictPrefix(thesis.Version),
             cancellationToken);
-        return [.. rows.Select(r => ThesisEntities.ToResolution(r, thesis))];
+        return [.. Effective(rows.Select(r => ThesisEntities.ToResolution(r, thesis)).Where(r => r.ResolvedAt <= at), static r => r)];
     }
 
-    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken) =>
-        await _tables.Theses.GetAsync(StorageKeys.ObjectPartition(thesis.Id), StorageKeys.VerdictRow(thesis.Version, claimId), cancellationToken) is { } row
-            ? ThesisEntities.ToResolution(row, thesis)
-            : null;
+    // One verdict per claim: the official one when both it and the verifiers' are stored.
+    private static IEnumerable<T> Effective<T>(IEnumerable<T> verdicts, Func<T, ClaimResolution> resolution) =>
+        verdicts.GroupBy(v => (resolution(v).Thesis.Version, resolution(v).ClaimId))
+            .Select(g => g.MaxBy(v => resolution(v).Verification.Level)!);
+
+    // The verdict of the highest level, as Effective picks. The first row is looked up again when only the verifiers' was
+    // found, because both may have been stored between the two reads.
+    public async Task<ClaimResolution?> GetResolutionAsync(VersionRef thesis, QxId claimId, CancellationToken cancellationToken)
+    {
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        ClaimResolution? first = await ReadAsync(StorageKeys.VerdictRow(thesis.Version, claimId));
+        if (first is { Verification.Level: VerificationLevel.Official }
+            || await ReadAsync(StorageKeys.VerifiedVerdictRow(thesis.Version, claimId)) is not { } verified)
+        {
+            return first;
+        }
+
+        first ??= await ReadAsync(StorageKeys.VerdictRow(thesis.Version, claimId));
+        return first is { Verification.Level: VerificationLevel.Official } ? first : verified;
+
+        async Task<ClaimResolution?> ReadAsync(string row) =>
+            await _tables.Theses.GetAsync(partition, row, cancellationToken) is { } stored ? ThesisEntities.ToResolution(stored, thesis) : null;
+    }
 
     public async Task RecordClaimCheckAsync(VersionRef thesis, ClaimCheck check, CancellationToken cancellationToken)
     {
@@ -348,7 +370,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             }
         }
 
-        return [.. found.OrderBy(r => r.Item.Thesis.Version)];
+        return [.. Effective(found, static l => l.Item).OrderBy(r => r.Item.Thesis.Version)];
     }
 
     private async Task<Page<Listed<Thesis>>> ListLatestAsync(TableClient table, string partitionKey, int limit, string? continuationToken, CancellationToken cancellationToken)

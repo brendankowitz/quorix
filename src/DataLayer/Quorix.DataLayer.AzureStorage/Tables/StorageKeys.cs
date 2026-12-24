@@ -110,6 +110,15 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 
+    /// <summary>
+    /// <c>Theses</c>: the verdict two trusted verifiers agreed on for one claim. A row of its own, so an official verdict
+    /// never has to replace a stored one: reads prefer <see cref="VerdictRow"/> (<see cref="VerdictPrefix"/> covers both).
+    /// </summary>
+    public static string VerifiedVerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verified:{claimId}";
+
+    /// <summary>The prefix a version's <see cref="VerdictRow"/> and <see cref="VerifiedVerdictRow"/> rows share, and no other row has.</summary>
+    public static string VerdictPrefix(int version) => $"{VersionRow(version)}:ver";
+
     /// <summary>The verdict chosen for a claim, kept before the claim is closed and its <see cref="VerdictRow"/> stored (insert-only).</summary>
     public static string ChosenRow(int version, QxId claimId) => $"{VersionRow(version)}:chosen:{claimId}";
 
@@ -153,7 +162,7 @@ public static class StorageKeys
         return true;
     }
 
-    /// <summary>True for a <see cref="VerdictRow"/> key, with the version it belongs to.</summary>
+    /// <summary>True for a <see cref="VerdictRow"/> or <see cref="VerifiedVerdictRow"/> key, with the version it belongs to.</summary>
     public static bool TryParseVerdictRow(string rowKey, out int version)
     {
         ArgumentNullException.ThrowIfNull(rowKey);
@@ -161,7 +170,8 @@ public static class StorageKeys
         const int Digits = 6;
         return rowKey.StartsWith(VersionRowPrefix, StringComparison.Ordinal)
             && rowKey.Length > VersionRowPrefix.Length + Digits
-            && rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(":verdict:", StringComparison.Ordinal)
+            && (rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(":verdict:", StringComparison.Ordinal)
+                || rowKey.AsSpan(VersionRowPrefix.Length + Digits).StartsWith(":verified:", StringComparison.Ordinal))
             && int.TryParse(rowKey.AsSpan(VersionRowPrefix.Length, Digits), NumberStyles.None, CultureInfo.InvariantCulture, out version);
     }
 

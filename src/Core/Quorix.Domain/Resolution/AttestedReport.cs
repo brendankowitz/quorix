@@ -31,4 +31,8 @@ public sealed record AttestedReport(
 {
     /// <summary>Longest source reference, in characters (A1 section 4.2).</summary>
     public const int SourceRefMaxLength = 200;
+
+    /// <summary>True when the stance and the source kind are known, there is a source reference, and exactly one of <see cref="Value"/> and <see cref="Occurred"/> is set.</summary>
+    public bool IsConsistent =>
+        Enum.IsDefined(Stance) && Enum.IsDefined(SourceKind) && SourceRef is not null && Value is null != Occurred is null;
 }

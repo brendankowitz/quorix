@@ -99,6 +99,10 @@ public sealed class StorageTables
 
     public TableClient AttestationsByAgent => Get(TableNames.AttestationsByAgent);
 
+    public TableClient VerifierTasks => Get(TableNames.VerifierTasks);
+
+    public TableClient VerifierTasksByAgent => Get(TableNames.VerifierTasksByAgent);
+
     public TableClient HashKeys => Get(TableNames.HashKeys);
 
     public TableClient Instruments => Get(TableNames.Instruments);

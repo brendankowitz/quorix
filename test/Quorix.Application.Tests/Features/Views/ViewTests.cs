@@ -331,6 +331,29 @@ public sealed class ViewTests
     }
 
     [Fact]
+    public async Task GivenAKillVerifiersFoundBeforeAnOfficialResultConfirmedIt_WhenTheMapIsRead_ThenTheThesisWasClosedAWeekAgoToo()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await PublishAsync(host);
+        ClaimInput claim = TestHost.MetricClaim(host.Today.AddDays(10));
+        (_, NodeRef bearish) = await PublishAsync(host, claim, claim with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
+        await ReviseToAsync(host, bearish, ThesisAction.Sell);
+        Thesis thesis = (await host.Theses.GetAsync(bearish.Id, null, ct))!;
+        ClaimResolution verified = new(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByTrustedVerifiers(host.Time.GetUtcNow()));
+        await host.RecordResolutionAsync(verified, ct);
+        host.Time.Advance(TimeSpan.FromDays(GetMarketMapViewHandler.ShiftWindowDays));
+        await host.RecordResolutionAsync(verified with { ResolvedAt = host.Time.GetUtcNow(), Verification = ClaimVerification.ByResolver("test-source", "test reference", null) }, ct);
+
+        // Act
+        MarketMapView map = (await host.SendAsync(new GetMarketMapView("us"))).Value;
+
+        // Assert
+        map.Shifts.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task GivenAnEarlierVersionThatDoesNotRead_WhenTheMapIsRead_ThenOnlyTheShiftIsLeftOut()
     {
         // Arrange
