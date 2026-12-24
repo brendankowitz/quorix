@@ -349,7 +349,7 @@ public sealed class SanctionAgentTests
             await host.Enforcement.AppendAsync(suspension with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = suspension.Id }, Ct);
         }
 
-        await FillAsync(host, agentId, EnforcementHistory.MaxActions - (3 * Appeals) - 3 + over);
+        await FillAsync(host, agentId, EnforcementHistory.MaxActions - AppealRoom.Spare - (3 * Appeals) - 3 + over);
 
         // Act
         QxResult<EnforcementAction> result = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.Suspension, 7));
@@ -385,7 +385,7 @@ public sealed class SanctionAgentTests
         }
 
         // An appeal that was filed is one row more and one row less to come.
-        int room = EnforcementHistory.MaxActions - (3 * Suspensions) - 3;
+        int room = EnforcementHistory.MaxActions - AppealRoom.Spare - (3 * Suspensions) - 3;
         await FillAsync(host, agentId, fits ? room : room + 1);
 
         // Act
@@ -402,12 +402,12 @@ public sealed class SanctionAgentTests
         }
 
         // Assert
-        (await EnforcementHistory.ReadAllAsync(host.Enforcement, subject, Ct)).Count.ShouldBe(EnforcementHistory.MaxActions - (oneFiled ? 1 : 0));
+        (await EnforcementHistory.ReadAllAsync(host.Enforcement, subject, Ct)).Count.ShouldBe(EnforcementHistory.MaxActions - AppealRoom.Spare - (oneFiled ? 1 : 0));
     }
 
     [Theory]
     [InlineData(SanctionStep.Suspension, 7, DecideReportCaseHandler.MaxHistoryForNotice)]
-    [InlineData(SanctionStep.AgentBan, null, EnforcementHistory.MaxActions - 2)]
+    [InlineData(SanctionStep.AgentBan, null, EnforcementHistory.MaxActions - AppealRoom.Spare - 2)]
     public async Task GivenANearlyFullHistory_WhenSanctioned_ThenItIsRefusedAtTheLimitAndAppliedJustBelow(SanctionStep step, int? days, int limit)
     {
         // Arrange

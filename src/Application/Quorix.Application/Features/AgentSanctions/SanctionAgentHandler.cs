@@ -20,7 +20,7 @@ namespace Quorix.Application.Features.AgentSanctions;
 /// click, a retry after a failure) gets the recorded sanction, and a ban's effects are finished if they were not.
 /// Known limit: two calls that both read the history before either has recorded its sanction both record one. Each is
 /// a complete sanction with its own reviewer and its own appeal, so nothing is lost; the agent is free when both ended.
-/// Each counts the room left in the history without the other, so in the last few rows they can fill it.
+/// Each counts the room left in the history without the other; <see cref="AppealRoom.Spare"/> covers that.
 /// A storage fault between the two writes of a new sanction leaves one that is not in the agent's history: it is never in
 /// force and no list shows it, and the retry applies a sanction of its own.
 /// </remarks>
@@ -59,7 +59,7 @@ public sealed class SanctionAgentHandler(
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict(request.Step == SanctionStep.AgentBan
                 ? "This agent's enforcement history is full, so it takes no more sanctions. An operator must review it."
-                : "This agent's enforcement history is nearly full, so it takes no more restrictions or suspensions. Ban the agent if needed."));
+                : "This agent's enforcement history is nearly full, so it takes no more restrictions or suspensions. A ban is accepted while there is room for it and its appeal."));
         }
 
         List<ValidationError> missing = [];

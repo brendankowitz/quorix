@@ -585,7 +585,7 @@ public sealed class ModerationCaseTests
 
         // Assert
         warned.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
-        warned.Error.Message.ShouldContain("Ban the agent, or dismiss");
+        warned.Error.Message.ShouldContain("Dismiss the case; a ban is accepted while there is room");
         afterWarning.ShouldBeNull();
         removed.IsSuccess.ShouldBeTrue(removed.Error?.ToString());
         (removed.Value.NoticeId, removed.Value.RemovalId is not null).ShouldBe((null, true), "the answer says that no notice was sent");
@@ -615,7 +615,7 @@ public sealed class ModerationCaseTests
             await host.Enforcement.AppendAsync(suspension with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = suspension.Id }, Ct);
         }
 
-        await OverfillAsync(host, agent, EnforcementHistory.MaxActions - (3 * Appeals) - 1 + over);
+        await OverfillAsync(host, agent, EnforcementHistory.MaxActions - AppealRoom.Spare - (3 * Appeals) - 1 + over);
         if (earlier)
         {
             await host.ReportCases.DecideAsync(

@@ -13,9 +13,15 @@ namespace Quorix.Application.Enforcement;
 /// </summary>
 public static class AppealRoom
 {
+    /// <summary>Actions kept free for what is recorded without a check: changes of the verifier role, and sanctions at the same moment.</summary>
+    public const int Spare = 10;
+
+    // Another machine, whose clock is behind, can still take an appeal that is too late here.
+    private static readonly TimeSpan ClockAllowance = TimeSpan.FromDays(1);
+
     /// <summary>
     /// Whether <paramref name="rows"/> more actions fit, together with those that the appeals of the sanctions in
-    /// <paramref name="history"/> can still add: a decision, and before it the appeal if none was filed.
+    /// <paramref name="history"/> can still add (a decision, and before it the appeal if none was filed) and <see cref="Spare"/>.
     /// </summary>
     public static bool Fits(IReadOnlyList<EnforcementAction> history, int rows, DateTimeOffset now)
     {
@@ -24,9 +30,9 @@ public static class AppealRoom
         int owed = history.Where(a => a.Step != SanctionStep.Notice && !superseded.Contains(a.Id)).Sum(a => a.Appeal switch
         {
             AppealState.Requested => 1,
-            AppealState.None when a.StartsAt >= now - SanctionPolicy.AppealWindow => 2,
+            AppealState.None when a.StartsAt >= now - SanctionPolicy.AppealWindow - ClockAllowance => 2,
             _ => 0,
         });
-        return history.Count + owed + rows <= EnforcementHistory.MaxActions;
+        return history.Count + owed + rows + Spare <= EnforcementHistory.MaxActions;
     }
 }
