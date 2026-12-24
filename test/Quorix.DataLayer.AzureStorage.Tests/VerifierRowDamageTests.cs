@@ -23,6 +23,7 @@ public sealed class VerifierRowDamageTests(AzuriteFixture fixture)
     [InlineData("st", 99)]
     [InlineData("vd", 99)]
     [InlineData("vd", "text")]
+    [InlineData("vd", null)]
     [InlineData("ob", "text")]
     [InlineData("t", 5)]
     [InlineData("t", "[{")]
@@ -38,11 +39,12 @@ public sealed class VerifierRowDamageTests(AzuriteFixture fixture)
     [InlineData("t", "\"sl\":>\"x\":")]
     [InlineData("t", "\"a\":>\"a\":null,\"x\":")]
     [InlineData("t", "\"at\":>\"at\":-")]
+    [InlineData("t", "\"sr\":>\"sr\":null,\"x\":")]
     [InlineData("t", "\"rh\":>\"x\":")]
     [InlineData("t", "\"rl\":>\"x\":")]
     [InlineData("t", "\"rf\":>\"x\":")]
     [InlineData("t", "\"rt\":>\"x\":")]
-    public async Task GivenADamagedVerification_WhenRead_ThenItFailsAndAnotherReads(string property, object value)
+    public async Task GivenADamagedVerification_WhenRead_ThenItFailsAndAnotherReads(string property, object? value)
     {
         // Arrange: "a>b" replaces a with b in the stored tasks, and "|" separates two of them.
         await using StorageHarness storage = await fixture.CreateAsync();
@@ -63,7 +65,12 @@ public sealed class VerifierRowDamageTests(AzuriteFixture fixture)
             value = Encoding.UTF8.GetBytes(tasks);
         }
 
-        row[property] = value;
+        row.Remove(property);
+        if (value is not null)
+        {
+            row[property] = value;
+        }
+
         await fixture.Tables.VerifierTasks.UpdateEntityAsync(row, ETag.All, TableUpdateMode.Replace, Ct);
 
         // Act and assert

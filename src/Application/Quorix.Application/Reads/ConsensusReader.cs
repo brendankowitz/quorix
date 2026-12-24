@@ -88,8 +88,8 @@ public sealed class ConsensusReader(PublicTheses theses, IDirectionStore directi
         {
             if (await theses.AsOfAsync(shown.Thesis, at, cancellationToken) is { } version)
             {
-                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(version, cancellationToken);
-                inputs.Add(new ConsensusInput(version, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(version, [.. verdicts.Where(v => v.ResolvedAt <= at)], at)));
+                IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsOfAsync(version, at, cancellationToken);
+                inputs.Add(new ConsensusInput(version, shown.Author, shown.Quarantined, ThesisFacts.IsOpen(version, verdicts, at)));
             }
         }
 

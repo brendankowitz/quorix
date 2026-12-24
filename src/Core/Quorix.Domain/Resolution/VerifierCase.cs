@@ -47,6 +47,15 @@ public sealed record VerifierCase(
     public static VerifierCase Request(QxId claimId, VersionRef thesis, DateTimeOffset now) =>
         new(claimId, thesis, now, VerifierCaseState.Open, now, []);
 
+    /// <summary>
+    /// True when the state is one the platform has, an agreed case has its final verdict, and every task is consistent
+    /// (<see cref="VerifierTask.IsConsistent"/>). Stores refuse to write or read any other case.
+    /// </summary>
+    public bool IsConsistent =>
+        Enum.IsDefined(State)
+        && (Verdict is null ? State != VerifierCaseState.Agreed : Verdict != Nodes.Verdict.Pending && Enum.IsDefined(Verdict.Value))
+        && Tasks.All(t => t.IsConsistent);
+
     /// <summary>The tasks still waiting for a report.</summary>
     public IEnumerable<VerifierTask> OpenTasks => Tasks.Where(t => t.State == VerifierTaskState.Open);
 

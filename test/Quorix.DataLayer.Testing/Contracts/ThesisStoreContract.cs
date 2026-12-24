@@ -325,6 +325,39 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnOfficialVerdictThatReplacedTheVerifiers_WhenReadAsOfAnEarlierTime_ThenTheVerdictOfThatTimeIsReturned()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        DateTimeOffset monday = Samples.Now.AddDays(5), friday = monday.AddDays(4);
+        ClaimResolution verified = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Supported, monday, null, null, ClaimVerification.ByTrustedVerifiers(Samples.Now));
+        ClaimResolution official = verified with { Verdict = Verdict.Rejected, ResolvedAt = friday, Verification = ClaimVerification.ByResolver("sec-edgar", "EDGAR test filing", Samples.Now) };
+        await Store.TryRecordResolutionAsync(verified, Ct);
+        await Store.TryRecordResolutionAsync(official, Ct);
+
+        // Act and assert
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, monday.AddTicks(-1), Ct)).ShouldBeEmpty();
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, friday.AddTicks(-1), Ct)).ShouldBe([verified]);
+        (await Store.GetResolutionsAsOfAsync(thesis.Ref, friday, Ct)).ShouldBe([official]);
+    }
+
+    [Fact]
+    public async Task GivenAnUnscoredFinalVerdictBesideTheVerifiers_WhenTheClaimIsRead_ThenEveryReadReturnsTheVerifiers()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        ClaimResolution verified = new(thesis.Claims[0].Id, thesis.Ref, Verdict.Rejected, Samples.Now, null, null, ClaimVerification.ByTrustedVerifiers(Samples.Now));
+        await Store.TryRecordResolutionAsync(verified with { Verdict = Verdict.Inconclusive, Verification = ClaimVerification.Unverified }, Ct);
+        await Store.TryRecordResolutionAsync(verified, Ct);
+
+        // Act and assert
+        (await Store.GetResolutionAsync(thesis.Ref, verified.ClaimId, Ct)).ShouldBe(verified);
+        (await Store.GetResolutionsAsync(thesis.Ref, Ct)).ShouldBe([verified]);
+    }
+
+    [Fact]
     public async Task GivenAKillCriterionVerifiersFoundMet_WhenRecorded_ThenOnlyAnOfficialVerdictMakesARetrospectiveOwed()
     {
         // Arrange

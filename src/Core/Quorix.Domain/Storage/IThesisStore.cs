@@ -191,6 +191,12 @@ public interface IThesisStore
     Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken);
 
     /// <summary>
+    /// The verdicts a thesis version's claims had at <paramref name="at"/>. A claim whose official verdict came later shows the
+    /// trusted verifiers' if they had settled it by then.
+    /// </summary>
+    Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsOfAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>
     /// The verdict recorded for one claim of a thesis version, or null. Unlike <see cref="GetResolutionsAsync"/>, it does not
     /// fail when the verdict of another claim does not read.
     /// </summary>

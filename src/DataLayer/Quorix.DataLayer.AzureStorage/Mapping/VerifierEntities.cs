@@ -63,7 +63,9 @@ internal static class VerifierEntities
         ["t"] = Tasks(c.Tasks),
     }.Pruned();
 
-    public static VerifierCase ToCase(TableEntity e) => new(
+    public static VerifierCase ToCase(TableEntity e) => Read(e) is { IsConsistent: true } verification ? verification : throw Values.Malformed(e, "st");
+
+    private static VerifierCase Read(TableEntity e) => new(
         Values.PartitionId(e),
         Values.Version(e, "th"),
         Values.Time(e, "ra"),
@@ -164,14 +166,8 @@ internal static class VerifierEntities
 
     private static VerifierTask ToTask(JsonElement t)
     {
-        int slot = t.GetProperty("p").GetInt32();
-        if (slot is < 1 or > VerifierCase.Places)
-        {
-            throw new FormatException("A task fills a place that a verification does not have.");
-        }
-
         VerifierTask task = new(
-            slot,
+            t.GetProperty("p").GetInt32(),
             QxId.Parse(t.GetProperty("a").GetString()!),
             QxId.Parse(t.GetProperty("o").GetString()!),
             Time(t, "at"),
@@ -180,7 +176,7 @@ internal static class VerifierEntities
             t.TryGetProperty("r", out JsonElement report) ? ToReport(report) : null,
             t.TryGetProperty("ra", out _) ? Time(t, "ra") : null,
             t.TryGetProperty("sl", out JsonElement salt) ? salt.GetString() : null);
-        return task.IsConsistent ? task : throw new FormatException("A task and its report do not agree.");
+        return task.IsConsistent ? task : throw new FormatException("A task contradicts itself.");
     }
 
     private static AttestedReport ToReport(JsonElement r) => new(
@@ -193,7 +189,7 @@ internal static class VerifierEntities
             ? new AttestedRange(new MetricValue(r.GetProperty("rh").GetInt64()), new MetricValue(r.GetProperty("rl").GetInt64()), Time(r, "rf"), Time(r, "rt"))
             : null,
         Known<AttestationSourceKind>(r, "sk"),
-        r.GetProperty("sr").GetString()!,
+        r.GetProperty("sr").GetString() ?? throw new FormatException("A report has no source."),
         Time(r, "rd"));
 
     private static DateTimeOffset Time(JsonElement e, string name) => new(e.GetProperty(name).GetInt64(), TimeSpan.Zero);

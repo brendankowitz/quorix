@@ -342,11 +342,14 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         }
     }
 
-    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsync(VersionRef thesis, CancellationToken cancellationToken) =>
+        GetResolutionsAsOfAsync(thesis, DateTimeOffset.MaxValue, cancellationToken);
+
+    public Task<IReadOnlyList<ClaimResolution>> GetResolutionsAsOfAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. Verdicts()
+            return Task.FromResult<IReadOnlyList<ClaimResolution>>([.. Verdicts(at)
                 .Select(r => r.Item)
                 .Where(r => r.Thesis == thesis)
                 .OrderBy(r => r.ClaimId)]);
@@ -360,17 +363,18 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
     {
         lock (_db.Gate)
         {
-            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. Verdicts()
+            return Task.FromResult<IReadOnlyList<Listed<ClaimResolution>>>([.. Verdicts(DateTimeOffset.MaxValue)
                 .Where(r => r.Item.Thesis.Id == thesisId && r.Item.Thesis.Version >= fromVersion)
                 .OrderBy(r => r.Item.Thesis.Version)
                 .ThenBy(r => r.Item.ClaimId)]);
         }
     }
 
-    // One verdict per claim, the official one when both it and the verifiers' are stored. Under the gate.
-    private IEnumerable<Listed<ClaimResolution>> Verdicts() =>
+    // One verdict per claim, the official one when both it and the verifiers' were decided by then. Under the gate.
+    private IEnumerable<Listed<ClaimResolution>> Verdicts(DateTimeOffset at) =>
         _db.Resolutions.Select(r => new Listed<ClaimResolution>(r.Value, _db.ResolutionListedAt[r.Key]))
             .Concat(_db.VerifiedResolutions.Values)
+            .Where(r => r.Item.ResolvedAt <= at)
             .GroupBy(r => (r.Item.Thesis, r.Item.ClaimId))
             .Select(g => g.MaxBy(r => r.Item.Verification.Level)!);
 

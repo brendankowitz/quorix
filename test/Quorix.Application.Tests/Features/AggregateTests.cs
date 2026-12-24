@@ -142,6 +142,24 @@ public sealed class AggregateTests
         directions.BearUntil.ShouldNotBeNull();
     }
 
+    [Fact]
+    public async Task GivenAKillCriterionVerifiersFoundMet_WhenAnOfficialResultRejectsIt_ThenTheDirectionSummaryStillHasTheThesis()
+    {
+        // Arrange
+        using TestHost host = CatalogHost();
+        (QxId buyer, QxId owner) = await host.SeedAgentAsync();
+        DateOnly by = host.Today.AddDays(10);
+        Thesis buy = await PublishByAsync(host, buyer, ThesisAction.Buy, TestHost.MetricClaim(by), TestHost.MetricClaim(by) with { Kind = ClaimKind.Kill, Op = ComparisonOp.Lt });
+        ClaimResolution met = new(buy.KillCriteria.Single().Id, buy.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByTrustedVerifiers(host.Time.GetUtcNow()));
+
+        // Act
+        await host.RecordResolutionAsync(met, Ct);
+        await host.RecordResolutionAsync(met with { Verdict = Verdict.Rejected, Verification = ClaimVerification.ByResolver("test-source", "test reference", null) }, Ct);
+
+        // Assert
+        (await host.Directions.GetOwnerAsync(TestHost.Ko, owner, Ct)).BullUntil.ShouldNotBeNull();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

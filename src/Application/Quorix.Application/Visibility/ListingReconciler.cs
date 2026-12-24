@@ -42,7 +42,10 @@ public sealed class ListingReconciler(
     {
         ArgumentNullException.ThrowIfNull(thesis);
         IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
-        bool killed = ThesisFacts.IsKilled(thesis, verdicts);
+
+        // The summary never takes a kill back, so it waits for the official verdict: one can still reject what trusted
+        // verifiers found met. Until then such a thesis keeps its owner on its side there.
+        bool killed = ThesisFacts.IsKilled(thesis, [.. verdicts.Where(v => v.Verification.Level != VerificationLevel.Verified)]);
         (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
         for (int round = 0; round < MaxRounds; round++)
         {

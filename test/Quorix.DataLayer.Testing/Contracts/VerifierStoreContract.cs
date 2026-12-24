@@ -143,6 +143,30 @@ public abstract class VerifierStoreContract(IStorageFactory factory) : StorageCo
         (await Storage.Verifiers.GetCaseAsync(stored.ClaimId, Ct)).ShouldBeNull();
     }
 
+    [Theory]
+    [InlineData(0, 1, (int)VerifierTaskState.Open, null)]
+    [InlineData(99, 1, (int)VerifierTaskState.Open, null)]
+    [InlineData(1, 0, (int)VerifierTaskState.Open, null)]
+    [InlineData(1, 3, (int)VerifierTaskState.Open, null)]
+    [InlineData(1, 1, 99, null)]
+    [InlineData(2, 1, (int)VerifierTaskState.Cancelled, null)]
+    [InlineData(2, 1, (int)VerifierTaskState.Cancelled, (int)Verdict.Pending)]
+    [InlineData(2, 1, (int)VerifierTaskState.Cancelled, 99)]
+    public async Task GivenACaseThatContradictsItself_WhenSaved_ThenItIsRefusedAndNothingIsStored(int state, int slot, int task, int? verdict)
+    {
+        // Arrange
+        VerifierCase stored = VerifierCase.Request(Samples.NewId(), new VersionRef(Samples.NewId(), 1), At) with
+        {
+            State = (VerifierCaseState)state,
+            Verdict = (Verdict?)verdict,
+            Tasks = [Task(slot, (VerifierTaskState)task, null)],
+        };
+
+        // Act and assert
+        await Should.ThrowAsync<ArgumentException>(async () => await Storage.Verifiers.SaveCaseAsync(stored, null, Ct));
+        (await Storage.Verifiers.GetCaseAsync(stored.ClaimId, Ct)).ShouldBeNull();
+    }
+
     [Fact]
     public async Task GivenTwoWorkersReadACase_WhenBothSave_ThenOneLosesAndNothingIsMerged()
     {
