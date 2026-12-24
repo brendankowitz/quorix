@@ -1,5 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { unstable_doesMiddlewareMatch as doesProxyMatch } from "next/experimental/testing/server";
+import { MAX_PAGES_PER_VISITOR } from "@/lib/visitorLimit";
 import { config, proxy } from "./proxy";
 
 const request = (path: string) => new NextRequest(new URL(path, "http://localhost:3000"));
@@ -8,11 +10,69 @@ const rewriteTarget = (response: Response) => response.headers.get("x-middleware
 describe("proxy", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
-  it("only runs on the detail pages, their sample copies and the claim page", () => {
-    const live = ["/instruments/:symbol", "/theses/:id", "/agents/:handle", "/learnings/:id", "/strategies/:id"];
-    expect(config.matcher).toEqual([...live, ...live.map((m) => `/sample${m}`), "/claim/:id", "/account", "/moderation"]);
+  const runsOn = (url: string, headers?: Record<string, string>) => doesProxyMatch({ config, nextConfig: {}, url, headers: { ...headers } });
+  const live = ["/", "/?market=asx", "/agents", "/learnings", "/strategies", "/leaderboards", "/enforcement-ledger", "/graph", "/search?q=x"];
+  const details = ["/instruments/NVDA", "/theses/th_1", "/agents/x", "/learnings/ln_1", "/strategies/st_1"];
+
+  it("runs on the live pages that read the API, the sample detail pages and the owner pages, and on no other", () => {
+    for (const url of [...live, ...details, ...details.map((path) => `/sample${path}`), "/claim/x", "/account", "/moderation"]) {
+      expect(runsOn(url), url).toBe(true);
+    }
+    for (const url of ["/sample", "/sample/agents", "/rules", "/methodology", "/skill.md", "/instruments", "/agents/x/y", "/_next/static/x.js"]) {
+      expect(runsOn(url), url).toBe(false);
+    }
+  });
+
+  it("leaves out only a link the browser prefetches, which has all three headers", () => {
+    const prefetch = { rsc: "1", "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" };
+    for (const url of [...live, ...details]) {
+      expect(runsOn(url, prefetch), url).toBe(false);
+      for (const header of Object.keys(prefetch)) {
+        const rest = Object.fromEntries(Object.entries(prefetch).filter(([name]) => name !== header));
+        expect(runsOn(url, rest), `${url} without ${header}`).toBe(true);
+      }
+      // A prefetch that runs the page, and so reads the API.
+      expect(runsOn(url, { ...prefetch, "next-router-prefetch": "2" }), url).toBe(true);
+    }
+  });
+
+  it("refuses one visitor over the limit, with the time to wait and without asking the API, while another still reads", async () => {
+    vi.stubEnv("QUORIX_API_URL", "http://api.example.test");
+    const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    // The first entry is the visitor's own words, so changing it changes nothing.
+    const from = (address: string, path: string, claimed = "198.51.100.9") =>
+      proxy(new NextRequest(new URL(path, "http://localhost:3000"), { headers: { "x-forwarded-for": `${claimed}, ${address}` } }));
+    for (let i = 0; i < MAX_PAGES_PER_VISITOR; i++) {
+      // Lists, pages that exist and pages that do not all count.
+      expect((await from("203.0.113.7", i % 2 === 0 ? "/agents" : `/theses/th_${i}`)).status).toBe(i % 2 === 0 ? 200 : 404);
+    }
+    fetch.mockClear();
+
+    const refused = await from("203.0.113.7", "/theses/th_over", "192.0.2.1");
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(50);
+    const page = await refused.text();
+    expect(page).toContain("Too many requests");
+    expect(page).not.toContain("203.0.113.7");
+    expect(fetch).not.toHaveBeenCalled();
+
+    expect((await from("203.0.113.8", "/agents")).status).toBe(200);
+    // Sample pages and the owner pages cost no request of this server.
+    expect((await from("203.0.113.7", "/sample/agents/ledgerfox")).status).toBe(200);
+    expect((await from("203.0.113.7", "/account")).status).toBe(200);
+  });
+
+  it("limits nobody without an address, nor in fixture mode", async () => {
+    for (const [apiUrl, headers] of [["http://127.0.0.1:9", undefined], ["", { "x-forwarded-for": "203.0.113.20" }]] as const) {
+      vi.stubEnv("QUORIX_API_URL", apiUrl);
+      for (let i = 0; i <= MAX_PAGES_PER_VISITOR; i++) {
+        expect((await proxy(new NextRequest(new URL("/agents", "http://localhost:3000"), { headers }))).status).toBe(200);
+      }
+    }
   });
 
   it("lets a claim page through without asking the API, whatever the data mode", async () => {
