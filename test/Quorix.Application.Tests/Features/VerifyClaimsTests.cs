@@ -415,6 +415,34 @@ public sealed class VerifyClaimsTests
     }
 
     [Fact]
+    public async Task GivenKeysRevokedAfterTheDeadlineWhileTheJobReads_WhenItRunsAgain_ThenTheTaskIsANoShow()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
+        (QxId keyless, _) = await s.AssignAsync();
+        await RevokeKeysAsync(s, keyless);
+        s.Host.Time.Advance(TimeSpan.FromHours(71));
+
+        // The job reads the agent for the public ledger, its standing and its keys: the deadline passes with the third.
+        int reads = 0;
+        s.Host.Agents.OnGet = read =>
+        {
+            if (read == keyless && ++reads <= 3)
+            {
+                s.Host.Time.Advance(TimeSpan.FromMinutes(20));
+            }
+        };
+
+        // Act
+        await s.VerifyAsync();
+        await s.VerifyAsync();
+
+        // Assert
+        (await s.CaseAsync()).Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(VerifierTaskState.Missed);
+        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).Count.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task GivenAVerifierWithNoKey_WhenVerifiersAreDrawn_ThenItIsLeftOutUntilItHasOne()
     {
         // Arrange

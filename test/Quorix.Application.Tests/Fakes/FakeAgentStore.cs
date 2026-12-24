@@ -102,8 +102,12 @@ internal sealed class FakeAgentStore(FakeAgentClaimStore claims) : IAgentStore
         return Task.FromResult(outcome);
     }
 
+    /// <summary>Runs whenever an agent is read, before the answer is given.</summary>
+    public Action<QxId>? OnGet { get; set; }
+
     public Task<Versioned<Agent>?> GetAsync(QxId agentId, CancellationToken cancellationToken)
     {
+        OnGet?.Invoke(agentId);
         if (FailReadOf is { } fail && fail.Agent == agentId)
         {
             throw fail.Failure;

@@ -113,14 +113,16 @@ public sealed partial class VerifierLedger(
     {
         ArgumentNullException.ThrowIfNull(verification);
         standing.InvalidateAll();
-        DateTimeOffset now = timeProvider.GetUtcNow();
         HashSet<QxId> lost = [];
         foreach (VerifierTask task in verification.Tasks.Where(t => t.State is VerifierTaskState.Open or VerifierTaskState.Reported))
         {
             if (await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is not { Value: var role } || !role.Covers(task)
                 || await standing.GetAsync(task.AgentId, cancellationToken) is not { CanWrite: true, OwnerId: { } owner } || owner != task.OwnerId
                 || await roles.IsBarredAsync(task.AgentId, cancellationToken)
-                || (task.State == VerifierTaskState.Open && task.Deadline > now && await agents.GetAsync(task.AgentId, cancellationToken) is not { Value.PublicKeys.IsEmpty: false }))
+                || (task.State == VerifierTaskState.Open
+                    && await agents.GetAsync(task.AgentId, cancellationToken) is not { Value.PublicKeys.IsEmpty: false }
+                    // The clock is read after the keys, so one revoked after the deadline never counts as lost before it.
+                    && timeProvider.GetUtcNow() < task.Deadline))
             {
                 lost.Add(task.AgentId);
             }
