@@ -71,6 +71,10 @@ public sealed partial class RebuildAggregatesHandler(
     public static QxError NotPaused { get; } = QxError.Conflict(
         "The aggregates rebuild is not safe under live traffic: pause publishing first (job publishing-pause), then run it again.");
 
+    /// <summary>The answer of a run that stopped because publishing was resumed while it worked.</summary>
+    public static QxError Resumed { get; } = QxError.Conflict(
+        "Publishing was resumed, so the aggregates rebuild stopped and the totals are incomplete. Pause publishing again (job publishing-pause), wait until the accepted and visibility queues are empty, and run the rebuild until it finishes: it starts over from the beginning.");
+
     /// <summary>The refusal while another execution holds the rebuild lease.</summary>
     public static QxError Running { get; } = QxError.Conflict(
         "Another aggregates rebuild or a resolve-claims run holds the maintenance lease, or one stopped within the last 35 minutes: run one at a time. A lease left by an execution that stopped expires 5 minutes after its job's timeout.");
@@ -101,13 +105,13 @@ public sealed partial class RebuildAggregatesHandler(
 
     public async Task<QxResult<JobRun>> HandleAsync(RebuildAggregates request, CancellationToken cancellationToken)
     {
-        if (!await maintenance.IsPublishingPausedAsync(cancellationToken))
+        if (await maintenance.GetPublishingPauseAsync(cancellationToken) is not { } pause)
         {
             return QxResult.Failure<JobRun>(NotPaused);
         }
 
         // Exclusive before anything is read or changed: overlapping executions would clear and count against each other.
-        Run run = new(_limits, Guid.NewGuid().ToString("N"));
+        Run run = new(_limits, Guid.NewGuid().ToString("N"), pause);
         if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), _limits.LeaseDuration, cancellationToken))
         {
             return QxResult.Failure<JobRun>(Running);
@@ -121,6 +125,10 @@ public sealed partial class RebuildAggregatesHandler(
         {
             return QxResult.Failure<JobRun>(Running);
         }
+        catch (PublishingResumedException)
+        {
+            return QxResult.Failure<JobRun>(Resumed);
+        }
         finally
         {
             // Best effort: a lease that is not released expires.
@@ -132,12 +140,21 @@ public sealed partial class RebuildAggregatesHandler(
     {
         Versioned<string?>? saved = await checkpoints.GetAsync(Job, cancellationToken);
         run.Version = saved?.Version;
-        Position at = Position.Decode(saved?.Value) ?? Position.Start;
+        Position? left = Position.Decode(saved?.Value);
+        if (left is not null && left.Pause != run.Pause)
+        {
+            // Publishing was live since: what the earlier runs cleared and counted may have been written to meanwhile, before
+            // or behind their position, so only a rebuild from the beginning is known to be right.
+            LogStartsOver(logger);
+            left = null;
+        }
+
+        Position at = left ?? Position.Start;
 
         // The totals of the executions before this one in the same rebuild; a new rebuild starts them at zero.
         run.PriorProcessed = at.Processed;
         run.PriorFailed = at.Failed;
-        if (at == Position.Start)
+        if (left is null)
         {
             // A new rebuild: saved before anything is cleared, so a run that stops while clearing resumes clearing.
             await SaveAsync(run, at, cancellationToken);
@@ -326,6 +343,7 @@ public sealed partial class RebuildAggregatesHandler(
             at = next;
         }
 
+        await HoldLeaseAsync(run, cancellationToken);
         if (!await listings.ReconcileAsync(latest, cancellationToken))
         {
             // The author's standing kept changing, or a store kept refusing its decision as stale: a walk was marked to
@@ -634,12 +652,18 @@ public sealed partial class RebuildAggregatesHandler(
         await HoldLeaseAsync(run, cancellationToken);
     }
 
-    // Renews the lease; an execution that lost it stops at once, without saving or changing anything more.
+    // Renews the lease and checks that publishing is still in the pause the run began in; an execution that lost either stops
+    // at once, without saving or changing anything more.
     private async Task HoldLeaseAsync(Run run, CancellationToken cancellationToken)
     {
         if (!await maintenance.TryHoldRebuildLeaseAsync(run.Owner, timeProvider.GetUtcNow(), _limits.LeaseDuration, cancellationToken))
         {
             throw new LeaseLostException();
+        }
+
+        if (await maintenance.GetPublishingPauseAsync(cancellationToken) != run.Pause)
+        {
+            throw new PublishingResumedException();
         }
     }
 
@@ -647,7 +671,7 @@ public sealed partial class RebuildAggregatesHandler(
     private async Task SaveAsync(Run run, Position at, CancellationToken cancellationToken)
     {
         await HoldLeaseAsync(run, cancellationToken);
-        Position totals = at with { Processed = run.PriorProcessed + run.Processed, Failed = run.PriorFailed + run.Failed };
+        Position totals = at with { Pause = run.Pause, Processed = run.PriorProcessed + run.Processed, Failed = run.PriorFailed + run.Failed };
         ConditionalWriteResult result = await checkpoints.SaveAsync(Job, totals.Encode(), run.Version, cancellationToken);
         run.Version = result.Status == ConditionalWriteStatus.Updated
             ? result.Version
@@ -665,7 +689,8 @@ public sealed partial class RebuildAggregatesHandler(
     /// progress, and <see cref="Lookup"/> and <see cref="LookupToken"/> place the lookup of its first counted row. In the
     /// clear phase, <see cref="Outer"/> is the clearing's token. A saved position also holds the rebuild's totals so far,
     /// over every execution (<see cref="Processed"/> items and <see cref="Failed"/> not settled), which the finishing log
-    /// line reports; only the save sets them.
+    /// line reports, and the publishing pause it belongs to (<see cref="Pause"/>), outside which it is void; only the save
+    /// sets them.
     /// </summary>
     internal sealed record Position(
         string Phase,
@@ -683,7 +708,8 @@ public sealed partial class RebuildAggregatesHandler(
         int Lookup = 0,
         string? LookupToken = null,
         int Processed = 0,
-        int Failed = 0)
+        int Failed = 0,
+        string? Pause = null)
     {
         public const string Clear = "clear";
         public const string Theses = "theses";
@@ -728,10 +754,13 @@ public sealed partial class RebuildAggregatesHandler(
     }
 
     // What this run has done, against its bounds, and the version of the position it last saved.
-    private sealed class Run(RebuildLimits limits, string owner)
+    private sealed class Run(RebuildLimits limits, string owner, string pause)
     {
         // This execution's lease owner id.
         public string Owner { get; } = owner;
+
+        // The publishing pause this execution began in.
+        public string Pause { get; } = pause;
 
         public VersionToken? Version { get; set; }
 
@@ -773,6 +802,15 @@ public sealed partial class RebuildAggregatesHandler(
         }
     }
 
+    // Publishing is no longer in the pause this run began in.
+    private sealed class PublishingResumedException : Exception
+    {
+        public PublishingResumedException()
+            : base("Publishing was resumed while the aggregates rebuild ran.")
+        {
+        }
+    }
+
     // An item's failure is logged by its type alone: a message may quote what an agent wrote, withheld text included.
     [LoggerMessage(EventId = 3023, Level = LogLevel.Error, Message = "Aggregates rebuild: thesis {ThesisId} failed on its own data ({Error}); skipped, the rebuild goes on.")]
     private static partial void LogThesisFailed(ILogger logger, QxId thesisId, string error);
@@ -797,6 +835,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);
+
+    [LoggerMessage(EventId = 3161, Level = LogLevel.Warning, Message = "Aggregates rebuild: publishing was resumed since the last run, so the saved position is no longer safe; the rebuild starts over from the beginning.")]
+    private static partial void LogStartsOver(ILogger logger);
 
     [LoggerMessage(EventId = 3037, Level = LogLevel.Warning, Message = "Aggregates rebuild finished: {Processed} theses and learnings, {Failed} not settled (logged above, across every execution of this rebuild). Publishing is still paused; resume it with job publishing-resume.")]
     private static partial void LogFinished(ILogger logger, int processed, int failed);

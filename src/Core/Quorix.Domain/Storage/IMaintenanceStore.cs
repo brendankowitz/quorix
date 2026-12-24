@@ -13,7 +13,13 @@ public interface IMaintenanceStore
     /// <summary>True while publishing is paused: every agent write is refused until an operator resumes it.</summary>
     Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken);
 
-    /// <summary>Pauses (<paramref name="paused"/> true) or resumes publishing. Idempotent.</summary>
+    /// <summary>
+    /// Which pause publishing is in, or null while it is not paused. Every pause has an ID of its own, so work that spans
+    /// several reads can tell that publishing was resumed in between, also when it is paused again by then.
+    /// </summary>
+    Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken);
+
+    /// <summary>Pauses (<paramref name="paused"/> true) or resumes publishing. Idempotent: pausing again keeps the pause and its ID.</summary>
     Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken);
 
     /// <summary>

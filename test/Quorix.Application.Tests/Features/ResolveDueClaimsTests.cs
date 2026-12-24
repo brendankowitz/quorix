@@ -14,6 +14,7 @@ using Quorix.Application.Results;
 using Quorix.Application.Reads;
 using Quorix.Application.Views;
 using Quorix.Application.Writes;
+using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -599,7 +600,7 @@ public sealed class ResolveDueClaimsTests
     {
         // Arrange: a due price claim whose page read, or the pause check after it, takes the whole work time.
         TestHost? running = null;
-        SlowPauseCheck pauses = new(() => running!.Maintenance);
+        HookedMaintenanceStore pauses = new(() => running!.Maintenance);
         Action slow = () => running!.Time.Advance(ResolutionOptions.Default.WorkTime);
         using TestHost host = new(b => b.RegisterInstance(pauses).As<IMaintenanceStore>());
         running = host;
@@ -643,7 +644,7 @@ public sealed class ResolveDueClaimsTests
     {
         // Arrange: the renewal before the first page read (the run's second lease call) takes the whole work time.
         TestHost? running = null;
-        SlowPauseCheck maintenance = new(() => running!.Maintenance);
+        HookedMaintenanceStore maintenance = new(() => running!.Maintenance);
         using TestHost host = new(b => b.RegisterInstance(maintenance).As<IMaintenanceStore>());
         running = host;
         Thesis thesis = await PublishAsync(host);
@@ -2264,36 +2265,6 @@ public sealed class ResolveDueClaimsTests
     }
 
     // A source that can be taken down and brought back.
-    // The host's maintenance store, with a hook run inside each read of the publishing pause, as a slow read would.
-    private sealed class SlowPauseCheck(Func<IMaintenanceStore> inner) : IMaintenanceStore
-    {
-        public Action? OnRead { get; set; }
-
-        public async Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken)
-        {
-            bool paused = await inner().IsPublishingPausedAsync(cancellationToken);
-            OnRead?.Invoke();
-            return paused;
-        }
-
-        public Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken) => inner().SetPublishingPausedAsync(paused, cancellationToken);
-
-        public Task<AggregateClearing> ClearAggregatesAsync(int max, string? continuationToken, CancellationToken cancellationToken) =>
-            inner().ClearAggregatesAsync(max, continuationToken, cancellationToken);
-
-        // Runs after each lease hold or renewal, as a slow answer would.
-        public Action? OnLease { get; set; }
-
-        public async Task<bool> TryHoldRebuildLeaseAsync(string owner, DateTimeOffset now, TimeSpan duration, CancellationToken cancellationToken)
-        {
-            bool held = await inner().TryHoldRebuildLeaseAsync(owner, now, duration, cancellationToken);
-            OnLease?.Invoke();
-            return held;
-        }
-
-        public Task ReleaseRebuildLeaseAsync(string owner, CancellationToken cancellationToken) => inner().ReleaseRebuildLeaseAsync(owner, cancellationToken);
-    }
-
     private sealed class SwitchableSource(InMemoryPriceSource inner) : IPriceSource
     {
         public InMemoryPriceSource Inner { get; set; } = inner;
