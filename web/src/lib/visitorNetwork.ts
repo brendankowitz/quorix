@@ -59,6 +59,11 @@ const hashKey = randomBytes(32);
  * page is rendered per request anyway.
  */
 export async function visitorKey(): Promise<string | undefined> {
-  const network = networkOf((await headers()).get("x-forwarded-for"));
+  return visitorKeyOf((await headers()).get("x-forwarded-for"));
+}
+
+/** {@link visitorKey} for a request at hand, as the proxy has. */
+export function visitorKeyOf(forwardedFor: string | null): string | undefined {
+  const network = networkOf(forwardedFor);
   return network === undefined ? undefined : createHmac("sha256", hashKey).update(network).digest("base64");
 }

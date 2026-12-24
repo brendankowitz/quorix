@@ -4,6 +4,9 @@ import { QuorixApiError } from "@/lib/api/errors";
 import { sampleGraph } from "@/lib/fixtures/graph";
 import { renderGraphPage } from "./graphPage";
 
+// These tests render without a request, so without its headers.
+vi.mock("@/lib/visitorNetwork", () => ({ visitorKey: async () => undefined }));
+
 const mode = vi.hoisted(() => ({ is: "live" }));
 const getGraph = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ usePathname: () => "/graph" }));

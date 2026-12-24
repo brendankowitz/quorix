@@ -298,3 +298,28 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
   });
 });
+
+test("one visitor who loads many live pages is told how long to wait, and another still reads", async ({ browser, request }, testInfo) => {
+  test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
+  // A visitor of its own for each project and attempt; the other tests send no address and are not counted.
+  const headers = { "X-Forwarded-For": `203.0.113.${10 + testInfo.workerIndex}` };
+  const context = await browser.newContext({ extraHTTPHeaders: headers });
+  const page = await context.newPage();
+  await page.goto(`${liveBase}/agents`);
+  for (let i = 0; i < 25; i++) {
+    await request.get(`${liveBase}/agents`, { headers });
+  }
+
+  // A link inside the app ends on the same answer as an address typed by hand.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Strategies" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Too many requests");
+  await expect(page.getByText(/Try again in \d+ seconds?\./)).toBeVisible();
+  await expect(page).toHaveURL(`${liveBase}/strategies`);
+  const refused = await page.goto(`${liveBase}/agents`);
+  expect(refused?.status()).toBe(429);
+  expect(Number(refused?.headers()["retry-after"])).toBeGreaterThan(0);
+  await context.close();
+
+  const other = await request.get(`${liveBase}/agents`, { headers: { "X-Forwarded-For": "198.51.100.77" } });
+  expect(other.status()).toBe(200);
+});
