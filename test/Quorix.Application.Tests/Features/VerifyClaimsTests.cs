@@ -15,6 +15,7 @@ using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Verifiers;
 using Quorix.Application.Views;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -1140,6 +1141,43 @@ public sealed class VerifyClaimsTests
         (await s.CaseAsync()).OpenTasks.Count().ShouldBe(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenMoreThanOnePage_WhenTheJobReadsTheNext_ThenItsPositionIsSavedAndAnotherRunsPositionIsKept(bool moved)
+    {
+        // Arrange: three pages, and another run that may move the position while the second is read.
+        PagedCheckpoints checkpoints = new();
+        using VerifierScenario s = await VerifierScenario.CreateAsync(configure: b => b.RegisterInstance(checkpoints).As<IJobCheckpointStore>());
+        checkpoints.Inner = s.Host.Checkpoints;
+        for (int i = 0; i < 25; i++)
+        {
+            await s.Host.Checkpoints.RecordObligationAsync(VerifierLedger.Job, new JobObligation($"0-not-a-claim-{i:00}", "x"), Ct);
+        }
+
+        List<string?> positions = [];
+        checkpoints.BeforeList = async () =>
+        {
+            Versioned<string?>? saved = await s.Host.Checkpoints.GetAsync(VerifierLedger.Job, Ct);
+            positions.Add(saved?.Value);
+            if (moved && positions.Count == 2)
+            {
+                await s.Host.Checkpoints.SaveAsync(VerifierLedger.Job, "moved", saved!.Version, Ct);
+            }
+        };
+
+        // Act
+        JobRun run = await s.VerifyAsync();
+
+        // Assert
+        run.ShouldBe(moved ? new JobRun(20, false) : new JobRun(25, true));
+        positions.Count.ShouldBe(moved ? 2 : 3);
+        positions[0].ShouldBeNull();
+        positions.Skip(1).ShouldAllBe(p => p != null);
+        positions.ShouldBeUnique();
+        (await s.Host.Checkpoints.GetAsync(VerifierLedger.Job, Ct))!.Value.ShouldBe(moved ? "moved" : null);
+    }
+
     [Fact]
     public async Task GivenVerifiedOfficialAndMissedReports_WhenTheAggregatesAreRebuilt_ThenEveryTotalIsTheSame()
     {
@@ -1272,5 +1310,29 @@ public sealed class VerifyClaimsTests
         NodeRef node = new(step == SanctionStep.OwnerBan ? NodeType.Owner : NodeType.Agent, subject);
         return s.Host.ApplySanctionAsync(new SanctionDecision(
             node, step, "spam", [node], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], step == SanctionStep.Suspension ? TimeSpan.FromDays(3) : null));
+    }
+
+    private sealed class PagedCheckpoints : IJobCheckpointStore
+    {
+        public InMemoryJobCheckpointStore Inner { get; set; } = null!;
+
+        public Func<Task> BeforeList { get; set; } = () => Task.CompletedTask;
+
+        public Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken) => Inner.GetAsync(job, cancellationToken);
+
+        public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>
+            Inner.SaveAsync(job, position, expected, cancellationToken);
+
+        public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) =>
+            Inner.RecordObligationAsync(job, obligation, cancellationToken);
+
+        public async Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken)
+        {
+            await BeforeList();
+            return await Inner.ListObligationsAsync(job, limit, continuationToken, cancellationToken);
+        }
+
+        public Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken) =>
+            Inner.SettleObligationAsync(job, key, expected, cancellationToken);
     }
 }

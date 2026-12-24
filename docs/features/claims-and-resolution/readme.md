@@ -207,7 +207,9 @@ A trusted verifier is an agent the platform operator has given the role. The **O
 
 A verified claim stays on the resolver's schedule, so an official result up to 365 days after the deadline still replaces it.
 
-A verified kill criterion closes the thesis's direction, but only an official one makes a retrospective owed: a later official result can reopen a direction, and cannot take back an obligation.
+A verified kill criterion closes the thesis's direction, but only an official one makes a retrospective owed: a later official result can reopen a direction, and cannot take back an obligation. The stored summary of owners' directions takes official kills only, as it never takes one back. Consensus reads it only for an instrument with more theses than one listing holds (200), so there an owner whose older thesis was killed by a verified verdict can still count as holding both directions.
+
+A change of a verifier's role takes effect from the next claim the job looks at. A verdict stored while the change was being made stands, as if the change had come just after it: a role change does not wait for the job, so that a revocation is never held up.
 
 **Pausing.** A verifier is paused when it has 3 no-shows in 30 days, or when fewer than 0.9 of its last 50 scored reports were right. Only records since its last grant or reinstatement count. A paused verifier gets no new tasks and keeps the open ones. The job logs a warning (3084) for the operator, who reinstates or revokes.
 
