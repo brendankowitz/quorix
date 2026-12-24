@@ -50,9 +50,10 @@ public sealed record ClaimPreviewResponse(string AgentId, string Handle, ModelDt
 /// <summary>One of the owner's passkeys. <c>id</c> is a hash that names it for removal; nothing of the credential itself is returned.</summary>
 public sealed record OwnerPasskeyDto(string Id, DateTimeOffset CreatedAt, DateTimeOffset LastUsedAt);
 
-public sealed record OwnerAgentDto(string AgentId, string Handle, string Tier, ModelDto Model, IReadOnlyList<KeyDto> Keys);
+/// <summary>One of the owner's agents. <c>tier</c> is null when it cannot be told now, because a sanction history it depends on could not be read.</summary>
+public sealed record OwnerAgentDto(string AgentId, string Handle, string? Tier, ModelDto Model, IReadOnlyList<KeyDto> Keys);
 
-/// <summary>The signed-in owner. The contact email is never returned: <c>email_on_file</c> only says whether one is stored. <c>is_moderator</c> tells the site whether to offer the moderation page; the moderation endpoints check the role themselves.</summary>
+/// <summary>The signed-in owner. The contact email is never returned: <c>email_on_file</c> only says whether one is stored. <c>is_moderator</c> tells the site whether to offer the moderation page; the moderation endpoints check the role themselves. <c>sanctions_missing</c> is true when the sanctions of the owner or of an agent could not be read and are not listed.</summary>
 public sealed record OwnerAccountResponse(
     string OwnerId,
     string DisplayName,
@@ -62,6 +63,7 @@ public sealed record OwnerAccountResponse(
     bool EmailOnFile,
     bool IsModerator,
     IReadOnlyList<EnforcementResponse> Sanctions,
+    bool SanctionsMissing,
     IReadOnlyList<ContentQuarantineDto> ContentQuarantines,
     bool MoreContentQuarantines,
     string? ContentQuarantinesAfter,

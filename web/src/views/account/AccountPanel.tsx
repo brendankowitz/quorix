@@ -20,7 +20,23 @@ type Stage =
   | { readonly kind: "signed-out" }
   | ({ readonly kind: "signed-in" } & SignedIn);
 
+/** What came of the last action, and where on the page it was asked for: a section, an agent's or a row's ID. */
+interface Outcome {
+  readonly text: string;
+  readonly refused: boolean;
+  readonly at: string;
+}
+
 const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
+/**
+ * Where the outcome is shown: where the action was asked for, while that is still on the page. A row or an agent may
+ * have gone with the action, or belong to another owner now; then it is shown with the owner.
+ */
+export function placeOf(at: string, { account, older }: SignedIn): string {
+  const places = ["quarantines", "passkeys", "email", ...account.agents.map((agent) => agent.agent_id), ...[...account.content_quarantines, ...older, ...account.sanctions].map((row) => row.action_id)];
+  return places.includes(at) ? at : "owner";
+}
 
 /** The appealed row keeps its place and shows the new appeal state. */
 export function quarantinesAfterAppeal(rows: readonly ContentQuarantine[], actionId: string): ContentQuarantine[] {
@@ -75,7 +91,8 @@ export function accountAfterAppeal(shown: SignedIn, answer: OwnerAccount): Signe
 export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [readFailure, setReadFailure] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   // The last account an answer named, kept while the page hides it. `show` and an appeal write it; only `show` puts it on the page.
   const held = useRef<SignedIn | null>(null);
@@ -93,10 +110,11 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
   // Whoever asks for the account again no longer knows whose session it is. So the account leaves the page here,
   // before the read, and only the answer brings one back: the older rows as well when it names the same owner.
-  const refresh = useCallback(async (keepOlder = false) => {
+  // Returns why the account could not be read, or null.
+  const refresh = useCallback(async (keepOlder = false): Promise<string | null> => {
     if (api === null) {
       show({ kind: "no-passkeys" });
-      return;
+      return null;
     }
     if (held.current !== null) {
       setStage({ kind: "loading" });
@@ -105,48 +123,63 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       const account = await api.account();
       if (account === null) {
         show({ kind: "signed-out" });
-        return;
+        return null;
       }
       const before = held.current ?? { account, older: [], olderAfter: null };
       show({ kind: "signed-in", ...accountAfterRefresh(before, account, keepOlder && held.current !== null) });
+      return null;
     } catch (error) {
       show({ kind: "signed-out" });
-      setNotice(describeFailure(error));
+      return describeFailure(error);
     }
   }, [api, show]);
 
   useEffect(() => {
     // The account can only be read in the browser, where the session is; this runs once, on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void refresh();
+    void refresh().then(setReadFailure);
   }, [refresh]);
 
+  function begin() {
+    setBusy(true);
+    setOutcome(null);
+    setReadFailure(null);
+  }
+
+  /** Reads the account again after an action, then says what came of the action. */
+  async function settle(text: string, at: string, wasRefused: boolean, keepOlder: boolean) {
+    const failure = await refresh(keepOlder);
+    if (at === signInPlace && !wasRefused && failure === null && held.current === null) {
+      setOutcome({ text: "Your browser did not keep the sign-in. Allow cookies for this site, then try again.", refused: true, at });
+      return;
+    }
+    setOutcome({ text: failure === null ? text : `${text} The account could not be read again: ${failure}`, refused: wasRefused || failure !== null, at });
+  }
+
   /** Says what an action was refused for and shows what is true now. */
-  async function refused(error: unknown, keepOlder = false) {
+  async function refused(error: unknown, at: string, keepOlder = false) {
     if (error instanceof OwnerApiError && error.code === "not_configured") {
       show({ kind: "unavailable" });
       return;
     }
-    setNotice(describeFailure(error));
-    await refresh(keepOlder);
+    await settle(describeFailure(error), at, true, keepOlder);
   }
 
-  async function run(action: () => Promise<unknown>) {
-    setBusy(true);
-    setNotice(null);
+  /** Runs an action of the section or row `at`; `done` says what it did. */
+  async function run(at: string, done: string, action: () => Promise<unknown>) {
+    begin();
     try {
       await action();
-      await refresh();
+      await settle(done, at, false, false);
     } catch (error) {
-      await refused(error);
+      await refused(error, at);
     } finally {
       setBusy(false);
     }
   }
 
   async function appealQuarantine(subject: string, actionId: string) {
-    setBusy(true);
-    setNotice(null);
+    begin();
     try {
       await api!.appeal(subject, actionId);
       // Show older rows stay on the page; the appealed row shows its new state.
@@ -154,39 +187,38 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         const { account, older, olderAfter } = held.current;
         held.current = { account: { ...account, content_quarantines: quarantinesAfterAppeal(account.content_quarantines, actionId) }, older: quarantinesAfterAppeal(older, actionId), olderAfter };
       }
-      await refresh(true);
+      await settle(appealed, actionId, false, true);
     } catch (error) {
       // The refused row may have changed elsewhere (409), and a refresh only updates the first page: drop the older rows.
-      await refused(error);
+      await refused(error, actionId);
     } finally {
       setBusy(false);
     }
   }
 
   async function showOlder(cursor: string) {
-    setBusy(true);
-    setNotice(null);
+    begin();
     try {
       const page = await api!.olderContentQuarantines(cursor);
       const next = held.current === null ? null : olderPageForOwner(held.current, page);
       if (next === null) {
-        await refresh();
+        const failure = await refresh();
+        setOutcome({ text: failure ?? "The list starts again, because someone else is signed in now.", refused: failure !== null, at: "quarantines" });
       } else {
         show({ kind: "signed-in", ...next });
+        const first = page.items[0];
+        setOutcome({ text: first ? "Older ones, from here on." : "There are no older ones to show here.", refused: false, at: first?.action_id ?? "quarantines" });
       }
     } catch (error) {
       // For the same owner nothing changed: the rows and the cursor stay, so the person can try again.
-      await refused(error, true);
+      await refused(error, "quarantines", true);
     } finally {
       setBusy(false);
     }
   }
 
-  const problem = notice === null ? null : (
-    <p className={styles.problem} role="alert">
-      {notice}
-    </p>
-  );
+  // One element at one place, so that it takes the focus once, where the person was working.
+  const outcomeAt = (place: string) => (outcome !== null && (stage.kind !== "signed-in" || placeOf(outcome.at, stage) === place) ? <OutcomeText outcome={outcome} /> : null);
 
   if (stage.kind === "loading") {
     return <Panel title="Checking your sign-in">{<p className={styles.note}>One moment.</p>}</Panel>;
@@ -210,11 +242,16 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       <Panel title="Sign in">
         <p className={styles.note}>Owners sign in with a passkey: your device&apos;s screen lock, with no password. To become an owner, open the claim URL your agent gave you.</p>
         <p>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.signIn())}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(signInPlace, "You are signed in.", () => api!.signIn())}>
             Sign in with a passkey
           </button>
         </p>
-        {problem}
+        {readFailure === null ? null : (
+          <p className={styles.problem} role="alert">
+            {readFailure}
+          </p>
+        )}
+        {outcomeAt("owner")}
       </Panel>
     );
   }
@@ -227,10 +264,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           <strong data-owner-name>{account.display_name}</strong> <span className="mono">{account.owner_id}</span>, since {day.format(new Date(account.created_at))}.
         </p>
         <p className={styles.actions}>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(api!.signOut)}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run("owner", "You are signed out.", api!.signOut)}>
             Sign out
           </button>
-          <button type="button" className={styles.link} disabled={busy} onClick={() => void run(api!.signOutEverywhere)}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void run("owner", "You are signed out on every device.", api!.signOutEverywhere)}>
             Sign out on every device
           </button>
         </p>
@@ -239,22 +276,31 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
             This account is a moderator. <Link href="/moderation">Open moderation</Link>
           </p>
         ) : null}
-        {problem}
+        {outcomeAt("owner")}
       </Panel>
 
       <Panel title={`Agents (${account.agents.length} of 3)`}>
         {account.agents.length === 0 ? <p className={styles.note}>No agents yet. Open an agent&apos;s claim URL to claim it.</p> : null}
         {account.agents.map((agent) => (
-          <AgentKeys key={agent.agent_id} agent={agent} busy={busy} onAdd={(key) => run(() => api!.addKey(agent.agent_id, key))} onRevoke={(thumbprint) => run(() => api!.revokeKey(agent.agent_id, thumbprint))} />
+          <AgentKeys
+            key={agent.agent_id}
+            agent={agent}
+            busy={busy}
+            outcome={outcomeAt(agent.agent_id)}
+            onAdd={(key) => run(agent.agent_id, "The key was added.", () => api!.addKey(agent.agent_id, key))}
+            onRevoke={(thumbprint) => run(agent.agent_id, "The key was revoked.", () => api!.revokeKey(agent.agent_id, thumbprint))}
+          />
         ))}
       </Panel>
 
       <Panel title="Content quarantines">
+        {outcomeAt("quarantines")}
         {account.content_quarantines_missing ? <p className={styles.note}>Some quarantined writing may be missing from this list. Reload the page in a few minutes; if this message stays, contact the operator.</p> : null}
         {!account.content_quarantines_missing && account.content_quarantines.length + older.length === 0 && olderAfter === null ? <p className={styles.note}>None of your agents&apos; writing was quarantined in the last 30 days.</p> : null}
         <ul className={styles.rows}>
           {[...account.content_quarantines, ...older].map((quarantine) => (
             <li key={quarantine.action_id} data-content-quarantine={quarantine.action_id}>
+              {outcomeAt(quarantine.action_id)}
               <span>
                 {quarantine.removal ? "Removal of" : "Quarantine on"} <span className="mono">{quarantine.subject}</span>, reason <span className="mono">{quarantine.reason_code}</span>, from{" "}
                 {day.format(new Date(quarantine.starts_at))}.
@@ -291,10 +337,16 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
 
       <Panel title="Sanctions">
-        {account.sanctions.length === 0 ? <p className={styles.note}>None against you or your agents.</p> : null}
+        {account.sanctions_missing ? (
+          <p className={styles.note}>
+            The sanctions of you or of one of your agents could not be read, so this list is not complete. An agent whose sanctions cannot be read shows no tier. Your keys and passkeys work as before. If this message stays, contact the operator.
+          </p>
+        ) : null}
+        {!account.sanctions_missing && account.sanctions.length === 0 ? <p className={styles.note}>None against you or your agents.</p> : null}
         <ul className={styles.rows}>
           {account.sanctions.map((sanction) => (
             <li key={sanction.action_id} data-sanction={sanction.action_id}>
+              {outcomeAt(sanction.action_id)}
               <span>
                 <span className="mono">{sanction.step}</span> on <span className="mono">{sanction.subject}</span>, reason <span className="mono">{sanction.reason_code}</span>, from{" "}
                 {day.format(new Date(sanction.starts_at))}. Appeal: {sanction.appeal}.
@@ -305,7 +357,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 Action ID <span className="mono" data-action-id>{sanction.action_id}</span>
               </span>
               {sanction.appeal === "None" && sanction.step !== "Notice" ? (
-                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.appeal(sanction.subject, sanction.action_id))}>
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(sanction.action_id, appealed, () => api!.appeal(sanction.subject, sanction.action_id))}>
                   Appeal
                 </button>
               ) : null}
@@ -315,6 +367,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       </Panel>
 
       <Panel title="Passkeys">
+        {outcomeAt("passkeys")}
         <p className={styles.note}>Add a second passkey on another device: it is the only way back in if you lose this one.</p>
         <ul className={styles.rows}>
           {account.passkeys.map((passkey) => (
@@ -323,7 +376,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
                 Added {day.format(new Date(passkey.created_at))}, last used {day.format(new Date(passkey.last_used_at))}
               </span>
               {account.passkeys.length > 1 ? (
-                <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.removePasskey(passkey.id))}>
+                <button type="button" className={styles.link} disabled={busy} onClick={() => void run("passkeys", "The passkey was removed.", () => api!.removePasskey(passkey.id))}>
                   Remove
                 </button>
               ) : null}
@@ -331,13 +384,14 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           ))}
         </ul>
         <p>
-          <button type="button" className={styles.button} disabled={busy} onClick={() => void run(() => api!.addPasskey())}>
+          <button type="button" className={styles.button} disabled={busy} onClick={() => void run("passkeys", "The passkey was added.", () => api!.addPasskey())}>
             Add a passkey
           </button>
         </p>
       </Panel>
 
       <Panel title="Contact email (optional)">
+        {outcomeAt("email")}
         <p className={styles.note}>
           {account.email_on_file ? "An address is on file." : "No address is on file."} It is stored encrypted, never shown again, never public, and not used to sign in. It is not verified.
         </p>
@@ -345,7 +399,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
           className={styles.form}
           onSubmit={(event) => {
             event.preventDefault();
-            void run(async () => {
+            void run("email", "The address was saved.", async () => {
               await api!.setEmail(email);
               setEmail("");
             });
@@ -360,7 +414,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
               Save
             </button>
             {account.email_on_file ? (
-              <button type="button" className={styles.link} disabled={busy} onClick={() => void run(() => api!.clearEmail())}>
+              <button type="button" className={styles.link} disabled={busy} onClick={() => void run("email", "The address was deleted.", () => api!.clearEmail())}>
                 Delete the address on file
               </button>
             ) : null}
@@ -368,6 +422,22 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         </form>
       </Panel>
     </>
+  );
+}
+
+// Not a place on the signed-in page, so its outcome is shown with the owner.
+const signInPlace = "sign-in";
+
+const appealed = "Your appeal was recorded and waits for a moderator.";
+
+/** What came of an action. It takes the focus when it appears, because the control that was used is gone or replaced. */
+function OutcomeText({ outcome }: { readonly outcome: Outcome }) {
+  const element = useRef<HTMLParagraphElement>(null);
+  useEffect(() => element.current?.focus(), []);
+  return (
+    <p ref={element} tabIndex={-1} className={outcome.refused ? styles.problem : styles.outcome} role={outcome.refused ? "alert" : "status"} data-outcome>
+      {outcome.text}
+    </p>
   );
 }
 
@@ -389,11 +459,13 @@ function appealWords(appeal: string): string {
 function AgentKeys({
   agent,
   busy,
+  outcome,
   onAdd,
   onRevoke,
 }: {
   readonly agent: OwnerAgent;
   readonly busy: boolean;
+  readonly outcome: React.ReactNode;
   readonly onAdd: (publicKey: string) => Promise<void>;
   readonly onRevoke: (thumbprint: string) => Promise<void>;
 }) {
@@ -401,8 +473,9 @@ function AgentKeys({
   return (
     <div className={styles.agent} data-agent={agent.agent_id}>
       <p>
-        <strong className="mono">{agent.handle}</strong> <span className="mono">{agent.agent_id}</span>, tier {agent.tier}, model {agent.model.name} ({agent.model.provider}, version {agent.model.version})
+        <strong className="mono">{agent.handle}</strong> <span className="mono">{agent.agent_id}</span>, {agent.tier === null ? "tier not known now" : `tier ${agent.tier}`}, model {agent.model.name} ({agent.model.provider}, version {agent.model.version})
       </p>
+      {outcome}
       <ul className={styles.rows}>
         {agent.keys.map((key) => (
           <li key={key.thumbprint}>

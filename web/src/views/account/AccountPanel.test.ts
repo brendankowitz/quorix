@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContentQuarantine, OwnerAccount } from "@/lib/owner/ownerApi";
-import { accountAfterAppeal, accountAfterRefresh, olderPageForOwner, quarantinesAfterAppeal } from "./AccountPanel";
+import { accountAfterAppeal, accountAfterRefresh, olderPageForOwner, placeOf, quarantinesAfterAppeal } from "./AccountPanel";
 
 const older: ContentQuarantine = {
   action_id: "01older",
@@ -35,6 +35,18 @@ const account = (rows: readonly ContentQuarantine[], after: string | null): Owne
   content_quarantines: rows,
   more_content_quarantines: after !== null,
   content_quarantines_after: after,
+});
+
+describe("placeOf", () => {
+  const shown = { account: account([{ ...older, action_id: "01first" }], "01first"), older: [older], olderAfter: null };
+
+  it.each(["quarantines", "passkeys", "email", "01first", older.action_id])("says it at %s while that is on the page", (at) => {
+    expect(placeOf(at, shown)).toBe(at);
+  });
+
+  it.each(["sign-in", "owner", "ag_gone", "01gone"])("says it with the owner when %s is not a place on the page", (at) => {
+    expect(placeOf(at, shown)).toBe("owner");
+  });
 });
 
 describe("accountAfterAppeal", () => {
