@@ -1,5 +1,6 @@
 // A stand-in for the Quorix API on a new platform with no data yet, for the live-mode smoke tests:
-// the market map, the agents directory, the strategies list and the enforcement ledger are empty, the leaderboards rank nobody yet, and every detail view is 404. Usage: node e2e/emptyApi.mjs <port>
+// the market map, the agents directory, the strategies list and the enforcement ledger are empty, the leaderboards rank nobody yet, and every detail view is 404.
+// The agents after the cursor "slow" take six seconds, as an API that is still starting does. Usage: node e2e/emptyApi.mjs <port>
 import { createServer } from "node:http";
 
 const port = Number(process.argv[2] ?? 3199);
@@ -21,8 +22,13 @@ createServer((request, response) => {
     return;
   }
   if (url.pathname === "/v1/views/agents" || url.pathname === "/v1/views/strategies") {
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(request.method === "HEAD" ? undefined : JSON.stringify({ items: [], nextCursor: null }));
+    setTimeout(
+      () => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(request.method === "HEAD" ? undefined : JSON.stringify({ items: [], nextCursor: null }));
+      },
+      url.searchParams.get("cursor")?.startsWith("slow") ? 6_000 : 0,
+    );
     return;
   }
   if (url.pathname === "/v1/views/enforcement") {

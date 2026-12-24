@@ -298,3 +298,32 @@ test.describe("live mode with no data", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
   });
 });
+
+test.describe("while the API is still starting", () => {
+  test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
+  // Each address is answered from memory for a while after its first load, so every load here has its own.
+  const slow = (name: string, project: string) => `${liveBase}/agents?cursor=slow_${name}_${project}`;
+
+  test("a page says at once that it is loading, after a while why, and then appears", async ({ page }, { project }) => {
+    const errors = collectErrors(page);
+    await page.goto(slow("script", project.name), { waitUntil: "commit" });
+    const loading = page.getByRole("status").filter({ hasText: "Loading…" });
+    const reason = page.getByText("takes up to a minute to start");
+    await expect(loading).toBeVisible({ timeout: 2_000 });
+    await expect(page.getByRole("link", { name: "Leaderboards" }).first()).toBeAttached();
+    await expect(reason).toBeHidden();
+    await expect(reason).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("a browser without scripts shows the page too", async ({ browser }, { project }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.goto(slow("plain", project.name));
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+    await expect(page.getByText("Loading…")).toBeHidden();
+    await context.close();
+  });
+});
