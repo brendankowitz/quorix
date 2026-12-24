@@ -205,15 +205,17 @@ public sealed partial class VerifyClaimsHandler(
         for (int round = 0; round < MaxRounds; round++)
         {
             // Read again every round and before anything else: an official result ends the verification wherever it stands.
-            if (await theses.GetResolutionAsync(thesisRef, claimId, cancellationToken) is { } official && AttestationLedger.IsOfficial(official))
+            ClaimResolution? verdict = await theses.GetResolutionAsync(thesisRef, claimId, cancellationToken);
+            if (verdict is not null && AttestationLedger.IsOfficial(verdict))
             {
-                return await ledger.TryCloseAsync(official, cancellationToken);
+                return await ledger.TryCloseAsync(verdict, cancellationToken);
             }
 
             Versioned<VerifierCase>? stored = await verifiers.GetCaseAsync(claimId, cancellationToken);
             VerifierCase before = stored?.Value ?? VerifierCase.Request(claimId, thesisRef, timeProvider.GetUtcNow());
             standing.InvalidateAll();
-            VerifierCase after = before.State == VerifierCaseState.Open ? await StepAsync(before, thesis, claim, active, cancellationToken) : before;
+            VerifierCase current = verdict is null ? await ReopenIfLostAsync(before, cancellationToken) : before;
+            VerifierCase after = current.State == VerifierCaseState.Open ? await StepAsync(current, thesis, claim, active, cancellationToken) : current;
             if ((stored is null || after != before)
                 && (await verifiers.SaveCaseAsync(after, stored?.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
             {
@@ -227,6 +229,21 @@ public sealed partial class VerifyClaimsHandler(
         }
 
         throw new InvalidOperationException($"The verification of claim {claimId} kept changing while the run moved it on.");
+    }
+
+    // An agreement whose verdict a stopped run never stored: open again if one of its verifiers was lost meanwhile. Once the
+    // verdict is stored, it stands.
+    private async Task<VerifierCase> ReopenIfLostAsync(VerifierCase stored, CancellationToken cancellationToken)
+    {
+        if (stored.State != VerifierCaseState.Agreed)
+        {
+            return stored;
+        }
+
+        VerifierCase left = await ledger.WithoutLostAsync(stored, cancellationToken);
+        return left.Tasks.SequenceEqual(stored.Tasks)
+            ? stored
+            : left with { State = VerifierCaseState.Open, SettledAt = null, Verdict = null, Observed = null, ObservedAt = null };
     }
 
     // The verification as it should stand now: verifiers lost first, so a loss before the deadline is never a no-show however

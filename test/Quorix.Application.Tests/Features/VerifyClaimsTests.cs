@@ -470,6 +470,41 @@ public sealed class VerifyClaimsTests
         (await s.Host.Verifiers.GetRoleAsync(dishonest, Ct)).ShouldNotBeNull().Value.State.ShouldBe(VerifierRoleState.Revoked);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnAgreementARunStoppedAfter_WhenAVerifierIsThenSanctioned_ThenOnlyAStoredVerdictStands(bool verdictStored)
+    {
+        // Arrange: the run stops right after it saved the agreement, or once the verdict is stored too.
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
+        (QxId dishonest, QxId other) = await s.AssignAsync();
+        await s.ReportAsync(dishonest, s.Claims.Confirming());
+        await s.ReportAsync(other, s.Claims.Confirming());
+        s.Host.Verifiers.AfterWrite = written => written is VerifierCase { State: VerifierCaseState.Agreed } ? throw new TimeoutException("stopped") : Task.CompletedTask;
+        await Should.ThrowAsync<TimeoutException>(s.VerifyAsync);
+        s.Host.Verifiers.AfterWrite = null;
+        VerifierCase agreed = await s.CaseAsync();
+        if (verdictStored)
+        {
+            await s.Host.Theses.TryRecordResolutionAsync(
+                new ClaimResolution(s.Claim.Id, s.Thesis.Ref, agreed.Verdict!.Value, agreed.SettledAt!.Value, null, agreed.Observed, ClaimVerification.ByTrustedVerifiers(agreed.ObservedAt!.Value)), Ct);
+        }
+
+        NodeRef subject = new(NodeType.Agent, dishonest);
+        await s.Host.ApplySanctionAsync(new SanctionDecision(
+            subject, SanctionStep.RateRestriction, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId()], TimeSpan.FromDays(7)));
+
+        // Act
+        await s.VerifyAsync();
+
+        // Assert
+        agreed.State.ShouldBe(VerifierCaseState.Agreed);
+        VerifierCase after = await s.CaseAsync();
+        after.State.ShouldBe(verdictStored ? VerifierCaseState.Agreed : VerifierCaseState.Open);
+        (await s.VerdictAsync() is not null).ShouldBe(verdictStored);
+        after.OpenTasks.Count().ShouldBe(verdictStored ? 0 : 1, "a replacement is drawn for the lost verifier");
+    }
+
     [Fact]
     public async Task GivenAVerifierLostBeforeItsDeadline_WhenAnOfficialResultArrivesAfterIt_ThenOnlyTheOtherTakesANoShow()
     {
