@@ -73,6 +73,9 @@ const nodes: ReadonlyMap<string, GraphNode> = new Map(
   [...recorded.flatMap(({ from, to }) => [from, to]), withheldLearning, withheldStrategy].map((node) => [node.id, node]),
 );
 
+/** Every ID the sample graph can be opened at. */
+export const sampleGraphIds: readonly string[] = [...nodes.keys()].sort();
+
 const versions: Readonly<Record<string, GraphView["versions"]>> = {
   [thesis.id]: thesis7Q3k.versions.map(({ version, on }) => ({ version, publishedOn: on })),
   [strategy.id]: [

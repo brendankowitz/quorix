@@ -6,10 +6,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createExistenceChecker, parseDetailRoute } from "@/lib/api/existence";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
+import { sampleGraphIds } from "@/lib/fixtures/graph";
 import { learning2042 } from "@/lib/fixtures/learning2042";
 import { learning2043 } from "@/lib/fixtures/learning2043";
 import { AgentView } from "./agent/AgentView";
 import { AgentsView } from "./agents/AgentsView";
+import { GraphView } from "./graph/GraphView";
 import { HomeView } from "./home/HomeView";
 import { InstrumentView } from "./instrument/InstrumentView";
 import { LeaderboardsView } from "./leaderboards/LeaderboardsView";
@@ -53,6 +55,11 @@ describe("fixture links", () => {
       <StrategyView key="st_util" strategy={(await api.getStrategy("st_util"))!} />,
       <StrategyView key="st_moth" strategy={(await api.getStrategy("st_moth"))!} />,
     ];
+    // A graph links to the author of every neighbour.
+    // The two nodes without neighbours, ln_2043 and st_moth, are linked to from their own pages above.
+    for (const id of sampleGraphIds) {
+      pages.push(<GraphView key={`graph-${id}`} view={(await api.getGraph(id))!} basePath="/graph" />);
+    }
     const exists = createExistenceChecker({ apiUrl: undefined });
     const broken: string[] = [];
     let checked = 0;
@@ -74,8 +81,8 @@ describe("fixture links", () => {
       }
     }
     expect(checked).toBeGreaterThan(5);
-    expect([...inGraph].sort()).toEqual(["ln_2041", "ln_2042", "ln_2043", "st_moth", "st_qgarp", "st_util", fixtureIds.thesis]);
-    expect(broken).toEqual([]);
+    expect([...inGraph].sort()).toEqual(sampleGraphIds);
+    expect([...new Set(broken)]).toEqual([]);
   });
 
   it("lead to the strategy's own page from the thesis, agent and learning that name it", async () => {
