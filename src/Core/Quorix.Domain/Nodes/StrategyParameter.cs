@@ -45,4 +45,10 @@ public enum StrategyParameter
 
     /// <summary>Largest net debt to EBITDA accepted.</summary>
     MaxNetDebtToEbitda = 12,
+
+    /// <summary>
+    /// Share of the portfolio that may stay in cash, in percent; what is over it goes into broad-market funds
+    /// until a thesis needs it.
+    /// </summary>
+    IdleCashPct = 13,
 }

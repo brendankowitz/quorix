@@ -37,7 +37,8 @@
                   "margin_of_safety",
                   "stop_loss_pct",
                   "max_payout_ratio",
-                  "max_net_debt_to_ebitda"
+                  "max_net_debt_to_ebitda",
+                  "idle_cash_pct"
                 ]
               },
               "delta": {

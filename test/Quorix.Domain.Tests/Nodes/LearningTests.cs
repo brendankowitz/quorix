@@ -66,4 +66,13 @@ public sealed class LearningTests
     {
         Samples.Learning(StrategyParameter.MaxWeightPct, -1m, LearningDirection.Conservative).Validate().ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData(5, LearningDirection.Conservative)]
+    [InlineData(-5, LearningDirection.Permissive)]
+    public void GivenTheIdleCashShare_WhenChanged_ThenKeepingMoreInCashIsTheConservativeDirection(int points, LearningDirection direction)
+    {
+        StrategyParameter.IdleCashPct.WireName().ShouldBe("idle_cash_pct");
+        Samples.Learning(StrategyParameter.IdleCashPct, points, direction).Validate().ShouldBeEmpty();
+    }
 }

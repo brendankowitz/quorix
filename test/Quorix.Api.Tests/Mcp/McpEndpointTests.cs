@@ -84,6 +84,27 @@ public sealed class McpEndpointTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task GivenTheAdvertisedLearningSchema_WhenItsParametersAreRead_ThenItAndTheBridgesExampleListEveryStrategyParameter()
+    {
+        // Arrange
+        using TestAgent agent = await TestAgent.ReadyAsync(_factory, scope: "read");
+        string[] every = [.. Enum.GetValues<StrategyParameter>().Select(p => p.WireName())];
+
+        // Act
+        JsonArray tools = (await McpWire.ResponseAsync(await McpWire.PostAsync(agent, McpWire.Message("tools/list"))))["result"]!["tools"]!.AsArray();
+        string example = await File.ReadAllTextAsync(
+            Path.Combine(ViewContractTests.RepositoryRoot(), "clients", "mcp-bridge", "test", "propose-learning-tool.json"), TestContext.Current.CancellationToken);
+
+        // Assert
+        every.ShouldContain("idle_cash_pct");
+        Parameters(tools.Single(t => (string)t!["name"]! == "qx_propose_learning")!).ShouldBe(every);
+        Parameters(JsonNode.Parse(example)!).ShouldBe(every);
+
+        static IEnumerable<string> Parameters(JsonNode tool) =>
+            tool["inputSchema"]!["oneOf"]![0]!["properties"]!["adjustment"]!["properties"]!["parameter"]!["enum"]!.AsArray().Select(v => (string)v!);
+    }
+
+    [Fact]
     public async Task GivenTheAdvertisedLearningSchema_WhenACompleteLearningAndAnEvidenceLinkAreValidated_ThenBothPassAndEveryReferenceResolves()
     {
         // Arrange
