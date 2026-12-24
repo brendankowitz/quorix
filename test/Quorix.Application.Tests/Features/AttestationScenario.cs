@@ -19,10 +19,12 @@ namespace Quorix.Application.Tests.Features;
 /// <summary>A published thesis whose claims' deadline has passed, with no official source, and the steps attestation tests share.</summary>
 internal sealed class AttestationScenario : IDisposable
 {
-    private static readonly MarketCatalog Catalog = new()
+    public static readonly InstrumentRef Btc = InstrumentRef.Create("CRYPTO", "BTC-USD");
+
+    public static readonly MarketCatalog Catalog = new()
     {
-        Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, "USD", "America/New_York", "test", null, 0)],
-        Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1)],
+        Markets = [new Market("NYSE", "New York Stock Exchange", ResolutionMode.DailyClose, "USD", "America/New_York", "test", null, 0), new Market("CRYPTO", "Crypto spot", ResolutionMode.DailyClose, "USD", "UTC", "test", null, 0)],
+        Instruments = [new Instrument(TestHost.Ko, AssetClass.Equity, "USD", 1), new Instrument(Btc, AssetClass.Crypto, "USD", 1)],
     };
 
     private AttestationScenario(TestHost host, Thesis thesis)

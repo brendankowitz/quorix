@@ -3,10 +3,12 @@
 
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.ReviewTrustTier;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
+using Quorix.Application.Verifiers;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -124,8 +126,10 @@ public sealed partial class ResolveDueClaimsHandler(
     MarketRegistry markets,
     ClaimResolutionService resolution,
     ResolutionRecorder recorder,
+    VerifierLedger verification,
     IMediator mediator,
     ResolutionOptions options,
+    VerifierOptions verifierOptions,
     TimeProvider timeProvider,
     ILogger<ResolveDueClaimsHandler> logger) : IRequestHandler<ResolveDueClaims, QxResult<JobRun>>
 {
@@ -328,7 +332,7 @@ public sealed partial class ResolveDueClaimsHandler(
         }
     }
 
-    // A claim's settlement row: a stored verdict is replayed first, whatever the source's state (it needs no source,
+    // A claim's settlement row: a stored official verdict (the trusted verifiers' does not end the search for one) is replayed first, whatever the source's state (it needs no source,
     // and the replay repairs every projection a crash part way left behind); otherwise the entry is stamped when the
     // claim needs one, the issuer is taken (bound near acceptance), and the claim is asked about and its outcome stored.
     private async Task ResolveAsync(Run run, Work work, CancellationToken cancellationToken)
@@ -339,11 +343,11 @@ public sealed partial class ResolveDueClaimsHandler(
         // claim closed for it, until a read of the row's version shows it is not, so a failure up to that point (the read itself, a malformed verdict row)
         // keeps the row whatever its age, and a verdict inserted but not yet counted is applied once its data is fixed.
         work.VerdictStored = true;
-        ClaimResolution? stored = await theses.GetResolutionAsync(row.Thesis, row.ClaimId, cancellationToken)
+        ClaimResolution? stored = (await theses.GetResolutionAsync(row.Thesis, row.ClaimId, cancellationToken) is { } verdict && AttestationLedger.IsOfficial(verdict) ? verdict : null)
             ?? await theses.GetChosenResolutionAsync(row.Thesis, row.ClaimId, cancellationToken);
         work.VerdictStored = stored is not null;
         (Thesis thesis, Claim claim) = await LoadAsync(row, cancellationToken);
-        work.Author = thesis.AgentId;
+        work.Thesis = thesis;
         if (stored is not null)
         {
             // The whole record path, not only the counts: it repeats the kill-criterion projection and the tier review
@@ -532,6 +536,7 @@ public sealed partial class ResolveDueClaimsHandler(
                 break;
             case ResolutionOutcome.NotYetAvailable:
                 await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.AwaitingData, run.Now, work.Source?.Id), cancellationToken);
+                await AskVerifiersIfOverdueAsync(work, cancellationToken);
                 await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken);
                 break;
             case ResolutionOutcome.Unavailable when row.Watches:
@@ -550,6 +555,8 @@ public sealed partial class ResolveDueClaimsHandler(
                     await theses.RecordClaimCheckAsync(item.Thesis, new ClaimCheck(row.ClaimId, ClaimCheckResult.NotCovered, run.Now, work.Source.Id), cancellationToken);
                 }
 
+                // Before the row moves, so a run that stops in between asks again. A source turned on later still settles it.
+                await verification.RequestAsync(work.Thesis!, item.Claim, cancellationToken);
                 await KeepOrDropAsync(run, row, WindowEnds(row), cancellationToken, UncoveredRecheckDays);
                 break;
         }
@@ -558,10 +565,23 @@ public sealed partial class ResolveDueClaimsHandler(
     // A claim that could not be decided this run: checked again tomorrow, through its window. A request to
     // bind an issuer is retried only through the bind window, in whole days, as binding later could name another
     // company. A claim whose verdict may be stored has no window: it is kept until a run applies the verdict.
-    private Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
+    private async Task DeferAsync(Run run, Work work, CancellationToken cancellationToken)
     {
         DueClaim row = work.Row;
-        return KeepOrDropAsync(run, row, work.VerdictStored ? DateTimeOffset.MaxValue : WindowEnds(row), cancellationToken);
+        await AskVerifiersIfOverdueAsync(work, cancellationToken);
+        await KeepOrDropAsync(run, row, work.VerdictStored ? DateTimeOffset.MaxValue : WindowEnds(row), cancellationToken);
+    }
+
+    // A covered claim its source has not settled for the fallback days after its deadline goes to trusted verifiers too (A1
+    // section 7), whatever holds it up; the daily look goes on, and an official result replaces theirs.
+    private async Task AskVerifiersIfOverdueAsync(Work work, CancellationToken cancellationToken)
+    {
+        if (work is { Row: { BindsIssuer: false, Watches: false }, VerdictStored: false, Thesis: { } thesis }
+            && thesis.Claims.FirstOrDefault(c => c.Id == work.Row.ClaimId) is { } claim
+            && timeProvider.GetUtcNow() >= claim.By.AddDays(verifierOptions.FallbackDays))
+        {
+            await verification.RequestAsync(thesis, claim, cancellationToken);
+        }
     }
 
     // A row's one window: a binding row's bind window (its deadline is the acceptance); a watch row until its deadline,
@@ -582,15 +602,15 @@ public sealed partial class ResolveDueClaimsHandler(
     private async Task RecordAsync(Work work, ClaimResolution verdict, CancellationToken cancellationToken)
     {
         await recorder.RecordAsync(verdict, cancellationToken);
-        QxResult<TrustTierReview> review = await mediator.SendAsync(new ReviewTrustTier.ReviewTrustTier(work.Author!.Value), cancellationToken);
+        QxResult<TrustTierReview> review = await mediator.SendAsync(new ReviewTrustTier.ReviewTrustTier(work.Thesis!.AgentId), cancellationToken);
         if (!review.IsSuccess)
         {
-            throw new InvalidOperationException($"The trust tier of agent {work.Author} was not reviewed ({review.Error!.Code}): {review.Error.Message}");
+            throw new InvalidOperationException($"The trust tier of agent {work.Thesis.AgentId} was not reviewed ({review.Error!.Code}): {review.Error.Message}");
         }
 
         if (review.Value.Before != review.Value.After)
         {
-            LogTierChanged(logger, work.Author.Value, review.Value.Before, review.Value.After);
+            LogTierChanged(logger, work.Thesis.AgentId, review.Value.Before, review.Value.After);
         }
     }
 
@@ -748,8 +768,8 @@ public sealed partial class ResolveDueClaimsHandler(
 
         public DataSource? Source { get; set; }
 
-        // The thesis's author, once its thesis is read.
-        public QxId? Author { get; set; }
+        // The thesis version, once it is read.
+        public Thesis? Thesis { get; set; }
 
         // True from the moment a verdict for the claim may be stored: the row is then never dropped by a window.
         public bool VerdictStored { get; set; }

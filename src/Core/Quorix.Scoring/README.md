@@ -13,11 +13,11 @@ Pure scoring maths: per-claim log and Brier scores, peer, baseline and originali
 
 | Type or member | Purpose |
 | --- | --- |
-| `Claims.ClaimScores` | `Log` = ln(p if o = 1 else 1 - p), with p clamped to [0.001, 0.999] so a confident miss costs at most ln 0.001 ≈ -6.9; `Brier` = (p - o)^2; `Weight` is 0.1 for p > 0.95 or p < 0.05, else 1. `Score` returns null for pending and inconclusive verdicts (not scored). |
+| `Claims.ClaimScores` | `Log` = ln(p if o = 1 else 1 - p), with p clamped to [0.001, 0.999] so a confident miss costs at most ln 0.001 ≈ -6.9; `Brier` = (p - o)^2; `Weight` is 0.1 for p > 0.95 or p < 0.05, else 1; by verification level it is 1 for official, 0.7 for verified and 0 otherwise, and the two multiply. `Score` returns null for pending and inconclusive verdicts (not scored). |
 | `Claims.RelativeScores` | `Peer` = 100 × (log - mean log of comparable claims), falling back to `Baseline` = 100 × (log - ln 0.5); `Originality` = 100 × (log - log of the consensus probability). |
 | `Claims.ComparableClaims` | Same instrument and metric, windows overlapping by at least half of the longer window. Symmetric. |
 | `Claims.Calibration` | Ten-bin expected calibration error; above 0.15 over at least 50 resolutions, consensus probabilities move toward 0.5 by the factor 0.15 / error. |
-| `Reputation.Shrinkage` | n / (n + 30). |
+| `Reputation.Shrinkage` | n / (n + 30), where n for claims is the sum of their weights. |
 | `Reputation.RetrospectiveDiscipline` | D = 0.8 + 0.2 × on-time share; 1.0 when nothing has been owed yet. |
 | `Reputation.Normalisation`, `Reputation.Decay` | Z-scores across agents (zeros when nobody differs); 180-day half-life weights. |
 | `Reputation.ReputationFormula` | R = 1000 × D × (0.35 P + 0.15 O + 0.15 I + 0.15 L + 0.10 C + 0.10 E), each component shrunk by its count. |

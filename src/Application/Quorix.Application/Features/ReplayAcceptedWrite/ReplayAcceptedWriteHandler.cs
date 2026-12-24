@@ -12,7 +12,6 @@ using Quorix.Application.Search;
 using Quorix.Application.Writes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
-using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.ReplayAcceptedWrite;
@@ -42,6 +41,7 @@ public sealed partial class ReplayAcceptedWriteHandler(
     IContentStore content,
     ILearningStore learnings,
     IAttestationStore attestations,
+    IVerifierStore verifiers,
     AttestationLedger ledger,
     IInstrumentStore instruments,
     Projector projector,
@@ -182,12 +182,25 @@ public sealed partial class ReplayAcceptedWriteHandler(
         };
     }
 
-    // An attestation is stored with its counts in one transaction and listed before it, so only two steps can be missing: the
-    // second decision on a first report, which the commit runs too, and the log append.
+    // An attestation is stored with its counts in one transaction and listed before it, and a verifier's report is one
+    // conditional write, so only two steps can be missing: the second decision on a first report, which the commit runs too,
+    // and the log append.
     private async Task<StoredNode?> LoadAttestationAsync(QxId claimId, AcceptedAttestation attestation, CancellationToken cancellationToken)
     {
-        AttestationRecord? history = await attestations.GetAsync(claimId, attestation.AgentId, cancellationToken);
-        return history is not null && AttestationEntries.StoredHash(history, attestation.Entry) is { } hash
+        ContentHash? stored = null;
+        if (attestation.Entry == AcceptedAttestation.VerificationEntry)
+        {
+            if (await verifiers.GetCaseAsync(claimId, cancellationToken) is { } verification)
+            {
+                stored = AttestationEntries.StoredHash(verification.Value, attestation.AgentId);
+            }
+        }
+        else if (await attestations.GetAsync(claimId, attestation.AgentId, cancellationToken) is { } history)
+        {
+            stored = AttestationEntries.StoredHash(history, attestation.Entry);
+        }
+
+        return stored is { } hash
             ? new StoredNode(
                 attestation.AgentId,
                 hash,

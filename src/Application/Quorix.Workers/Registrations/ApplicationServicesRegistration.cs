@@ -76,6 +76,7 @@ public static class ApplicationServicesRegistration
         builder.RegisterType<MarketClaimDeadlines>().As<IClaimDeadlines>().SingleInstance().IfNotRegistered(typeof(IClaimDeadlines));
         builder.RegisterInstance(ResolutionOptionsFrom(configuration));
         builder.RegisterInstance(AttestationOptions.Read(key => configuration[key]));
+        builder.RegisterInstance(VerifierOptions.Read(key => configuration[key]));
 
         // The API's catalog: the search index keeps only the context tags its vocabulary lists, and its liquidity tiers
         // say which instruments the leaderboards job counts.

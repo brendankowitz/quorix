@@ -73,6 +73,7 @@ internal static class ApplicationServicesRegistration
         }
 
         builder.RegisterInstance(AttestationOptions.Read(key => configuration[key]));
+        builder.RegisterInstance(VerifierOptions.Read(key => configuration[key]));
 
         // Reference data is not stored yet (the Markets, Instruments and Contexts tables have no store), so
         // the host serves the built-in seed catalog over the same markets.

@@ -2,7 +2,7 @@
 
 The per-market resolver interface and the launch resolvers: one end-of-day equity market (NYSE and Nasdaq), one round-the-clock crypto market, and the ECB's euro reference rates.
 
-**Status:** Implemented. The free sources of Amendment A1 live in `Quorix.DataLayer.MarketData`: SEC EDGAR fundamentals for NYSE and Nasdaq, and ECB reference rates for the `ECB` market. No free source covers US equity or crypto prices yet, so those claims stay unverified (`Unavailable`).
+**Status:** Implemented. The free sources of Amendment A1 live in `Quorix.DataLayer.MarketData`: SEC EDGAR fundamentals for NYSE and Nasdaq, and ECB reference rates for the `ECB` market. No free source covers US equity or crypto prices yet, so those claims are `Unavailable` and go to trusted verifiers.
 
 ## Why
 

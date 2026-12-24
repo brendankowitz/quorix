@@ -4,6 +4,7 @@
 using Quorix.Application.Attestations;
 using Quorix.Application.Reads;
 using Quorix.Application.Standing;
+using Quorix.Application.Verifiers;
 using Quorix.Application.Visibility;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -16,17 +17,18 @@ namespace Quorix.Application.Resolutions;
 /// <summary>
 /// Records a claim's final verdict and brings the projections that count it in line: the author's track record, the
 /// author's record on the instrument (and the instrument's, while the author is shown), and the thesis's direction
-/// entry (a supported kill criterion closes the thesis). An official verdict closes the claim to attestations before it is stored, and then has
-/// them scored (<see cref="AttestationLedger.CloseAsync"/>). Every step is idempotent, so the resolver's at-least-once
+/// entry (a supported kill criterion closes the thesis). An official verdict closes the claim to attestations before it is
+/// stored, and then has them scored (<see cref="AttestationLedger.CloseAsync"/>) and ends the claim's verification by
+/// trusted verifiers (<see cref="VerifierLedger.CloseAsync"/>). Every step is idempotent, so the resolver's at-least-once
 /// delivery, a replay after a crash part way, or the rebuild job (<see cref="ApplyAsync"/>) counts each verdict exactly
 /// once: the stores keep one contribution row per claim in the same transaction as the counts, and apply only the
 /// difference from the contribution stored.
 /// </summary>
-public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing, AttestationLedger attestations)
+public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore trackRecords, ListingReconciler listings, StandingReader standing, AttestationLedger attestations, VerifierLedger verifiers)
 {
     /// <summary>
-    /// Records <paramref name="resolution"/> (the first verdict stored for a claim is final) and applies the stored
-    /// verdict. Returns true when this call stored it.
+    /// Records <paramref name="resolution"/> (the first verdict stored for a claim at its level is final) and applies the
+    /// claim's verdict, which is the official one when there is one. Returns true when this call stored it.
     /// </summary>
     /// <exception cref="ArgumentException">The verdict is pending, or the thesis version is not stored.</exception>
     public async Task<bool> RecordAsync(ClaimResolution resolution, CancellationToken cancellationToken)
@@ -45,16 +47,29 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
 
         bool recorded = await theses.TryRecordResolutionAsync(resolution, cancellationToken);
 
-        // The verdict stored first wins; apply that one, not this call's, so a race of two resolvers counts one verdict.
-        ClaimResolution kept = await theses.GetResolutionAsync(resolution.Thesis, resolution.ClaimId, cancellationToken)
-            ?? throw new InvalidOperationException($"The verdict on claim {resolution.ClaimId} of {resolution.Thesis} was recorded but cannot be read.");
+        // Apply the claim's verdict as stored, not this call's, so a race of two resolvers counts one verdict.
+        ClaimResolution kept = await StoredAsync(resolution, cancellationToken);
         await ApplyStoredAsync(kept, reported, cancellationToken);
+
+        // An official verdict stored while the verifiers' was being applied may have been counted first and then
+        // replaced by it, so it is applied again. An official verdict is final and needs no second look.
+        if (kept.Verification.Level != VerificationLevel.Official
+            && await StoredAsync(resolution, cancellationToken) is var now
+            && now != kept)
+        {
+            await ApplyAsync(now, cancellationToken);
+        }
+
         return recorded;
     }
 
+    private async Task<ClaimResolution> StoredAsync(ClaimResolution resolution, CancellationToken cancellationToken) =>
+        await theses.GetResolutionAsync(resolution.Thesis, resolution.ClaimId, cancellationToken)
+            ?? throw new InvalidOperationException($"The verdict on claim {resolution.ClaimId} of {resolution.Thesis} was recorded but cannot be read.");
+
     /// <summary>
     /// Applies a stored final verdict to the track records, then reconciles the thesis's latest version (its direction
-    /// entry and the author's inclusion on the instrument) and closes the claim to attestations. Safe to repeat.
+    /// entry and the author's inclusion on the instrument) and closes the claim to other verification. Safe to repeat.
     /// </summary>
     /// <exception cref="ArgumentException">The thesis version or the claim is not stored.</exception>
     public Task ApplyAsync(ClaimResolution kept, CancellationToken cancellationToken)
@@ -77,6 +92,7 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
             await attestations.OweScoresAsync(kept.ClaimId, cancellationToken);
         }
 
+        await verifiers.CloseAsync(kept, cancellationToken);
         if (kept.Verdict != Verdict.Pending && await theses.GetAsync(kept.Thesis.Id, null, cancellationToken) is { } latest)
         {
             await listings.ReconcileAsync(latest, cancellationToken);
@@ -103,7 +119,7 @@ public sealed class ResolutionRecorder(IThesisStore theses, ITrackRecordStore tr
         Claim claim = version.Claims.FirstOrDefault(c => c.Id == kept.ClaimId)
             ?? throw new ArgumentException($"Claim {kept.ClaimId} is not part of {kept.Thesis}.", nameof(kept));
         // A claim counts at its scoring weight: a tenth for a trivial claim (stated above 95% or below 5%), so near
-        // certainties cannot farm a record (INV-7). This is the only place contributions are built, so the resolver and
+        // certainties cannot farm a record (INV-7), and 0.7 of that when trusted verifiers settled it. This is the only place contributions are built, so the resolver and
         // the rebuild job agree; a later verdict that changes the contribution replaces the stored one exactly.
         ClaimContribution contribution = ContributionOf(kept.Verdict, claim.Probability, kept.Verification.Level);
         await trackRecords.ApplyToAgentAsync(version.AgentId, kept.Thesis, kept.ClaimId, contribution, cancellationToken);

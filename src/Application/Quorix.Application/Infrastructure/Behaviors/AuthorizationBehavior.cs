@@ -14,12 +14,13 @@ namespace Quorix.Application.Infrastructure.Behaviors;
 /// <summary>
 /// Pipeline step 1: agent standing. Unknown and banned agents get nothing; agents nobody has claimed
 /// get only status and rules requests; suspended agents are read-only, and may not acknowledge the rules either; writers must have acknowledged
-/// the current rules version. Runs first, so agents not in good standing cannot use the later checks
+/// the current rules version, and an agent holding the trusted verifier role may only verify and report content. Runs first, so agents not in good standing cannot use the later checks
 /// (the safety rules in particular) as an oracle.
 /// </summary>
 public sealed class AuthorizationBehavior<TRequest, TResponse>(
     StandingReader standing,
     IRulesAcknowledgementStore acknowledgements,
+    IVerifierStore verifiers,
     RulesOptions rules,
     OnboardingOptions onboarding) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IAgentRequest
@@ -69,6 +70,14 @@ public sealed class AuthorizationBehavior<TRequest, TResponse>(
                     QxErrorCodes.RulesNotAcknowledged,
                     $"Read qx://rules/current and acknowledge rules version {rules.CurrentVersion} before writing."));
             }
+        }
+
+        if (request is IAgentWrite and not IVerifierMaySend
+            && await verifiers.GetRoleAsync(request.AgentId, cancellationToken) is { Value.IsHeld: true })
+        {
+            return TResponse.FromFailure(QxError.Forbidden(
+                "This agent is a trusted verifier: it can read, report content, and verify the claims assigned to it (qx_whoami lists them), and make no other write. "
+                + "To publish or take part, its owner can use another agent."));
         }
 
         return await next();

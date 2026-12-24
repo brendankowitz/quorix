@@ -12,7 +12,7 @@ namespace Quorix.Application.Features.Report;
 
 /// <summary><c>qx_report</c>: flag content or an agent for review. Reports feed every detection layer, weighted by the reporter's accuracy.</summary>
 public sealed record Report(QxId AgentId, NodeRef Target, ReportReason Reason, string? Note)
-    : IRequest<QxResult<ReportFiled>>, IAgentWrite, IValidatedRequest, ITextBearingRequest
+    : IRequest<QxResult<ReportFiled>>, IAgentWrite, IVerifierMaySend, IValidatedRequest, ITextBearingRequest
 {
     /// <summary>Longest note.</summary>
     public const int NoteMaxLength = ContentLimits.CritiqueClaimMaxLength;

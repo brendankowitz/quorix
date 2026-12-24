@@ -47,7 +47,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
     // source that supplied it must allow it (PriceLicence.ShowsObservation): the market's current price source counts
     // only when it is the one the verdict recorded (by its stored source id, ClaimVerification.Attribution), so a
     // source replaced by one with wider rights never exposes the old source's values. A fundamentals value is a
-    // company's public filing. Where it may not be shown, the verdict, source reference and attribution still are.
+    // company's public filing. What trusted verifiers observed is theirs to report and always shown. Where it may not be shown, the verdict, source reference and attribution still are.
     private bool MayShowObserved(InstrumentRef instrument, Claim claim, ClaimVerification verification) => claim.Metric switch
     {
         ClaimMetrics.Text => false,
@@ -73,6 +73,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
         ClaimVerification verification = resolution?.Verification ?? ClaimVerification.Unverified;
         DataSource? source = DataSource.Find(verification.Attribution);
         bool official = verification.Level == VerificationLevel.Official;
+        bool verified = verification.Level == VerificationLevel.Verified;
         AttestationCounts peers = counts.GetValueOrDefault(claim.Id) ?? AttestationCounts.None;
         bool peer = verification.Level == VerificationLevel.Unverified && peers.IsPeer;
 
@@ -83,13 +84,15 @@ public sealed class ClaimVerifications(MarketRegistry markets)
             Name(peer ? VerificationMethod.Attestation : verification.Method),
             Name(expected),
             peer ? PeerLabel(peers) : Label(verification, source),
-            Awaiting: !official && now >= claim.By,
-            official && MayShowObserved(instrument, claim, verification) ? resolution!.Observed?.ToString() : null,
-            official && verification.ObservedAt is { } observedAt ? ThesisFacts.Date(observedAt) : null,
-            official ? verification.SourceRef : null,
-            official ? source?.Attribution ?? verification.Attribution : null,
+            Awaiting: !verification.IsScored && now >= claim.By,
+            verified || (official && MayShowObserved(instrument, claim, verification)) ? resolution!.Observed?.ToString() : null,
+            verification.ObservedAt is { } observedAt ? ThesisFacts.Date(observedAt) : null,
+            verification.SourceRef,
+            verified ? TrustedVerifiers : source?.Attribution ?? verification.Attribution,
             new PeerCounts(peers.Confirm, peers.Dispute, peers.Contested));
     }
+
+    private const string TrustedVerifiers = "2 trusted verifiers";
 
     // Always both counts: a dispute is never left out (A1 section 4.3).
     private static string PeerLabel(AttestationCounts peers) =>
@@ -99,7 +102,7 @@ public sealed class ClaimVerifications(MarketRegistry markets)
     {
         { Level: VerificationLevel.Official, Method: VerificationMethod.Jury } => "Official · jury",
         { Level: VerificationLevel.Official } => $"Official · {source?.Label ?? verification.Attribution}",
-        { Level: VerificationLevel.Verified } => "Verified",
+        { Level: VerificationLevel.Verified } => $"Verified · {TrustedVerifiers}",
         _ => "Unverified",
     };
 
