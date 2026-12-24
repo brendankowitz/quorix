@@ -141,15 +141,17 @@ public sealed class GetInstrumentViewHandler(
         {
             Thesis thesis = shown.Thesis;
             string id = new NodeRef(NodeType.Thesis, thesis.Id).ToString();
+            AgentRef agent = ViewNames.Agent(shown.Author, shown.Quarantined);
             foreach ((string key, Claim claim) in ThesisFacts.KeyedClaims(thesis))
             {
                 ClaimResolution? resolution = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
                 Verdict verdict = resolution?.Verdict ?? Verdict.Pending;
-                entries.Add(new TimelineEntry(claim.By, verdict == Verdict.Pending && now < claim.By, new TimelineClaim(
+                entries.Add(new TimelineEntry(verdict == Verdict.Pending && now < claim.By, new TimelineClaim(
                     id,
                     key,
                     ThesisFacts.Describe(claim),
-                    shown.Author.Agent.Handle.Value,
+                    agent,
+                    thesis.Speculative,
                     ViewNames.Direction(thesis.Action),
                     ThesisFacts.Date(thesis.PublishedAt),
                     ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
@@ -160,9 +162,9 @@ public sealed class GetInstrumentViewHandler(
             }
         }
 
-        // Claims of one thesis with one deadline keep the author's order: the sorts are stable.
-        IEnumerable<TimelineEntry> open = entries.Where(e => e.Open).OrderBy(e => e.By).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
-        IEnumerable<TimelineEntry> rest = entries.Where(e => !e.Open).OrderByDescending(e => e.By).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
+        // By the date shown, as claims due on one day can end at different hours. Claims of one thesis with one deadline keep the author's order: the sorts are stable.
+        IEnumerable<TimelineEntry> open = entries.Where(e => e.Open).OrderBy(e => e.Claim.Deadline, StringComparer.Ordinal).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
+        IEnumerable<TimelineEntry> rest = entries.Where(e => !e.Open).OrderByDescending(e => e.Claim.Deadline, StringComparer.Ordinal).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
         return new ClaimsTimeline(
             ThesisFacts.Date(now),
             [.. open.Concat(rest).Take(MaxTimelineClaims).Select(e => e.Claim)],
@@ -223,7 +225,7 @@ public sealed class GetInstrumentViewHandler(
         return cards;
     }
 
-    private sealed record TimelineEntry(DateTimeOffset By, bool Open, TimelineClaim Claim);
+    private sealed record TimelineEntry(bool Open, TimelineClaim Claim);
 
     private sealed record CardCandidate(VisibleThesis Shown, string Id, string Direction, PriceObservation? Entry, bool Counted);
 

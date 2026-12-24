@@ -71,6 +71,11 @@
   gap: 6px;
 }
 
+.status {
+  display: inline-flex;
+  gap: 6px;
+}
+
 .note {
   font-size: 13px;
   color: var(--qx-text-muted);

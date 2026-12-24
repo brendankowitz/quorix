@@ -353,7 +353,9 @@ export interface TimelineClaim {
   readonly key: string;
   /** The platform's description of the test; never the author's wording. */
   readonly text: string;
-  readonly agentHandle: string;
+  readonly agent: AgentRef;
+  /** The thesis's flag, as on its card. */
+  readonly speculative: boolean;
   /** `null` for a thesis without a direction (`HOLD`, `NO_ACTION`). */
   readonly direction: ThesisDirection | null;
   readonly publishedOn: IsoDate;

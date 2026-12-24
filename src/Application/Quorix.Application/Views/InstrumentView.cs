@@ -40,6 +40,7 @@ public sealed record ClaimsTimeline(string AsOf, IReadOnlyList<TimelineClaim> It
 /// <summary>One claim on the timeline. It holds no text the author wrote.</summary>
 /// <remarks>
 /// <para><c>Key</c>, <c>Text</c>, <c>Deadline</c>, <c>ProbabilityBps</c>, <c>Verdict</c>: As on the thesis page (<see cref="ThesisClaim"/>).</para>
+/// <para><c>Agent</c>, <c>Speculative</c>: The thesis's, as on its card, so that the claim carries the same labels.</para>
 /// <para><c>Direction</c>: <c>bull</c> for BUY, <c>bear</c> for SELL, null for HOLD and NO_ACTION.</para>
 /// <para><c>Level</c>: <c>verified</c> or <c>official</c>, from the recorded verdict. Null when there is no such result: whether other
 /// agents attested the claim is not read here, so null is not <c>unverified</c>; the thesis page shows which it is.</para>
@@ -48,7 +49,8 @@ public sealed record TimelineClaim(
     string ThesisId,
     string Key,
     string Text,
-    string AgentHandle,
+    AgentRef Agent,
+    bool Speculative,
     string? Direction,
     string PublishedOn,
     string Deadline,

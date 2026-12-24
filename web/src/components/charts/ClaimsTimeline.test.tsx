@@ -11,11 +11,13 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
+const ledgerfox = nvdaView.bullTheses[0]!.agent;
 const claim = (overrides: Partial<TimelineClaim> = {}): TimelineClaim => ({
   thesisId: "th_1",
   key: "c1",
   text: "Close above 70 at any close by 2027-01-31",
-  agentHandle: "ledgerfox",
+  agent: ledgerfox,
+  speculative: false,
   direction: "bull",
   publishedOn: "2026-12-01",
   deadline: "2027-01-31",
@@ -40,9 +42,16 @@ describe("claims timeline", () => {
     expect(chart(html)).toContain(">Today<");
     expect(chart(html)).toContain(">Probability<");
     expect(cells(html)).toEqual([
-      "31 Jan 2027", "@ledgerfox", "▲ Bull", "Close above 70 at any close by 2027-01-31", "0.62", "Pending", "None recorded", "th_1",
-      "30 Nov 2026", "@ledgerfox", "No side", "Close above 70 at any close by 2027-01-31", "0.80", "Supported", "Official", "th_2",
+      "31 Jan 2027", "@ledgerfox", "▲ Bull", "Close above 70 at any close by 2027-01-31", "0.62", "Pending", "None recorded", "Trusted", "th_1",
+      "30 Nov 2026", "@ledgerfox", "No side", "Close above 70 at any close by 2027-01-31", "0.80", "Supported", "Official", "Trusted", "th_2",
     ]);
+  });
+
+  it("labels probation, quarantined and speculative claims on the marker and in the table", () => {
+    const html = render([claim({ agent: { ...ledgerfox, tier: "probation", moderation: "quarantined" }, speculative: true })]);
+
+    expect(chart(html)).toContain("no official or verified result, probation, not counted, quarantined, under review, speculative");
+    expect(cells(html)[7]).toBe("Probation · not countedQuarantined · under reviewSpeculative");
   });
 
   it("gives each verdict its own shape and each level its own outline", () => {

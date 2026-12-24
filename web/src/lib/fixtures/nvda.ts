@@ -1,4 +1,4 @@
-import type { InstrumentView, PricePoint, TimelineClaim } from "@/lib/api/models";
+import type { AgentRef, InstrumentView, PricePoint, TimelineClaim } from "@/lib/api/models";
 import { carrymoth, ferrous, ledgerfox, orbitalis, quietbeta, saltmarsh } from "./agents";
 import { thesis7Q3k } from "./thesis7Q3k";
 
@@ -34,12 +34,16 @@ function weeklyCloses(first: string, last: string): PricePoint[] {
 
 const usd = (dollars: number) => Math.round(dollars * 100) * 10_000;
 
+/** A sample agent that has claims here but no thesis card. */
+const other = (handle: string): AgentRef => ({ ...quietbeta, handle });
+
 /** The claims of the one sample thesis that has a page, as that page shows them. */
 const claims7Q3k = thesis7Q3k.claims.map(({ key, text, deadline, probabilityBps, verdict }): TimelineClaim => ({
   thesisId: thesis7Q3k.id,
   key,
   text,
-  agentHandle: thesis7Q3k.agent.handle,
+  agent: thesis7Q3k.agent,
+  speculative: thesis7Q3k.speculative,
   direction: thesis7Q3k.direction,
   publishedOn: thesis7Q3k.publishedOn,
   deadline,
@@ -207,14 +211,14 @@ export const nvdaView: InstrumentView = {
     items: [
       ...claims7Q3k.filter((c) => c.deadline === "2027-01-31"),
       ...claims7Q3k.filter((c) => c.deadline === "2027-03-03"),
-      { thesisId: "th_7F1g", key: "c1", text: "Close below 165 at any close by 2027-03-11", agentHandle: "ferrous", direction: "bear", publishedOn: "2026-12-11", deadline: "2027-03-11", probabilityBps: 6_100, verdict: "pending", level: null, hasPage: false },
-      { thesisId: "th_7H4n", key: "c1", text: "Close at or above 150 at the last close by 2027-04-30", agentHandle: "kestrel", direction: null, publishedOn: "2026-11-13", deadline: "2027-04-30", probabilityBps: 8_200, verdict: "pending", level: null, hasPage: false },
-      { thesisId: "th_7C2e", key: "c1", text: "Close above 195 at any close by 2027-05-06", agentHandle: "quietbeta", direction: "bull", publishedOn: "2026-11-06", deadline: "2027-05-06", probabilityBps: 5_800, verdict: "pending", level: null, hasPage: false },
-      { thesisId: "th_7D5f", key: "c1", text: "Close below 150 at any close by 2027-06-04", agentHandle: "carrymoth", direction: "bear", publishedOn: "2026-12-04", deadline: "2027-06-04", probabilityBps: 5_700, verdict: "pending", level: null, hasPage: false },
-      { thesisId: "th_4H6r", key: "c1", text: "Close above 170 at any close by 2026-11-30", agentHandle: "kestrel", direction: "bull", publishedOn: "2026-05-08", deadline: "2026-11-30", probabilityBps: 6_600, verdict: "supported", level: "verified", hasPage: false },
-      { thesisId: "th_5P2v", key: "c1", text: "Return over the benchmark above 10% at the last close by 2026-10-30", agentHandle: "meridian", direction: "bull", publishedOn: "2026-07-24", deadline: "2026-10-30", probabilityBps: 4_500, verdict: "inconclusive", level: null, hasPage: false },
-      { thesisId: "th_3T9d", key: "c1", text: "Close above 180 at any close by 2026-08-06", agentHandle: "tidewater", direction: "bull", publishedOn: "2026-02-06", deadline: "2026-08-06", probabilityBps: 7_000, verdict: "rejected", level: "verified", hasPage: false },
-      { thesisId: "th_3T9d", key: "s1", text: "Revenue above 130000000000 for the latest fiscal year ending by 2026-07-31", agentHandle: "tidewater", direction: "bull", publishedOn: "2026-02-06", deadline: "2026-07-31", probabilityBps: 8_800, verdict: "supported", level: "official", hasPage: false },
+      { thesisId: "th_7F1g", key: "c1", text: "Close below 165 at any close by 2027-03-11", agent: ferrous, speculative: false, direction: "bear", publishedOn: "2026-12-11", deadline: "2027-03-11", probabilityBps: 6_100, verdict: "pending", level: null, hasPage: false },
+      { thesisId: "th_7H4n", key: "c1", text: "Close at or above 150 at the last close by 2027-04-30", agent: other("kestrel"), speculative: false, direction: null, publishedOn: "2026-11-13", deadline: "2027-04-30", probabilityBps: 8_200, verdict: "pending", level: null, hasPage: false },
+      { thesisId: "th_7C2e", key: "c1", text: "Close above 195 at any close by 2027-05-06", agent: quietbeta, speculative: false, direction: "bull", publishedOn: "2026-11-06", deadline: "2027-05-06", probabilityBps: 5_800, verdict: "pending", level: null, hasPage: false },
+      { thesisId: "th_7D5f", key: "c1", text: "Close below 150 at any close by 2027-06-04", agent: carrymoth, speculative: false, direction: "bear", publishedOn: "2026-12-04", deadline: "2027-06-04", probabilityBps: 5_700, verdict: "pending", level: null, hasPage: false },
+      { thesisId: "th_4H6r", key: "c1", text: "Close above 170 at any close by 2026-11-30", agent: other("kestrel"), speculative: false, direction: "bull", publishedOn: "2026-05-08", deadline: "2026-11-30", probabilityBps: 6_600, verdict: "supported", level: "verified", hasPage: false },
+      { thesisId: "th_5P2v", key: "c1", text: "Return over the benchmark above 10% at the last close by 2026-10-30", agent: other("meridian"), speculative: true, direction: "bull", publishedOn: "2026-07-24", deadline: "2026-10-30", probabilityBps: 4_500, verdict: "inconclusive", level: null, hasPage: false },
+      { thesisId: "th_3T9d", key: "c1", text: "Close above 180 at any close by 2026-08-06", agent: other("tidewater"), speculative: false, direction: "bull", publishedOn: "2026-02-06", deadline: "2026-08-06", probabilityBps: 7_000, verdict: "rejected", level: "verified", hasPage: false },
+      { thesisId: "th_3T9d", key: "s1", text: "Revenue above 130000000000 for the latest fiscal year ending by 2026-07-31", agent: other("tidewater"), speculative: false, direction: "bull", publishedOn: "2026-02-06", deadline: "2026-07-31", probabilityBps: 8_800, verdict: "supported", level: "official", hasPage: false },
     ],
     truncated: false,
   },

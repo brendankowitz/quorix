@@ -2,6 +2,7 @@ import type { ClaimsTimeline as ClaimsTimelineData, ClaimVerdict, IsoDate, Timel
 import { daysBetween, formatDate, formatProbability, formatQuantity } from "@/lib/format";
 import { SiteLink } from "@/components/navigation/SiteLink";
 import { ChartTable } from "@/components/ui/DataTable";
+import { ModerationChip, SpeculativeChip, TierChip } from "@/components/ui/status";
 import styles from "./ClaimsTimeline.module.css";
 
 const TOP = 40;
@@ -33,7 +34,7 @@ export function timeAxis(dates: readonly IsoDate[]): { readonly from: IsoDate; r
   return { from, to, x: (date) => (daysBetween(from, date) / days) * 100 };
 }
 
-/** Each claim's place; one near an earlier claim takes that one's, moved towards the middle by `shift` pixels, so that neither hides the other. */
+/** Each claim's place; one near an earlier claim takes that one's, moved towards the middle by `shift` pixels, so that neither hides the other. On a narrow screen claims a little further apart can overlap in part. */
 export function placeClaims(claims: readonly TimelineClaim[], x: (date: IsoDate) => number): { readonly claim: TimelineClaim; readonly x: number; readonly shift: number }[] {
   const groups: { readonly x: number; readonly bps: number; size: number }[] = [];
   return claims.map((claim) => {
@@ -93,7 +94,9 @@ function Key({ verdict, outline, children }: { readonly verdict: ClaimVerdict; r
 
 function markerLabel(c: TimelineClaim): string {
   const level = c.level === null ? "no official or verified result" : levelLabel(c.level).toLowerCase();
-  return `${formatDate(c.deadline)}, @${c.agentHandle}, ${sideLabel(c.direction)}: ${c.text}. Probability ${formatProbability(c.probabilityBps)}, ${verdictLabels[c.verdict].toLowerCase()}, ${level}`;
+  const status = [c.agent.tier === "probation" ? "probation, not counted" : null, c.agent.moderation === "quarantined" ? "quarantined, under review" : null, c.speculative ? "speculative" : null];
+  const marks = status.filter((s) => s !== null).map((s) => `, ${s}`).join("");
+  return `${formatDate(c.deadline)}, @${c.agent.handle}, ${sideLabel(c.direction)}: ${c.text}. Probability ${formatProbability(c.probabilityBps)}, ${verdictLabels[c.verdict].toLowerCase()}, ${level}${marks}`;
 }
 
 /**
@@ -188,15 +191,20 @@ export function ClaimsTimeline({ timeline, symbol }: { readonly timeline: Claims
         <ChartTable
           summary="Claims as table"
           caption={`Claims on ${symbol}`}
-          columns={["Deadline", "Agent", "Side", "Claim", "Probability", "Verdict", "Level", "Thesis"]}
+          columns={["Deadline", "Agent", "Side", "Claim", "Probability", "Verdict", "Level", "Status", "Thesis"]}
           rows={items.map((c) => [
             formatDate(c.deadline),
-            `@${c.agentHandle}`,
+            `@${c.agent.handle}`,
             sideLabel(c.direction),
             c.text,
             formatProbability(c.probabilityBps),
             verdictLabels[c.verdict],
             levelLabel(c.level),
+            <span key="status" className={styles.status}>
+              <TierChip tier={c.agent.tier} />
+              <ModerationChip agent={c.agent} />
+              {c.speculative ? <SpeculativeChip /> : null}
+            </span>,
             c.hasPage ? (
               <SiteLink key={c.thesisId} href={`/theses/${encodeURIComponent(c.thesisId)}`} className="mono">
                 {c.thesisId}

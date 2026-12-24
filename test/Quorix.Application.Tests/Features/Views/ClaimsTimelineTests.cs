@@ -54,7 +54,7 @@ public sealed class ClaimsTimelineTests
         page.Claims.Truncated.ShouldBeFalse();
         page.Claims.Items.Select(c => c.Key).ShouldBe(["c1", "s1", "c2"]);
         page.Claims.Items.Select(c => (c.Key, c.Text, c.Deadline, c.ProbabilityBps, c.Verdict)).ShouldBe(own.Claims.Select(c => (c.Key, c.Text, c.Deadline, c.ProbabilityBps, c.Verdict)));
-        page.Claims.Items.ShouldAllBe(c => c.ThesisId == own.Id && c.AgentHandle == own.Agent.Handle && c.Direction == "bull" && c.PublishedOn == own.PublishedOn && c.HasPage);
+        page.Claims.Items.ShouldAllBe(c => c.ThesisId == own.Id && c.Agent == own.Agent && c.Speculative == own.Speculative && c.Direction == "bull" && c.PublishedOn == own.PublishedOn && c.HasPage);
         own.Claims.ShouldAllBe(c => c.AuthorText == Wording);
         JsonSerializer.Serialize(page.Claims).ShouldNotContain("wording", Case.Insensitive);
     }
@@ -80,6 +80,23 @@ public sealed class ClaimsTimelineTests
             (1, null, "pending"), (3, "bear", "pending"), (10, "bull", "pending"),
             (2, "bull", "supported"), (-2, "bear", "pending"), (-5, "bull", "pending"), (-9, null, "pending"),
         ]);
+    }
+
+    [Fact]
+    public async Task GivenClaimsDueOnOneDayAtDifferentHours_WhenTheInstrumentPageIsRead_ThenTheyKeepTheAuthorsOrder()
+    {
+        // Arrange: midnight is the end of the day before, which is also the day of the session close.
+        using TestHost host = CatalogHost();
+        DateTimeOffset midnight = new(host.Today.AddDays(5).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        Thesis copy = await CopyAsync(host, await PublishAsync(host), ThesisAction.Buy, midnight, midnight.AddHours(-4));
+
+        // Act
+        string id = new NodeRef(NodeType.Thesis, copy.Id).ToString();
+        TimelineClaim[] items = [.. (await ReadAsync(host)).Claims.Items.Where(c => c.ThesisId == id)];
+
+        // Assert
+        items.Select(c => c.Key).ShouldBe(["c1", "c2"]);
+        items[0].Deadline.ShouldBe(items[1].Deadline);
     }
 
     [Theory]
@@ -168,7 +185,9 @@ public sealed class ClaimsTimelineTests
 
         // Assert
         page.BullTheses.ShouldHaveSingleItem().Agent.Moderation.ShouldBe("quarantined");
-        page.Claims.Items.ShouldHaveSingleItem().Text.ShouldStartWith("Judged by a jury by ");
+        TimelineClaim claim = page.Claims.Items.ShouldHaveSingleItem();
+        claim.Agent.Moderation.ShouldBe("quarantined");
+        claim.Text.ShouldStartWith("Judged by a jury by ");
         JsonSerializer.Serialize(page).ShouldNotContain("wording", Case.Insensitive);
     }
 
