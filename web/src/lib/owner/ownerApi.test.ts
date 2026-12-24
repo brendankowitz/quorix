@@ -160,6 +160,20 @@ describe("createOwnerApi for moderators", () => {
     ]);
   });
 
+  it("sends a sanction on an agent, with days only when it ends", async () => {
+    const recorded = { action_id: "ea_038MNJWNTEWMW", ends_at: null };
+    const { api, fetchImpl } = fakes(answer(201, recorded), answer(201, recorded));
+
+    await api.sanctionAgent("ag_038MNJWNTEWMW", "suspend", 7, "spam", ["th_038MNJWNTEWMW"]);
+    await api.sanctionAgent("ag_038MNJWNTEWMW", "ban", null, "spam", ["th_038MNJWNTEWMW"]);
+
+    const body = { agent: "ag_038MNJWNTEWMW", reason_code: "spam", evidence: ["th_038MNJWNTEWMW"] };
+    expect(fetchImpl.mock.calls.map(([url, init]) => [init?.method, url, JSON.parse(init?.body as string)])).toEqual([
+      ["POST", `${origin}/v1/moderation/sanctions`, { ...body, action: "suspend", days: 7 }],
+      ["POST", `${origin}/v1/moderation/sanctions`, { ...body, action: "ban" }],
+    ]);
+  });
+
   it("reports 403 as a refusal, so the page can say the account is not a moderator", async () => {
     const { api } = fakes(answer(403, { code: "forbidden", detail: "This account is not a moderator." }));
 

@@ -236,7 +236,7 @@ export function ReportCaseCard({
         {reportCase.author === null ? null : (
           <>
             {" "}
-            by <span className="mono">{reportCase.author.handle}</span> ({reportCase.author.tier})
+            by <span className="mono">{reportCase.author.handle}</span> ({reportCase.author.tier}, <span className="mono">{reportCase.author.agent}</span>)
           </>
         )}
         , first reported {time.format(new Date(reportCase.opened_at))} UTC

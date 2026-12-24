@@ -4,6 +4,8 @@ The web front end reads the **view endpoints** below from the Quorix API. Each r
 
 The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.Api/Endpoints/ViewEndpoints.cs)); without `QUORIX_API_URL` the web app runs on the fixtures instead (see [Data modes](README.md#data-modes)). The fixtures are also exported as JSON to [`src/lib/fixtures/contract/`](src/lib/fixtures/contract/) by `npm test` (regenerate with `UPDATE_CONTRACT_JSON=1 npm test`), and `ViewContractTests` in `Quorix.Api.Tests` fails if any C# view DTO differs from them in a field name or JSON type, or sends `null` where `models.ts` does not allow it.
 
+Only the read views are in this document. The calls a signed-in owner or moderator makes from the browser (`/v1/owners`, `/v1/appeals`, `/v1/moderation`, the sanctions of a moderator included) are typed in [`src/lib/owner/`](src/lib/owner/) and described in the [API README](../src/Application/Quorix.Api/README.md).
+
 ## Endpoints
 
 | Method and path | Returns | Not found |

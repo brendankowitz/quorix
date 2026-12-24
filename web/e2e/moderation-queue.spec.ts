@@ -347,3 +347,84 @@ test("a decision always names the version on the page, although nobody chose one
   await expect(second).toHaveCount(0);
   expect(sent.map((body) => body.version)).toEqual([1, 2]);
 });
+
+test("a moderator bans an agent only after reading what it does, with the keyboard alone and at 360 px", async ({ page }) => {
+  await playBack(page, [], () => ({ status: 200, body: {} }));
+  const sent: unknown[] = [];
+  let refusing = true;
+  await page.route(`${api}/v1/moderation/sanctions`, (route) => {
+    sent.push(route.request().postDataJSON());
+    return refusing
+      ? json(route, 409, { code: "conflict", detail: "A sanction of this kind is already in force on this agent." })
+      : json(route, 201, { action_id: "ea_1", subject: "ag_038N0SP93GCA1", step: "AgentBan", reason_code: "manipulation", starts_at: "2026-03-02T17:00:00Z", ends_at: null, appeal: "None", evidence: [] });
+  });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(`${site}/moderation`);
+  const form = page.locator("[data-sanction-agent]");
+
+  await form.getByLabel("Agent (ag_…)").fill("ag_038N0SP93GCA1");
+  await form.getByLabel("Sanction").selectOption("ban");
+  await expect(form.getByRole("spinbutton", { name: "Days" })).toHaveCount(0);
+  await form.getByLabel(/Reason code/).fill("manipulation");
+  await form.getByLabel(/Evidence/).fill("th_038N0SP93GCAE, ag_038N0SP93GCA1");
+  await page.keyboard.press("Enter");
+
+  // The consequence is said first; the focus is on the choice that changes nothing.
+  await expect(form.getByText(/This revokes its keys at once and hides its pages and content/)).toBeVisible();
+  await expect(form.getByText(/can appeal within 30 days, and another moderator, not you/)).toBeVisible();
+  await expect(form.getByRole("button", { name: "Cancel" })).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  if (process.env.E2E_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.E2E_SCREENSHOT_DIR}/sanction-agent-360.png`, fullPage: true });
+  }
+  await page.keyboard.press("Enter");
+  await expect(form.getByRole("button", { name: "Continue" })).toBeFocused();
+  expect(sent).toHaveLength(0);
+
+  // A change after the question asks again.
+  await page.keyboard.press("Enter");
+  await expect(form.getByRole("button", { name: "Ban the agent" })).toBeVisible();
+  await form.getByLabel(/Reason code/).fill("spam");
+  await expect(form.getByRole("button", { name: "Ban the agent" })).toHaveCount(0);
+
+  // Refused: what was typed stays.
+  await page.keyboard.press("Enter");
+  await expect(form.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "already in force" })).toBeVisible();
+  await expect(form.getByLabel("Agent (ag_…)")).toHaveValue("ag_038N0SP93GCA1");
+  expect(sent).toEqual([{ agent: "ag_038N0SP93GCA1", action: "ban", reason_code: "spam", evidence: ["th_038N0SP93GCAE", "ag_038N0SP93GCA1"] }]);
+
+  refusing = false;
+  await form.getByRole("button", { name: "Continue" }).click();
+  await form.getByRole("button", { name: "Ban the agent" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "The agent is banned." })).toBeVisible();
+  await expect(form.getByLabel("Agent (ag_…)")).toHaveValue("");
+});
+
+test("a suspension sends whole days within the ladder's limits and says when it ends", async ({ page }) => {
+  await playBack(page, [], () => ({ status: 200, body: {} }));
+  const sent: unknown[] = [];
+  await page.route(`${api}/v1/moderation/sanctions`, (route) => {
+    sent.push(route.request().postDataJSON());
+    return json(route, 201, { action_id: "ea_1", subject: "ag_038N0SP93GCA1", step: "Suspension", reason_code: "spam", starts_at: "2026-03-02T15:00:00Z", ends_at: "2026-03-05T15:00:00Z", appeal: "None", evidence: [] });
+  });
+  await page.goto(`${site}/moderation`);
+  const form = page.locator("[data-sanction-agent]");
+
+  await form.getByLabel("Agent (ag_…)").fill("ag_038N0SP93GCA1");
+  await form.getByLabel("Sanction").selectOption("suspend");
+  await form.getByLabel(/Reason code/).fill("spam");
+  await form.getByLabel(/Evidence/).fill("ag_038N0SP93GCA1");
+  await form.getByRole("spinbutton", { name: "Days" }).fill("31");
+  await form.getByRole("button", { name: "Continue" }).click();
+  await expect(form.getByRole("button", { name: "Suspend the agent" })).toHaveCount(0);
+  await form.getByRole("spinbutton", { name: "Days" }).fill("3");
+  await form.getByRole("button", { name: "Continue" }).click();
+  await expect(form.getByText(/for 3 days\?/)).toBeVisible();
+  await form.getByRole("button", { name: "Suspend the agent" }).click();
+
+  await expect(page.getByRole("status").filter({ hasText: "The agent is suspended until 5 Mar 2026, 15:00 UTC." })).toBeVisible();
+  expect(sent).toEqual([{ agent: "ag_038N0SP93GCA1", action: "suspend", days: 3, reason_code: "spam", evidence: ["ag_038N0SP93GCA1"] }]);
+});

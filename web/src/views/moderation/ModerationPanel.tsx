@@ -7,6 +7,7 @@ import { AgentText } from "@/components/ui/AgentText";
 import { accessLost, createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
 import { ReportQueue } from "./ReportQueue";
+import { evidenceIds, noSanction, sanctioned, SanctionAgentForm, type SanctionDraft } from "./SanctionAgentForm";
 
 type Stage =
   | { readonly kind: "loading" }
@@ -18,6 +19,7 @@ type Stage =
 
 /** What the moderator typed. The panel holds it, so it is still there when the page comes back after a read. */
 interface Drafts {
+  readonly sanction: SanctionDraft;
   readonly appeal: AppealDraft;
   readonly network: NetworkDraft;
   /** Reason codes for lifting, by sanction ID. */
@@ -38,6 +40,7 @@ interface NetworkDraft {
 }
 
 const noDrafts: Drafts = {
+  sanction: noSanction,
   appeal: { subject: "", actionId: "", decision: "" },
   network: { network: "", action: "throttle", reason: "", minutes: "60" },
   lift: {},
@@ -53,7 +56,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState(noDrafts);
-  // What the last action answered, and which controls it belongs beside ("appeal", "network", "session", or a
+  // What the last action answered, and which controls it belongs beside ("sanction", "appeal", "network", "session", or a
   // sanction's ID for its own Lift form), so the answer appears where the person is looking.
   const [outcome, setOutcome] = useState<{ readonly at: string; readonly problem: string | null; readonly done: string | null } | null>(null);
   const api = useMemo(() => (typeof navigator !== "undefined" && navigator.credentials ? createOwnerApi(apiOrigin, navigator.credentials) : null), [apiOrigin]);
@@ -108,11 +111,13 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
   const signOut = () => run("session", () => api!.signOut());
 
-  async function run(at: string, action: () => Promise<unknown>, success?: string, successAt: string = at): Promise<boolean> {
+  async function run<T>(at: string, action: () => Promise<T>, said?: string | ((answer: T) => string), successAt: string = at): Promise<boolean> {
     setBusy(true);
     setOutcome(null);
+    let success: string | undefined;
     try {
-      await action();
+      const answer = await action();
+      success = typeof said === "function" ? said(answer) : said;
     } catch (error) {
       if (error instanceof OwnerApiError && error.code === "not_configured") {
         // Sign-in is switched off here; asking again would only read as signed out.
@@ -223,6 +228,25 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   return (
     <>
       <ReportQueue apiOrigin={apiOrigin} onAccessLost={queueRefused} />
+
+      <Panel title="Sanction an agent">
+        <p className={styles.note}>
+          Restrict, suspend or ban one agent. You cannot sanction your own agents. An agent has one sanction of each kind at a time. Owners cannot be sanctioned here.
+        </p>
+        <SanctionAgentForm
+          busy={busy}
+          draft={drafts.sanction}
+          onDraft={(sanction) => setDrafts((all) => ({ ...all, sanction }))}
+          onApply={async (sent) => {
+            const { agent, action, days, reason, evidence } = sent;
+            if (await run("sanction", () => api!.sanctionAgent(agent.trim(), action, action === "ban" ? null : Number(days), reason.trim(), evidenceIds(evidence)), (recorded) => sanctioned(action, recorded))) {
+              // What was typed since is for the next one, so it stays.
+              setDrafts((all) => (all.sanction === sent ? { ...all, sanction: noSanction } : all));
+            }
+          }}
+        />
+        {messages("sanction")}
+      </Panel>
 
       <Panel title="Decide an appeal">
         <p className={styles.note}>

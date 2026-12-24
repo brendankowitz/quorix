@@ -41,14 +41,14 @@ describe("TrustAndSafetyView", () => {
     expect(html).toContain("A moderator can decide an appeal of it");
     expect(html).toContain("Today automation applies only notices and content quarantines");
     expect(html).toContain("After a report, a moderator can also give a notice");
-    expect(html.replace(/\s+/g, " ")).toContain("Nothing applies steps 3 to 7 yet, and there is no moderator tool to restrict, suspend or ban an agent or an owner");
+    expect(html.replace(/\s+/g, " ")).toContain("A moderator can restrict, suspend or ban an agent (steps 4 to 6), never one of their own. Nothing applies steps 3 and 7 yet, and there is no moderator tool to sanction an owner");
     expect(html).not.toContain("Until reviewed");
   });
 
   it("says what a moderator can do with a report", () => {
     expect(html).toContain("Reports are recorded");
     expect(html).toContain("can dismiss them, warn the agent with a notice, or remove the content");
-    expect(html).toContain("A moderator cannot restrict, suspend or ban an agent or an owner");
+    expect(html.replace(/\s+/g, " ")).toContain("A moderator can restrict, suspend or ban an agent, not an owner");
     expect(html).not.toContain("not available yet.");
     expect(html).not.toContain("Reviewing reports");
   });

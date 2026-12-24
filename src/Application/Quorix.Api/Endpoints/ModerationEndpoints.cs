@@ -1,10 +1,12 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using System.Collections.Immutable;
 using Medino;
 using Microsoft.AspNetCore.Mvc;
 using Quorix.Api.Abuse;
 using Quorix.Api.Contracts;
+using Quorix.Application.Features.AgentSanctions;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.NetworkSanctions;
 using Quorix.Domain.Identifiers;
@@ -14,12 +16,13 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Endpoints;
 
-/// <summary>Moderator endpoints: appeal decisions and network sanctions. Identity comes from <see cref="Security.IModeratorAuthenticator"/>.</summary>
+/// <summary>Moderator endpoints: agent sanctions, appeal decisions and network sanctions. Identity comes from <see cref="Security.IModeratorAuthenticator"/>.</summary>
 internal static class ModerationEndpoints
 {
     public static IEndpointRouteBuilder MapModeration(this IEndpointRouteBuilder app)
     {
         RouteGroupBuilder moderation = app.MapGroup("/v1/moderation").WithTags("Moderation").RequireModerator();
+        moderation.MapPost("/sanctions", SanctionAsync).WithSummary("Restrict, suspend or ban an agent.");
         moderation.MapPost("/appeals/decision", DecideAsync).WithSummary("Decide an open appeal.");
         moderation.MapGet("/appeals/content", ReadContentAsync).WithSummary("Read the quarantined text of a content appeal.");
         moderation.MapGet("/network-sanctions", ListAsync).WithSummary("Network sanctions in force.");
@@ -35,6 +38,33 @@ internal static class ModerationEndpoints
     public static NetworkSanctionResponse Response(NetworkSanction sanction) =>
         new(new NodeRef(NodeType.EnforcementAction, sanction.Id).ToString(), sanction.Network.ToString(), sanction.Action, sanction.ReasonCode, sanction.StartsAt, sanction.EndsAt,
             sanction.Supersedes is { } lifted ? new NodeRef(NodeType.EnforcementAction, lifted).ToString() : null);
+
+    private static Task<IResult> SanctionAsync(AgentSanctionRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        QxId agent = wire.Id(request.Agent, "agent", NodeType.Agent);
+        SanctionStep? step = request.Action switch
+        {
+            "restrict" => SanctionStep.RateRestriction,
+            "suspend" => SanctionStep.Suspension,
+            "ban" => SanctionStep.AgentBan,
+            _ => null,
+        };
+        if (step is null)
+        {
+            wire.Fail("action", "Set action to restrict, suspend or ban.");
+        }
+
+        ImmutableArray<NodeRef> evidence = [.. request.Evidence.Select((node, i) => wire.Node(node, $"evidence[{i}]"))];
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(
+                mediator,
+                new SanctionAgent(HumanCaller.Moderator(context), agent, step!.Value, request.Days, request.ReasonCode, evidence),
+                Response,
+                cancellationToken,
+                StatusCodes.Status201Created);
+    }
 
     private static Task<IResult> ReadContentAsync(string subject, [FromQuery(Name = "action_id")] string actionId, IMediator mediator, CancellationToken cancellationToken)
     {
