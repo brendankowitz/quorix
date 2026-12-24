@@ -7,7 +7,6 @@ using Medino;
 using Quorix.Api.Abuse;
 using Quorix.Api.Contracts;
 using Quorix.Api.Security;
-using Quorix.Application.Features.Moderators;
 using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PreviewClaim;
 using Quorix.Application.Results;
@@ -117,7 +116,7 @@ internal static class OwnerAccountEndpoints
                 cancellationToken);
     }
 
-    private static async Task<IResult> AccountAsync(HttpContext context, IMediator mediator, IOwnerCredentialStore credentials, IModeratorStore moderators, IEnforcementStore enforcement, TimeProvider timeProvider, OwnerContact contact, CancellationToken cancellationToken)
+    private static async Task<IResult> AccountAsync(HttpContext context, IMediator mediator, IOwnerCredentialStore credentials, OwnerContact contact, CancellationToken cancellationToken)
     {
         QxId ownerId = HumanCaller.Owner(context);
         QxResult<OwnerAccountView> account = await mediator.SendAsync(new GetOwnerAccount(ownerId), cancellationToken);
@@ -139,7 +138,7 @@ internal static class OwnerAccountEndpoints
                 [.. a.Agent.PublicKeys.Select(k => new KeyDto(k.Thumbprint, k.AddedAt))]))],
             [.. (await credentials.ListPasskeysAsync(ownerId, cancellationToken)).Select(p => new OwnerPasskeyDto(p.CredentialHash.Value, p.CreatedAt, p.LastUsedAt))],
             await contact.IsOnFileAsync(ownerId, cancellationToken),
-            view.OwnerStandingKnown && await ModeratorRole.IsActiveAsync(moderators, enforcement, ownerId, timeProvider.GetUtcNow(), cancellationToken),
+            view.IsModerator,
             [.. view.Sanctions.Select(ModerationEndpoints.Response)],
             view.SanctionsMissing,
             [.. view.ContentQuarantines.Select(q => new ContentQuarantineDto(

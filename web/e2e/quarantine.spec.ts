@@ -485,7 +485,7 @@ for (const sameOwner of [true, false]) {
     await page.getByRole("button", { name: "Show older" }).click();
     await expect(page.locator("[data-content-quarantine=ea_older]")).toBeVisible();
     await page.getByRole("button", { name: "Show older" }).click();
-    await expect(page.locator('p[role="alert"]')).toHaveText("The page could not be read.");
+    await expect(page.locator("[data-outcome]")).toHaveText(sameOwner ? "The page could not be read." : "Someone else is signed in now, so this is their account.");
     await expect(page.getByText(sameOwner ? "E2E Owner" : "Other Owner")).toBeVisible();
     await expect(page.locator("[data-content-quarantine]")).toHaveCount(sameOwner ? 2 : 0);
     await expect(page.getByRole("button", { name: "Show older" })).toHaveCount(sameOwner ? 1 : 0);
@@ -869,6 +869,13 @@ test("after every account action the focus is on its result, where the person wa
   await said("This sanction has already been appealed.", "alert");
   await expect(page.locator("[data-content-quarantine=ea_first] [data-outcome]")).toHaveCount(1);
 
+  // A refusal reads the list again without the older rows, so the refused row is gone; its section is not.
+  await page.getByRole("button", { name: "Show older" }).click();
+  await page.locator("[data-content-quarantine=ea_older]").getByRole("button", { name: "Appeal" }).click();
+  await said("This sanction has already been appealed.", "alert");
+  await expect(page.locator("[data-content-quarantine=ea_older]")).toHaveCount(0);
+  await expect(panel("Content quarantines").locator("[data-outcome]")).toHaveCount(1);
+
   await agent.getByLabel(/Add an Ed25519 public key/).fill("k");
   await agent.getByRole("button", { name: "Add key" }).click();
   await said("The key was added.");
@@ -951,3 +958,35 @@ for (const refused of [true, false]) {
     await expect(outcome).toHaveAttribute("role", "alert");
   });
 }
+
+test("what one owner did is not told to another who signed in meanwhile", async ({ page }) => {
+  let appealed = false;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      await answer(route, 200, appealed ? { ...account([], null), owner_id: "ow_other", display_name: "Other Owner" } : account([quarantine("ea_first", "th_first")], null));
+    } else {
+      appealed = true;
+      await answer(route, 200, {});
+    }
+    return true;
+  });
+  await page.goto(`${site}/account`);
+  await page.locator("[data-content-quarantine=ea_first]").getByRole("button", { name: "Appeal" }).click();
+  await expect(page.locator("[data-outcome]")).toHaveText("Someone else is signed in now, so this is their account.");
+  await expect(page.locator("[data-outcome]")).toBeFocused();
+  await expect(page.locator("[data-owner-name]")).toHaveText("Other Owner");
+});
+
+test("a sign-in this deployment does not offer says so, with the focus on it", async ({ page }) => {
+  await mockApi(page, async (route, url) => {
+    const off = url.pathname !== "/v1/owners/me";
+    await answer(route, off ? 503 : 401, off ? { code: "not_configured", detail: "Owner sign-in is off." } : { code: "unauthenticated", detail: "Sign in first." });
+    return true;
+  });
+  await page.goto(`${site}/account`);
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  const outcome = page.locator("[data-outcome]");
+  await expect(outcome).toHaveText("This deployment has not turned owner sign-in on yet.");
+  await expect(outcome).toBeFocused();
+  await expect(outcome).toHaveAttribute("role", "alert");
+});

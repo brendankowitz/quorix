@@ -12,7 +12,7 @@ namespace Quorix.Application.Features.OwnerAccount;
 /// <param name="Agents">Its agents, oldest first, each with its tier now.</param>
 /// <param name="Sanctions">Every sanction recorded against the owner or one of its agents, newest first, so the owner can appeal by ID.</param>
 /// <param name="SanctionsMissing">True when the history of the owner or of an agent could not be read, so its sanctions are not on the list.</param>
-/// <param name="OwnerStandingKnown">False when the owner's own history could not be read: then nothing that depends on it may be granted.</param>
+/// <param name="IsModerator">Whether the owner may act as a moderator now (see <see cref="Moderators.ModeratorRole"/>); false when the owner's own history could not be read.</param>
 /// <param name="ContentQuarantines">Content quarantines from the last 30 days, including ones already appealed, newest first, at most <see cref="GetOwnerAccountHandler.MaxContentQuarantines"/>.</param>
 /// <param name="MoreContentQuarantines">True when further content quarantines in that window were left off the list.</param>
 /// <param name="ContentQuarantinesAfter">The cursor for the next page when a further page remains; otherwise null.</param>
@@ -22,7 +22,7 @@ public sealed record OwnerAccountView(
     ImmutableArray<OwnedAgent> Agents,
     ImmutableArray<EnforcementAction> Sanctions,
     bool SanctionsMissing,
-    bool OwnerStandingKnown,
+    bool IsModerator,
     ImmutableArray<ContentQuarantineListing> ContentQuarantines,
     bool MoreContentQuarantines,
     ContentQuarantineCursor? ContentQuarantinesAfter,

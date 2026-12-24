@@ -20,22 +20,22 @@ type Stage =
   | { readonly kind: "signed-out" }
   | ({ readonly kind: "signed-in" } & SignedIn);
 
-/** What came of the last action, and where on the page it was asked for: a section, an agent's or a row's ID. */
+/** What came of the last action, and where to say it: a section, an agent's or a row's ID, the best place first. */
 interface Outcome {
   readonly text: string;
   readonly refused: boolean;
-  readonly at: string;
+  readonly at: readonly string[];
 }
 
 const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 
 /**
- * Where the outcome is shown: where the action was asked for, while that is still on the page. A row or an agent may
- * have gone with the action, or belong to another owner now; then it is shown with the owner.
+ * Where the outcome is shown: the first of its places that is still on the page. A row or an agent may have gone with
+ * the action. With none left it is shown with the owner.
  */
-export function placeOf(at: string, { account, older }: SignedIn): string {
-  const places = ["quarantines", "passkeys", "email", ...account.agents.map((agent) => agent.agent_id), ...[...account.content_quarantines, ...older, ...account.sanctions].map((row) => row.action_id)];
-  return places.includes(at) ? at : "owner";
+export function placeOf(at: readonly string[], { account, older }: SignedIn): string {
+  const places = new Set(["quarantines", "passkeys", "email", ...account.agents.map((agent) => agent.agent_id), ...[...account.content_quarantines, ...older, ...account.sanctions].map((row) => row.action_id)]);
+  return at.find((place) => places.has(place)) ?? "owner";
 }
 
 /** The appealed row keeps its place and shows the new appeal state. */
@@ -147,9 +147,16 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   }
 
   /** Reads the account again after an action, then says what came of the action. */
-  async function settle(text: string, at: string, wasRefused: boolean, keepOlder: boolean) {
+  async function settle(text: string, at: readonly string[], wasRefused: boolean, keepOlder: boolean) {
+    const before = held.current?.account.owner_id;
     const failure = await refresh(keepOlder);
-    if (at === signInPlace && !wasRefused && failure === null && held.current === null) {
+    const after = held.current?.account.owner_id;
+    if (before !== undefined && after !== undefined && before !== after) {
+      // What was done or refused is the earlier owner's business.
+      setOutcome({ text: someoneElse, refused: false, at: [] });
+      return;
+    }
+    if (at.includes(signInPlace) && !wasRefused && failure === null && held.current === null) {
       setOutcome({ text: "Your browser did not keep the sign-in. Allow cookies for this site, then try again.", refused: true, at });
       return;
     }
@@ -157,16 +164,18 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   }
 
   /** Says what an action was refused for and shows what is true now. */
-  async function refused(error: unknown, at: string, keepOlder = false) {
+  async function refused(error: unknown, at: readonly string[], keepOlder = false) {
     if (error instanceof OwnerApiError && error.code === "not_configured") {
       show({ kind: "unavailable" });
+      setOutcome({ text: "This deployment has not turned owner sign-in on yet.", refused: true, at });
       return;
     }
     await settle(describeFailure(error), at, true, keepOlder);
   }
 
   /** Runs an action of the section or row `at`; `done` says what it did. */
-  async function run(at: string, done: string, action: () => Promise<unknown>) {
+  async function run(place: string, done: string, action: () => Promise<unknown>) {
+    const at = [place];
     begin();
     try {
       await action();
@@ -179,6 +188,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   }
 
   async function appealQuarantine(subject: string, actionId: string) {
+    const at = [actionId, "quarantines"];
     begin();
     try {
       await api!.appeal(subject, actionId);
@@ -187,10 +197,10 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         const { account, older, olderAfter } = held.current;
         held.current = { account: { ...account, content_quarantines: quarantinesAfterAppeal(account.content_quarantines, actionId) }, older: quarantinesAfterAppeal(older, actionId), olderAfter };
       }
-      await settle(appealed, actionId, false, true);
+      await settle(appealed, at, false, true);
     } catch (error) {
       // The refused row may have changed elsewhere (409), and a refresh only updates the first page: drop the older rows.
-      await refused(error, actionId);
+      await refused(error, at);
     } finally {
       setBusy(false);
     }
@@ -203,22 +213,23 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
       const next = held.current === null ? null : olderPageForOwner(held.current, page);
       if (next === null) {
         const failure = await refresh();
-        setOutcome({ text: failure ?? "The list starts again, because someone else is signed in now.", refused: failure !== null, at: "quarantines" });
+        setOutcome({ text: failure ?? someoneElse, refused: failure !== null, at: [] });
       } else {
         show({ kind: "signed-in", ...next });
         const first = page.items[0];
-        setOutcome({ text: first ? "Older ones, from here on." : "There are no older ones to show here.", refused: false, at: first?.action_id ?? "quarantines" });
+        setOutcome({ text: first ? "Older ones, from here on." : "There are no older ones to show here.", refused: false, at: first ? [first.action_id] : ["quarantines"] });
       }
     } catch (error) {
       // For the same owner nothing changed: the rows and the cursor stay, so the person can try again.
-      await refused(error, "quarantines", true);
+      await refused(error, ["quarantines"], true);
     } finally {
       setBusy(false);
     }
   }
 
   // One element at one place, so that it takes the focus once, where the person was working.
-  const outcomeAt = (place: string) => (outcome !== null && (stage.kind !== "signed-in" || placeOf(outcome.at, stage) === place) ? <OutcomeText outcome={outcome} /> : null);
+  const outcomePlace = outcome === null ? null : stage.kind === "signed-in" ? placeOf(outcome.at, stage) : "owner";
+  const outcomeAt = (place: string) => (outcome !== null && outcomePlace === place ? <OutcomeText outcome={outcome} /> : null);
 
   if (stage.kind === "loading") {
     return <Panel title="Checking your sign-in">{<p className={styles.note}>One moment.</p>}</Panel>;
@@ -233,7 +244,7 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   if (stage.kind === "unavailable") {
     return (
       <Panel title="Owner sign-in is not available">
-        <p className={styles.note}>This deployment has not turned owner sign-in on yet.</p>
+        {outcomeAt("owner") ?? <p className={styles.note}>This deployment has not turned owner sign-in on yet.</p>}
       </Panel>
     );
   }
@@ -427,6 +438,8 @@ export function AccountPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 
 // Not a place on the signed-in page, so its outcome is shown with the owner.
 const signInPlace = "sign-in";
+
+const someoneElse = "Someone else is signed in now, so this is their account.";
 
 const appealed = "Your appeal was recorded and waits for a moderator.";
 

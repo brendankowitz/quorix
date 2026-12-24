@@ -4,6 +4,7 @@
 using Medino;
 using Microsoft.Extensions.Logging;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.Moderators;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Verifiers;
@@ -22,6 +23,7 @@ public sealed partial class GetOwnerAccountHandler(
     IOwnerStore owners,
     IAgentStore agents,
     IEnforcementStore enforcement,
+    IModeratorStore moderators,
     OwnerContentQuarantines content,
     TimeProvider timeProvider,
     ILogger<GetOwnerAccountHandler> logger) : IRequestHandler<GetOwnerAccount, QxResult<OwnerAccountView>>
@@ -65,7 +67,7 @@ public sealed partial class GetOwnerAccountHandler(
             [.. shown],
             [.. sanctions.OrderByDescending(s => s.Id)],
             missing,
-            ownerHistory is not null,
+            ownerHistory is not null && ModeratorRole.IsUsable(ownerHistory, now) && await moderators.GetAsync(owner.Id, cancellationToken) is not null,
             [.. page.Items],
             page.NextAfter is not null,
             page.NextAfter,

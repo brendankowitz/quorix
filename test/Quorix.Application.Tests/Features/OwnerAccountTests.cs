@@ -9,6 +9,7 @@ using Quorix.Application.Standing;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -25,6 +26,7 @@ public sealed class OwnerAccountTests
         using TestHost host = new(builder => builder.RegisterInstance(logger).As<ILogger<GetOwnerAccountHandler>>());
         (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
         (QxId otherId, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        await host.Moderators.ApplyAsync(new ModeratorRoleChange(ownerId, true, "github:operator", host.Time.GetUtcNow(), 1), TestContext.Current.CancellationToken);
         NodeRef other = new(NodeType.Agent, otherId);
         QxId readable = (await host.ApplySanctionAsync(new SanctionDecision(other, SanctionStep.Notice, "spam", [other], DecisionMaker.Automated, [], null))).Id;
         NodeRef subject = new(kind, kind == NodeType.Agent ? agentId : ownerId);
@@ -35,6 +37,8 @@ public sealed class OwnerAccountTests
                 TestContext.Current.CancellationToken);
         }
 
+        host.Enforcement.Lists.Clear();
+
         // Act
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
 
@@ -43,7 +47,8 @@ public sealed class OwnerAccountTests
         account.Agents.ShouldAllBe(a => a.Agent.PublicKeys.Length == 1);
         account.SanctionsMissing.ShouldBeTrue();
         account.Sanctions.ShouldHaveSingleItem().Id.ShouldBe(readable);
-        account.OwnerStandingKnown.ShouldBe(kind == NodeType.Agent);
+        account.IsModerator.ShouldBe(kind == NodeType.Agent);
+        host.Enforcement.Lists[new NodeRef(NodeType.Owner, ownerId)].ShouldBe(kind == NodeType.Agent ? 1 : (EnforcementHistory.MaxActions / EnforcementHistory.PageSize) + 1, "one read, so that a second one cannot fail the page");
         account.Agents[0].Tier.ShouldBeNull();
         account.Agents[1].Tier.ShouldBe(kind == NodeType.Agent ? TrustTier.Active : null);
         (LogLevel level, EventId eventId, string message) = logger.Entries.ShouldHaveSingleItem();
@@ -60,7 +65,7 @@ public sealed class OwnerAccountTests
         OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
 
         account.SanctionsMissing.ShouldBeFalse();
-        account.OwnerStandingKnown.ShouldBeTrue();
+        account.IsModerator.ShouldBeFalse("nobody gave this owner the role");
         account.Agents.ShouldHaveSingleItem().Tier.ShouldBe(TrustTier.Active);
     }
 

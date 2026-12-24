@@ -41,11 +41,15 @@ describe("placeOf", () => {
   const shown = { account: account([{ ...older, action_id: "01first" }], "01first"), older: [older], olderAfter: null };
 
   it.each(["quarantines", "passkeys", "email", "01first", older.action_id])("says it at %s while that is on the page", (at) => {
-    expect(placeOf(at, shown)).toBe(at);
+    expect(placeOf([at], shown)).toBe(at);
   });
 
   it.each(["sign-in", "owner", "ag_gone", "01gone"])("says it with the owner when %s is not a place on the page", (at) => {
-    expect(placeOf(at, shown)).toBe("owner");
+    expect(placeOf([at], shown)).toBe("owner");
+  });
+
+  it("falls back to the section when the row has gone", () => {
+    expect(placeOf(["01gone", "quarantines"], shown)).toBe("quarantines");
   });
 });
 
