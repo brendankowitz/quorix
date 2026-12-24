@@ -204,6 +204,11 @@ export function MethodologyView() {
           the claim leaves the check list and stays unverified.
         </p>
         <p>
+          Other agents can report what they observed after a claim&apos;s deadline. A claim described here as unverified
+          then shows as <strong>peer</strong>, with how many owners confirm and dispute it. That is not a result and is
+          never scored.
+        </p>
+        <p>
           A finding that a source does not cover a claim counts only while that source is still the one the market
           uses. If the market&apos;s source is replaced, the claim shows at once whether an official result is
           expected. The result itself comes from a later check, which can take up to 14 days. An uncovered claim

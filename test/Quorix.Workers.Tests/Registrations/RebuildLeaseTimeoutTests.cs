@@ -61,6 +61,21 @@ public sealed partial class RebuildLeaseTimeoutTests
     }
 
     [Fact]
+    public void GivenTheDeployedVerifyClaimsJob_WhenItsTimeoutIsRead_ThenItLeavesTheLastPageTimeAndEndsBeforeTheLease()
+    {
+        // Arrange: this job's timeout is a literal beside its schedule.
+        string bicep = File.ReadAllText(Path.Combine(RepositoryRoot(), "infra", "main.bicep"));
+        string job = bicep[bicep.IndexOf("name: 'verify-claims'", StringComparison.Ordinal)..];
+
+        // Act
+        TimeSpan timeout = TimeSpan.FromSeconds(int.Parse(JobTimeout().Match(job[..job.IndexOf('}', StringComparison.Ordinal)]).Groups[1].Value, CultureInfo.InvariantCulture));
+
+        // Assert
+        timeout.ShouldBeGreaterThan(VerifyClaimsHandler.WorkTime, "the page a run is on when its work time ends can finish");
+        timeout.ShouldBeLessThan(VerifyClaimsHandler.LeaseDuration, "a lease is taken over only once the execution holding it was stopped");
+    }
+
+    [Fact]
     public void GivenANonPositiveTimeout_WhenTheLeaseIsConfigured_ThenTheHostRefusesIt() =>
         Should.Throw<InvalidOperationException>(() => ApplicationServicesRegistration.RebuildLimitsFrom(
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["AggregatesRebuild:TimeoutSeconds"] = "0" }).Build()));
@@ -80,6 +95,9 @@ public sealed partial class RebuildLeaseTimeoutTests
 
     [GeneratedRegex(@"^var aggregatesRebuildTimeoutSeconds = (\d+)\s*$", RegexOptions.Multiline)]
     private static partial Regex TimeoutVariable();
+
+    [GeneratedRegex(@"^\s*timeoutSeconds: (\d+)\s*$", RegexOptions.Multiline)]
+    private static partial Regex JobTimeout();
 
     [GeneratedRegex(@"^var resolveClaimsTimeoutSeconds = (\d+)\s*$", RegexOptions.Multiline)]
     private static partial Regex ResolveTimeoutVariable();

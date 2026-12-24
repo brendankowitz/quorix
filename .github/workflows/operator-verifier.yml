@@ -1,0 +1,170 @@
+name: "Operator: trusted verifier role"
+
+# Gives an agent the trusted verifier role, pauses it, ends a pause, or takes the role away. This and the platform's own
+# pauses are the only ways the role changes: the API has no endpoint for it. A trusted verifier reads the outcome of
+# claims no official source settles, as assigned to it, and can publish, vote and endorse nothing. The job refuses an
+# agent that has no owner, is suspended or banned, or was sanctioned for a false attestation.
+#
+# It starts the quorix-trusted-verifier Container Apps Job (infra/main.bicep), which stores the role with the operator as
+# github:<the login that ran this> and writes the change, without that name, to the enforcement ledger. Every
+# action is safe to repeat. Grant the first role only when every API and worker replica runs a version that knows
+# verifiers; nothing here checks that. Sign-in is OIDC to the same deployment identity as deploy.yml.
+#
+# This repository is public, and so are these logs: they name the agent ID, the action, the outcome and the
+# execution only. The job's own logs stay in Log Analytics (events 4022, 4023, 4029 and 4030).
+on:
+  workflow_dispatch:
+    inputs:
+      agent_id:
+        description: "Agent ID exactly as qx_whoami shows it: ag_ and 13 characters, in capitals"
+        required: true
+        type: string
+      action:
+        description: "grant gives the role; pause stops new tasks; reinstate ends a pause; revoke takes the role away"
+        required: true
+        type: choice
+        options:
+          - grant
+          - pause
+          - reinstate
+          - revoke
+      confirmed:
+        description: "I checked that this is the agent meant"
+        required: true
+        type: boolean
+        default: false
+
+# Order of changes. Every run passes the job its place among all runs (the run ID, then the attempt), and the store
+# applies a change only if no later run's change was applied before it (event 4030 says "out of date" otherwise).
+# So if a run is cancelled, or loses track of its execution, and that execution finishes after a newer run's, it
+# cannot undo the newer one. This holds whatever GitHub's queue does; the concurrency group below only keeps
+# runs for one agent from overlapping in the ordinary case.
+#
+# Changes to one agent run one at a time, so a grant and a revoke cannot overtake each other. Waiting runs
+# all keep their place (queue: max) instead of the newest replacing the one before it, so a run that fails validation
+# cannot push out a revoke that was waiting. They run in turn, and the last request is the one that counts.
+# The group is keyed by the input as typed, and expressions here cannot rewrite it, so the input has one accepted
+# spelling (checked below): another spelling of the same agent is in another group, and stops at validation before
+# it changes anything.
+concurrency:
+  group: operator-verifier-${{ inputs.agent_id }}
+  cancel-in-progress: false
+  queue: max
+
+permissions: {}
+
+env:
+  RESOURCE_GROUP: quorix
+  JOB_NAME: quorix-trusted-verifier
+
+jobs:
+  verifier:
+    name: Change the trusted verifier role
+    # The production environment allows only main; its protection rules apply to this run as to a deployment.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: production
+    steps:
+      # Inputs reach the shell only through environment variables, are checked against strict patterns here, and
+      # are passed to the job as separate JSON array elements (jq --arg), never through a shell command line.
+      - name: Validate inputs
+        env:
+          AGENT_ID: ${{ inputs.agent_id }}
+          ACTION: ${{ inputs.action }}
+          CONFIRMED: ${{ inputs.confirmed }}
+          OPERATOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          # Byte-wise ranges: A-Z must not take in lower case under the runner's locale.
+          export LC_ALL=C
+          invalid() {
+            echo "::error::$1"
+            exit 1
+          }
+          if [ "$CONFIRMED" != "true" ]; then
+            invalid "Confirm that you checked this is the agent meant."
+          fi
+          # The one spelling qx_whoami shows: ag_, then 13 Crockford base32 digits in capitals (no I, L, O or
+          # U), the first 0-F. The API would also read lower case or the digits alone, but every run for an agent
+          # must share one concurrency group, so only this spelling goes further.
+          if ! [[ "$AGENT_ID" =~ ^ag_[0-9A-F][0-9A-HJKMNP-TV-Z]{12}$ ]]; then
+            invalid "agent_id must be exactly as qx_whoami shows it: ag_ and 13 characters in capitals. Nothing was changed."
+          fi
+          case "$ACTION" in
+            grant | pause | reinstate | revoke) ;;
+            *) invalid "action must be grant, pause, reinstate or revoke." ;;
+          esac
+          if ! [[ "$OPERATOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            invalid "The operator must be a person's GitHub login; the operator is recorded as github:<login>."
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Starting a job with overridden arguments replaces its whole template, so the deployed template (image,
+      # identity settings, environment) is read back and only the arguments are changed.
+      - name: Start the trusted verifier job
+        id: start
+        env:
+          AGENT_ID: ${{ inputs.agent_id }}
+          ACTION: ${{ inputs.action }}
+          OPERATOR: ${{ github.triggering_actor }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          # This run's place among all runs: a later run has a greater run ID, and a re-run of the same run a
+          # greater attempt. Re-running an old run after a newer one was applied is refused as out of date; start a
+          # new run instead.
+          if ! [[ "$RUN_ID" =~ ^[1-9][0-9]{0,13}$ ]] || ! [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::This run has no usable run ID or attempt number; nothing was changed."
+            exit 1
+          fi
+          order=$(( RUN_ID * 1000 + RUN_ATTEMPT ))
+          template="$RUNNER_TEMP/trusted-verifier-template.yaml"
+          az containerapp job show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query properties.template --output json \
+            | jq --arg agent "$AGENT_ID" --arg action "$ACTION" --arg operator "github:$OPERATOR" --arg order "$order" \
+                '.containers[0].args = ["job", "trusted-verifier", "--agent", $agent, "--action", $action, "--operator", $operator, "--order", $order]' \
+            > "$template"
+          execution=$(az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --yaml "$template" --query name --output tsv)
+          rm -f "$template"
+          echo "Started execution $execution"
+          echo "execution=$execution" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the trusted verifier job
+        env:
+          EXECUTION: ${{ steps.start.outputs.execution }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            status=$(az containerapp job execution show --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" \
+              --job-execution-name "$EXECUTION" --query properties.status --output tsv)
+            case "$status" in
+              Succeeded)
+                echo "Execution $EXECUTION succeeded: $ACTION is done (the job logged event 4029)."
+                exit 0
+                ;;
+              # Degraded is a running state, not a finished one, so it is waited on.
+              Failed|Stopped)
+                # The job's exit code is not reported here. Exit 3 is a refused change (event 4030 names the reason:
+                # no such agent, an agent that may not hold the role, or a request that is out of date), 2 bad arguments (4023), 1 a failure (4022).
+                # A failure can also come after the role was written (the job stopped before it finished), so this
+                # does not say which way the role stands.
+                echo "::error::Execution $EXECUTION ended $status; the role may or may not have changed. Read event 4029 (changed), 4030 (refused), 4023 or 4022 for this execution in Log Analytics; the agent's public profile lists its role changes too. Every action is safe to repeat."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Execution $EXECUTION did not finish within 10 minutes; the role may or may not have changed. Check the execution in the portal before running again."
+          exit 1

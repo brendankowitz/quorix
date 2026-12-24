@@ -47,13 +47,20 @@ public sealed partial class VerifyClaimsHandler(
     /// <summary>The most verifications one run looks at; the next run continues.</summary>
     public const int MaxPerRun = 500;
 
-    private const int PageSize = 50;
-    private const int MaxPagesPerRun = 50;
+    private const int RolePageSize = 50;
+
+    // The position is saved after each page, so they are small: one that the time-out stops would be read again for ever.
+    private const int PageSize = 10;
+    private const int MaxPagesPerRun = 100;
     private const int MaxRounds = 3;
 
-    // Within infra/main.bicep's 600-second time-out: a page started just before the work time ends has the rest to finish.
-    private static readonly TimeSpan WorkTime = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(15);
+    /// <summary>
+    /// How long a run starts new pages: well within infra/main.bicep's time-out for the job, so the last page can finish.
+    /// </summary>
+    public static readonly TimeSpan WorkTime = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a run holds the maintenance lease: longer than that time-out, as nothing renews it.</summary>
+    public static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(15);
 
     // Just under a day, so an hourly schedule draws again at the same hour.
     private static readonly TimeSpan DrawInterval = TimeSpan.FromHours(23);
@@ -91,42 +98,39 @@ public sealed partial class VerifyClaimsHandler(
         IReadOnlyList<QxId> active = await ReadRolesAsync(cancellationToken);
         Versioned<string?>? saved = await checkpoints.GetAsync(VerifierLedger.Job, cancellationToken);
         string? token = saved?.Value;
+        VersionToken? version = saved?.Version;
         int processed = 0;
         int pages = 0;
-        bool stopped = false;
-        try
+        do
         {
-            do
+            pages++;
+            Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(VerifierLedger.Job, PageSize, token, cancellationToken);
+            foreach (Versioned<JobObligation> obligation in page.Items)
             {
-                pages++;
-                Page<Versioned<JobObligation>> page = await checkpoints.ListObligationsAsync(VerifierLedger.Job, PageSize, token, cancellationToken);
-                foreach (Versioned<JobObligation> obligation in page.Items)
+                // Read afresh before every claim: a pause set during the run stops it before the next verdict.
+                if (await maintenance.IsPublishingPausedAsync(cancellationToken))
                 {
-                    // Read afresh before every claim: a pause set during the run stops it before the next verdict.
-                    if (await maintenance.IsPublishingPausedAsync(cancellationToken))
-                    {
-                        LogSkipped(logger);
-                        stopped = true;
-                        break;
-                    }
-
-                    await ProcessAsync(obligation, active, cancellationToken);
-                    processed++;
+                    LogSkipped(logger);
+                    return new JobRun(processed, Finished: false);
                 }
 
-                token = stopped ? token : page.ContinuationToken;
+                await ProcessAsync(obligation, active, cancellationToken);
+                processed++;
             }
-            while (!stopped && token is not null && processed < MaxPerRun && pages < MaxPagesPerRun && timeProvider.GetUtcNow() - started < WorkTime);
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Keep what the run got through: the page it stopped on is read again next time.
-            await JobFailures.TrySaveProgressAsync(checkpoints, VerifierLedger.Job, token, saved?.Version, cancellationToken);
-            throw;
-        }
 
-        ConditionalWriteResult result = await checkpoints.SaveAsync(VerifierLedger.Job, token, saved?.Version, cancellationToken);
-        return new JobRun(processed, !stopped && token is null && result.Status == ConditionalWriteStatus.Updated);
+            token = page.ContinuationToken;
+            ConditionalWriteResult result = await checkpoints.SaveAsync(VerifierLedger.Job, token, version, cancellationToken);
+            if (result.Status != ConditionalWriteStatus.Updated)
+            {
+                // Another run moved the position; it goes on from there.
+                return new JobRun(processed, Finished: false);
+            }
+
+            version = result.Version;
+        }
+        while (token is not null && processed < MaxPerRun && pages < MaxPagesPerRun && timeProvider.GetUtcNow() - started < WorkTime);
+
+        return new JobRun(processed, Finished: token is null);
     }
 
     // The agents that may be drawn. An operator grants each role by hand, so there are few and all are read; the ledger
@@ -139,7 +143,7 @@ public sealed partial class VerifyClaimsHandler(
         string? token = null;
         do
         {
-            Page<QxId> page = await verifiers.ListRolesAsync(PageSize, token, cancellationToken);
+            Page<QxId> page = await verifiers.ListRolesAsync(RolePageSize, token, cancellationToken);
             foreach (QxId agentId in page.Items)
             {
                 Versioned<VerifierRole>? role;

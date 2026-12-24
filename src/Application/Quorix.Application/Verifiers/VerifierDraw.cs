@@ -95,6 +95,7 @@ public sealed partial class VerifierDraw(
         await verifiers.GetRoleAsync(agentId, cancellationToken) is { Value.State: VerifierRoleState.Active }
         && await standing.GetAsync(agentId, cancellationToken) is { CanWrite: true, OwnerId: { } owner }
         && !taken.Contains(owner)
+        && await agents.GetAsync(agentId, cancellationToken) is { Value.PublicKeys.IsEmpty: false }
         && await attestations.GetAsync(claimId, agentId, cancellationToken) is null
         && await IsIndependentAsync(owner, market, cancellationToken)
         && await HasRoomAsync(agentId, cancellationToken)

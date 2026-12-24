@@ -38,14 +38,16 @@ on:
 # cannot undo the newer one. This holds whatever GitHub's queue does; the concurrency group below only keeps
 # runs for one owner from overlapping in the ordinary case.
 #
-# Changes to one owner run one at a time, so an assign and a revoke cannot overtake each other. If several wait for
-# the same owner, GitHub keeps the newest and cancels the older waiting ones: the last request is the one that counts.
+# Changes to one owner run one at a time, so an assign and a revoke cannot overtake each other. Waiting runs
+# all keep their place (queue: max) instead of the newest replacing the one before it, so a run that fails validation
+# cannot push out a revoke that was waiting. They run in turn, and the last request is the one that counts.
 # The group is keyed by the input as typed, and expressions here cannot rewrite it, so the input has one accepted
 # spelling (checked below): another spelling of the same owner is in another group, and stops at validation before
 # it changes anything.
 concurrency:
   group: operator-moderator-${{ inputs.owner_id }}
   cancel-in-progress: false
+  queue: max
 
 permissions: {}
 
@@ -149,7 +151,8 @@ jobs:
                 echo "Execution $EXECUTION succeeded: $ACTION is done (the job logged event 4027)."
                 exit 0
                 ;;
-              Failed|Stopped|Degraded)
+              # Degraded is a running state, not a finished one, so it is waited on.
+              Failed|Stopped)
                 # The job's exit code is not reported here. Exit 3 is a refused change (event 4028 names the reason:
                 # no such owner, the owner has no passkey yet, or the request is out of date), 2 bad arguments (4023), 1 a failure (4022).
                 # A failure can also come after the role was written (the job stopped before it finished), so this

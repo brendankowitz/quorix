@@ -62,6 +62,7 @@ describe("MethodologyView", () => {
     const html = renderToStaticMarkup(<MethodologyView />);
     expect(html).toContain("The platform keeps checking for 365 days after the claim");
     expect(html).toContain("After that the claim leaves the check list and stays unverified.");
+    expect(html).toContain("with how many owners confirm and dispute it. That is not a result and is never scored.");
     expect(html).toContain("A finding that a source does not cover a claim counts only while that source is still the one the market uses.");
     expect(html).toContain("If EDGAR is asked and does not know the company, an unsettled claim also shows as unverified.");
   });

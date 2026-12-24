@@ -10,9 +10,12 @@ using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Features.VerifierRoles;
+using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Verifiers;
+using Quorix.Application.Views;
+using Quorix.DataLayer.InMemory.Stores;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -228,11 +231,13 @@ public sealed class VerifyClaimsTests
         (await s.ObligationsAsync(VerifierLedger.Job)).ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task GivenOneEligibleVerifier_WhenTheJobRunsForMonths_ThenNobodyIsAssignedTheDrawIsDailyAndItEndsWithTheWindow()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GivenFewerThanTwoVerifiers_WhenTheJobRunsForMonths_ThenNobodyIsAssignedTheDrawIsDailyAndItEndsWithTheWindow(int verifiers)
     {
         // Arrange
-        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 1);
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers);
 
         // Act
         await s.RunJobsAsync();
@@ -243,14 +248,22 @@ public sealed class VerifyClaimsTests
         s.Host.Time.Advance(TimeSpan.FromHours(23));
         await s.VerifyAsync();
         VerifierCase dayLater = await s.CaseAsync();
+        ClaimVerificationView waiting = await VerificationViewAsync(s);
         s.Host.Time.SetUtcNow(s.Claim.By.AddDays(90));
         await s.VerifyAsync();
+        ClaimVerificationView afterwards = await VerificationViewAsync(s);
 
-        // Assert
+        // Assert: readers stop seeing it with the verifiers; an official result is still awaited.
+        (waiting.Awaiting, waiting.Pending).ShouldBe((true, "trusted_verifiers"));
+        (afterwards.Awaiting, afterwards.Pending, afterwards.Level).ShouldBe((true, null, "unverified"));
         first.Tasks.ShouldBeEmpty("never one alone");
         hourLater.NextAssignAt.ShouldBe(first.NextAssignAt);
         dayLater.NextAssignAt.ShouldBeGreaterThan(first.NextAssignAt);
-        (await s.CaseAsync()).State.ShouldBe(VerifierCaseState.Unmet);
+        VerifierCase ended = await s.CaseAsync();
+        ended.State.ShouldBe(VerifierCaseState.Unmet);
+        ended.Tasks.ShouldBeEmpty();
+        (await s.VerdictAsync()).ShouldBeNull();
+        (await s.RecordAsync()).ShouldBe(ResolutionTally.Empty);
         (await s.ObligationsAsync(VerifierLedger.Job)).ShouldBeEmpty();
     }
 
@@ -369,6 +382,86 @@ public sealed class VerifyClaimsTests
         // An official result still scores what it had reported.
         await s.Claims.ResolveAsync(Verdict.Supported, 71.25m);
         (await s.Host.VerifierRecords.ListScoredAsync(lost, 10, Ct)).Select(m => m.Right).ShouldBe(reported ? [false] : []);
+    }
+
+    [Theory]
+    [InlineData(false, 71, VerifierTaskState.Cancelled, 0)]
+    [InlineData(false, 72, VerifierTaskState.Missed, 1)]
+    [InlineData(true, 71, VerifierTaskState.Reported, 0)]
+    [InlineData(true, 73, VerifierTaskState.Reported, 0)]
+    public async Task GivenAVerifierWithoutAKey_WhenTheJobRuns_ThenAnOpenTaskIsTakenBackOnlyBeforeItsDeadlineAndAReportSentBeforeCounts(
+        bool reported, int hours, VerifierTaskState expected, int noShows)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
+        (QxId keyless, QxId stays) = await s.AssignAsync();
+        if (reported)
+        {
+            await s.ReportAsync(keyless, s.Claims.Confirming());
+        }
+
+        await RevokeKeysAsync(s, keyless);
+
+        // Act
+        await s.ReportAsync(stays, s.Claims.Confirming());
+        s.Host.Time.Advance(TimeSpan.FromHours(hours));
+        await s.VerifyAsync();
+
+        // Assert
+        VerifierCase verification = await s.CaseAsync();
+        verification.State.ShouldBe(reported ? VerifierCaseState.Agreed : VerifierCaseState.Open);
+        verification.Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(expected);
+        verification.OpenTasks.Count().ShouldBe(reported ? 0 : 1);
+        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).Count.ShouldBe(noShows);
+    }
+
+    [Fact]
+    public async Task GivenKeysRevokedAfterTheDeadlineWhileTheJobReads_WhenItRunsAgain_ThenTheTaskIsANoShow()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
+        (QxId keyless, _) = await s.AssignAsync();
+        await RevokeKeysAsync(s, keyless);
+        s.Host.Time.Advance(TimeSpan.FromHours(71));
+
+        // The job reads the agent for the public ledger, its standing and its keys: the deadline passes with the third.
+        int reads = 0;
+        s.Host.Agents.OnGet = read =>
+        {
+            if (read == keyless && ++reads <= 3)
+            {
+                s.Host.Time.Advance(TimeSpan.FromMinutes(20));
+            }
+        };
+
+        // Act
+        await s.VerifyAsync();
+        await s.VerifyAsync();
+
+        // Assert
+        (await s.CaseAsync()).Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(VerifierTaskState.Missed);
+        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GivenAVerifierWithNoKey_WhenVerifiersAreDrawn_ThenItIsLeftOutUntilItHasOne()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 1);
+        (QxId keyless, _) = await s.VerifierAsync();
+        Versioned<Agent> withKey = await RevokeKeysAsync(s, keyless);
+
+        // Act
+        await s.RunJobsAsync();
+        VerifierCase without = await s.CaseAsync();
+        Versioned<Agent> stored = (await s.Host.Agents.GetAsync(keyless, Ct))!;
+        await s.Host.Agents.UpdateAsync(stored.Value with { PublicKeys = withKey.Value.PublicKeys }, stored.Version, Ct);
+        s.Host.Time.Advance(TimeSpan.FromDays(1));
+        await s.VerifyAsync();
+
+        // Assert
+        without.Tasks.ShouldBeEmpty();
+        (await s.CaseAsync()).OpenTasks.Select(t => t.AgentId).ShouldContain(keyless);
     }
 
     [Fact]
@@ -1048,6 +1141,43 @@ public sealed class VerifyClaimsTests
         (await s.CaseAsync()).OpenTasks.Count().ShouldBe(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenMoreThanOnePage_WhenTheJobReadsTheNext_ThenItsPositionIsSavedAndAnotherRunsPositionIsKept(bool moved)
+    {
+        // Arrange: three pages, and another run that may move the position while the second is read.
+        PagedCheckpoints checkpoints = new();
+        using VerifierScenario s = await VerifierScenario.CreateAsync(configure: b => b.RegisterInstance(checkpoints).As<IJobCheckpointStore>());
+        checkpoints.Inner = s.Host.Checkpoints;
+        for (int i = 0; i < 25; i++)
+        {
+            await s.Host.Checkpoints.RecordObligationAsync(VerifierLedger.Job, new JobObligation($"0-not-a-claim-{i:00}", "x"), Ct);
+        }
+
+        List<string?> positions = [];
+        checkpoints.BeforeList = async () =>
+        {
+            Versioned<string?>? saved = await s.Host.Checkpoints.GetAsync(VerifierLedger.Job, Ct);
+            positions.Add(saved?.Value);
+            if (moved && positions.Count == 2)
+            {
+                await s.Host.Checkpoints.SaveAsync(VerifierLedger.Job, "moved", saved!.Version, Ct);
+            }
+        };
+
+        // Act
+        JobRun run = await s.VerifyAsync();
+
+        // Assert
+        run.ShouldBe(moved ? new JobRun(20, false) : new JobRun(25, true));
+        positions.Count.ShouldBe(moved ? 2 : 3);
+        positions[0].ShouldBeNull();
+        positions.Skip(1).ShouldAllBe(p => p != null);
+        positions.ShouldBeUnique();
+        (await s.Host.Checkpoints.GetAsync(VerifierLedger.Job, Ct))!.Value.ShouldBe(moved ? "moved" : null);
+    }
+
     [Fact]
     public async Task GivenVerifiedOfficialAndMissedReports_WhenTheAggregatesAreRebuilt_ThenEveryTotalIsTheSame()
     {
@@ -1164,10 +1294,45 @@ public sealed class VerifyClaimsTests
         }
     }
 
+    private static async Task<ClaimVerificationView> VerificationViewAsync(VerifierScenario s) =>
+        (await s.Host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString()))).Value.Claims[0].Verification;
+
+    // The agent as it was before its owner revoked every key.
+    private static async Task<Versioned<Agent>> RevokeKeysAsync(VerifierScenario s, QxId agent)
+    {
+        Versioned<Agent> before = (await s.Host.Agents.GetAsync(agent, Ct))!;
+        await s.Host.Agents.UpdateAsync(before.Value with { PublicKeys = [] }, before.Version, Ct);
+        return before;
+    }
+
     private static Task<EnforcementAction> SanctionAsync(VerifierScenario s, QxId subject, SanctionStep step)
     {
         NodeRef node = new(step == SanctionStep.OwnerBan ? NodeType.Owner : NodeType.Agent, subject);
         return s.Host.ApplySanctionAsync(new SanctionDecision(
             node, step, "spam", [node], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], step == SanctionStep.Suspension ? TimeSpan.FromDays(3) : null));
+    }
+
+    private sealed class PagedCheckpoints : IJobCheckpointStore
+    {
+        public InMemoryJobCheckpointStore Inner { get; set; } = null!;
+
+        public Func<Task> BeforeList { get; set; } = () => Task.CompletedTask;
+
+        public Task<Versioned<string?>?> GetAsync(string job, CancellationToken cancellationToken) => Inner.GetAsync(job, cancellationToken);
+
+        public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>
+            Inner.SaveAsync(job, position, expected, cancellationToken);
+
+        public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) =>
+            Inner.RecordObligationAsync(job, obligation, cancellationToken);
+
+        public async Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken)
+        {
+            await BeforeList();
+            return await Inner.ListObligationsAsync(job, limit, continuationToken, cancellationToken);
+        }
+
+        public Task<bool> SettleObligationAsync(string job, string key, VersionToken expected, CancellationToken cancellationToken) =>
+            Inner.SettleObligationAsync(job, key, expected, cancellationToken);
     }
 }

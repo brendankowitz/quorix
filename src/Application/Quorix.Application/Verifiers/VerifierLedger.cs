@@ -25,6 +25,7 @@ public sealed partial class VerifierLedger(
     IVerifierRecordStore records,
     IJobCheckpointStore jobs,
     IThesisStore theses,
+    IAgentStore agents,
     VerifierRoleChanges roles,
     StandingReader standing,
     ReadVisibility visibility,
@@ -103,7 +104,9 @@ public sealed partial class VerifierLedger(
     /// The <paramref name="verification"/> with the open and reported tasks taken back of every verifier that no longer
     /// holds the role, its standing or its owner, or that was sanctioned for a false attestation, whether its role was
     /// revoked for it yet or not. A paused verifier keeps its task; one whose agent changed owners does not, as it was
-    /// drawn for its owner's independence. While readers may not see the thesis (<see cref="IsHiddenAsync"/>), its verifiers
+    /// drawn for its owner's independence; nor does one with no key left before the deadline, which can no longer
+    /// report, though a report it sent before counts. After the deadline a missing key excuses nothing: its owner could
+    /// revoke it to escape the no-show. While readers may not see the thesis (<see cref="IsHiddenAsync"/>), its verifiers
     /// cannot read the claim either, so every open task is taken back.
     /// </summary>
     public async Task<VerifierCase> WithoutLostAsync(VerifierCase verification, Thesis thesis, CancellationToken cancellationToken)
@@ -115,7 +118,11 @@ public sealed partial class VerifierLedger(
         {
             if (await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is not { Value: var role } || !role.Covers(task)
                 || await standing.GetAsync(task.AgentId, cancellationToken) is not { CanWrite: true, OwnerId: { } owner } || owner != task.OwnerId
-                || await roles.IsBarredAsync(task.AgentId, cancellationToken))
+                || await roles.IsBarredAsync(task.AgentId, cancellationToken)
+                || (task.State == VerifierTaskState.Open
+                    && await agents.GetAsync(task.AgentId, cancellationToken) is not { Value.PublicKeys.IsEmpty: false }
+                    // The clock is read after the keys, so one revoked after the deadline never counts as lost before it.
+                    && timeProvider.GetUtcNow() < task.Deadline))
             {
                 lost.Add(task.AgentId);
             }
