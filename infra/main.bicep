@@ -127,6 +127,14 @@ var scheduledJobs = [
     timeoutSeconds: resolveClaimsTimeoutSeconds
   }
   {
+    // Moves claims no source settled on through their two trusted verifiers (Amendment A1, section 5). It shares the
+    // maintenance lease with resolve-claims, so it runs at minute 47, after that job's longest run ends. The handler
+    // starts no new work after five minutes and holds the lease for fifteen (VerifyClaimsHandler), so keep this between.
+    name: 'verify-claims'
+    cron: '47 * * * *'
+    timeoutSeconds: 600
+  }
+  {
     // Releases expired handle reservations of agents never claimed; daily is enough, as registration takes over
     // an expired reservation by itself.
     name: 'unclaimed-agents'
@@ -975,6 +983,48 @@ resource moderator 'Microsoft.App/jobs@2025-01-01' = {
           args: [
             'job'
             'moderator'
+          ]
+          resources: {
+            cpu: cpu
+            memory: memory
+          }
+          env: workersEnv
+        }
+      ]
+    }
+  }
+  dependsOn: [
+    storageAccess
+  ]
+}
+
+// Started by the "Operator: trusted verifier role" workflow, which replaces the arguments
+// (`job trusted-verifier --agent <agent ID> --action grant|pause|reinstate|revoke --operator github:<login> --order <n>`);
+// started as deployed, with no flags, it exits 2 and changes nothing. Only it gives an agent the trusted verifier role.
+resource trustedVerifier 'Microsoft.App/jobs@2025-01-01' = {
+  name: '${name}-trusted-verifier'
+  location: location
+  identity: identity
+  properties: {
+    environmentId: environment.id
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: {
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+    }
+    template: {
+      containers: [
+        {
+          name: 'job'
+          image: workersImage
+          args: [
+            'job'
+            'trusted-verifier'
           ]
           resources: {
             cpu: cpu

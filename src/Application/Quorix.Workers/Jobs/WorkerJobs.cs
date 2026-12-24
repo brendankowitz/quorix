@@ -11,7 +11,8 @@ namespace Quorix.Workers.Jobs;
 /// <summary>
 /// The jobs <c>quorix-workers job &lt;name&gt; [arguments]</c> runs, each once per invocation and bounded per run.
 /// The scheduled ones run as Container Apps Jobs on a cron schedule; the others are started by an operator.
-/// <see cref="Moderator"/> sends its own request (<see cref="ModeratorJob"/>); the rest send one that reports a <see cref="JobRun"/>.
+/// <see cref="Moderator"/> and <see cref="TrustedVerifier"/> send their own requests (<see cref="ModeratorJob"/>,
+/// <see cref="TrustedVerifierJob"/>); the rest send one that reports a <see cref="JobRun"/>.
 /// </summary>
 public static class WorkerJobs
 {
@@ -76,6 +77,12 @@ public static class WorkerJobs
     /// <summary>Assigns or revokes the moderator role of an owner account (operator; see <see cref="ModeratorJob"/>).</summary>
     public const string Moderator = "moderator";
 
+    /// <summary>Grants, pauses, reinstates or revokes an agent's trusted verifier role (operator; see <see cref="TrustedVerifierJob"/>).</summary>
+    public const string TrustedVerifier = "trusted-verifier";
+
+    /// <summary>Moves on the claims that wait for two trusted verifiers (scheduled; see <see cref="VerifyClaims"/>).</summary>
+    public const string VerifyClaims = "verify-claims";
+
     /// <summary>Inserts missing content-quarantine pointers for the last 30 days (operator). Safe while publishing continues.</summary>
     public const string QuarantinePointerRebuild = "quarantine-pointer-rebuild";
 
@@ -96,11 +103,11 @@ public static class WorkerJobs
 
     /// <summary>Every job name.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [VisibilityOutbox, ResolveClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards, CatchUp];
+        [VisibilityOutbox, ResolveClaims, VerifyClaims, UnclaimedAgents, VisibilityRebuild, VisibilityRecompute, PublishingPause, PublishingResume, AggregatesRebuild, LearningListRebuild, AgentListRebuild, StrategyListRebuild, ReportCasesRebuild, SearchIndexRebuild, Moderator, TrustedVerifier, QuarantinePointerRebuild, EnforcementListRebuild, Leaderboards, CatchUp];
 
     /// <summary>
     /// The request a <see cref="JobRun"/> job sends, or null with a usage message when the name or arguments are not
-    /// one of these. <see cref="Moderator"/> and <see cref="CatchUp"/> are not parsed here.
+    /// one of these. <see cref="Moderator"/>, <see cref="TrustedVerifier"/> and <see cref="CatchUp"/> are not parsed here.
     /// </summary>
     public static IRequest<QxResult<JobRun>>? Parse(string name, IReadOnlyList<string> arguments, out string? usage)
     {
@@ -110,6 +117,7 @@ public static class WorkerJobs
         {
             (VisibilityOutbox, []) => new SweepVisibilityOutbox(),
             (ResolveClaims, []) => new ResolveDueClaims(),
+            (VerifyClaims, []) => new VerifyClaims(),
             (UnclaimedAgents, []) => new SweepUnclaimedAgents(),
             (VisibilityRebuild, []) => new RebuildVisibility(),
             (PublishingPause, []) => new SetPublishingPaused(Paused: true),
@@ -131,7 +139,7 @@ public static class WorkerJobs
         if (request is null)
         {
             usage = $"Usage: quorix-workers job <{string.Join('|', Names)}> [arguments]; {VisibilityRecompute} takes one agent or owner node reference, "
-                + $"{SearchIndexRebuild} takes nothing or restart, {Moderator} takes its flags ({ModeratorJob.Usage}), and the others take none.";
+                + $"{SearchIndexRebuild} takes nothing or restart, {Moderator} takes its flags ({ModeratorJob.Usage}), {TrustedVerifier} its own ({TrustedVerifierJob.Usage}), and the others take none.";
         }
 
         return request;

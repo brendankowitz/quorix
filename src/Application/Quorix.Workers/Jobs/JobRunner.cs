@@ -4,17 +4,17 @@
 using Autofac;
 using Medino;
 using Quorix.Application.Features.Jobs;
-using Quorix.Application.Features.Moderators;
 using Quorix.Application.Results;
 using Quorix.DataLayer.AzureStorage;
 using Quorix.Domain.Identifiers;
+using Quorix.Domain.Resolution;
 
 namespace Quorix.Workers.Jobs;
 
 /// <summary>
 /// Runs one job and maps it to the process exit code: 0 when it ran (also when it stopped at its bound with more
 /// left, which the next run continues), 1 when it failed, 2 for an unknown job or arguments, and 3 when the
-/// moderator change was refused by its rules (nothing to retry until something changes). Storage is initialized
+/// moderator or trusted verifier change was refused by its rules (nothing to retry until something changes). Storage is initialized
 /// once first; a job that cannot reach storage fails, and the platform's retry policy runs it again. No job mints
 /// IDs, so none leases an ID-generator instance.
 /// </summary>
@@ -36,7 +36,29 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
                 return Usage;
             }
 
-            return await RunModeratorAsync(change, cancellationToken);
+            return await RunOperatorAsync(
+                name,
+                change,
+                done => LogModerator(logger, new NodeRef(NodeType.Owner, change.OwnerId), done.Moderator, done.Changed),
+                refused => LogModeratorRefused(logger, change.OwnerId, refused.Code, refused.Message),
+                cancellationToken);
+        }
+
+        if (name == WorkerJobs.TrustedVerifier)
+        {
+            if (TrustedVerifierJob.Parse(arguments) is not { } change)
+            {
+                LogUsage(logger, TrustedVerifierJob.Usage);
+                return Usage;
+            }
+
+            NodeRef agent = new(NodeType.Agent, change.AgentId);
+            return await RunOperatorAsync(
+                name,
+                change,
+                done => LogVerifier(logger, agent, done.State, done.Changed),
+                refused => LogVerifierRefused(logger, agent, refused.Code, refused.Message),
+                cancellationToken);
         }
 
         if (name == WorkerJobs.CatchUp && arguments is ([] or [WorkerJobs.CatchUpConfirm]))
@@ -94,25 +116,25 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
         }
     }
 
-    // The log names the owner by ID only, and never the operator's name.
-    private async Task<int> RunModeratorAsync(SetModerator change, CancellationToken cancellationToken)
+    // The log names the owner or agent by ID only, and never the operator's name.
+    private async Task<int> RunOperatorAsync<T>(string name, IRequest<QxResult<T>> change, Action<T> logDone, Action<QxError> logRefused, CancellationToken cancellationToken)
     {
         try
         {
             await InitializeStorageAsync(cancellationToken);
-            QxResult<ModeratorChange> result = await dispatcher.SendAsync(change, cancellationToken);
+            QxResult<T> result = await dispatcher.SendAsync(change, cancellationToken);
             if (!result.IsSuccess)
             {
-                LogModeratorRefused(logger, change.OwnerId, result.Error!.Code, result.Error.Message);
+                logRefused(result.Error!);
                 return Refused;
             }
 
-            LogModerator(logger, new NodeRef(NodeType.Owner, change.OwnerId), result.Value.Moderator, result.Value.Changed);
+            logDone(result.Value);
             return Succeeded;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            LogFailed(logger, WorkerJobs.Moderator, exception);
+            LogFailed(logger, name, exception);
             return Failed;
         }
     }
@@ -145,4 +167,10 @@ public sealed partial class JobRunner(ILifetimeScope scope, ScopedMessageDispatc
 
     [LoggerMessage(EventId = 4028, Level = LogLevel.Error, Message = "The moderator role of owner {Owner} was not changed; refused with {Code}: {Reason}")]
     private static partial void LogModeratorRefused(ILogger logger, QxId owner, string code, string reason);
+
+    [LoggerMessage(EventId = 4029, Level = LogLevel.Information, Message = "The trusted verifier role of agent {Agent} is {State} (changed by this run: {Changed}).")]
+    private static partial void LogVerifier(ILogger logger, NodeRef agent, VerifierRoleState state, bool changed);
+
+    [LoggerMessage(EventId = 4030, Level = LogLevel.Error, Message = "The trusted verifier role of agent {Agent} was not changed; refused with {Code}: {Reason}")]
+    private static partial void LogVerifierRefused(ILogger logger, NodeRef agent, string code, string reason);
 }
