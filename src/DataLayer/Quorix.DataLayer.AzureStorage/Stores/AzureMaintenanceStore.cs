@@ -11,7 +11,7 @@ namespace Quorix.DataLayer.AzureStorage.Stores;
 
 /// <summary>
 /// <see cref="IMaintenanceStore"/>. The pause is one row in the <c>Jobs</c> table (partition <c>maintenance</c>, row
-/// <c>publishing</c>, <c>t</c> when it was set): present while publishing is paused. Clearing deletes the rows of the
+/// <c>publishing</c>, <c>t</c> when it was set, <c>i</c> the pause's ID): present while publishing is paused. Clearing deletes the rows of the
 /// <c>Aggregates</c> table page by page, each page's rows in one transaction per partition (at most 100 actions each).
 /// The rebuild lease is the row <c>rebuild-lease</c> in the same partition (<c>o</c> its holder, <c>x</c> its expiry), taken and
 /// renewed with an ETag condition.
@@ -33,12 +33,17 @@ public sealed class AzureMaintenanceStore(StorageTables tables, TimeProvider? ti
     public async Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken) =>
         await _tables.Jobs.GetAsync(Partition, PublishingRow, cancellationToken) is not null;
 
+    // A pause set by a build that gave pauses no ID is known by its row's ETag, which a pause set later never has.
+    public async Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken) =>
+        await _tables.Jobs.GetAsync(Partition, PublishingRow, cancellationToken) is { } row ? row.GetString("i") ?? row.ETag.ToString() : null;
+
     public async Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken)
     {
         if (paused)
         {
-            await _tables.Jobs.UpsertEntityAsync(
-                new TableEntity(Partition, PublishingRow) { ["t"] = Values.Ticks(_time.GetUtcNow()) }, TableUpdateMode.Replace, cancellationToken);
+            // Inserted only: a pause that is already set keeps its ID.
+            await _tables.Jobs.SaveAsync(
+                new TableEntity(Partition, PublishingRow) { ["t"] = Values.Ticks(_time.GetUtcNow()), ["i"] = Guid.NewGuid().ToString("N") }, null, cancellationToken);
         }
         else
         {

@@ -14,7 +14,15 @@ public sealed class InMemoryMaintenanceStore(InMemoryDatabase database) : IMaint
     {
         lock (_db.Gate)
         {
-            return Task.FromResult(_db.PublishingPaused);
+            return Task.FromResult(_db.PublishingPause is not null);
+        }
+    }
+
+    public Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken)
+    {
+        lock (_db.Gate)
+        {
+            return Task.FromResult(_db.PublishingPause);
         }
     }
 
@@ -22,7 +30,7 @@ public sealed class InMemoryMaintenanceStore(InMemoryDatabase database) : IMaint
     {
         lock (_db.Gate)
         {
-            _db.PublishingPaused = paused;
+            _db.PublishingPause = paused ? _db.PublishingPause ?? Guid.NewGuid().ToString("N") : null;
             return Task.CompletedTask;
         }
     }

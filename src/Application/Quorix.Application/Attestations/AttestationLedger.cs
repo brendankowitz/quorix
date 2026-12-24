@@ -232,19 +232,23 @@ public sealed partial class AttestationLedger(
     /// official <paramref name="verdict"/>, and, unless the claim could not be repaired (<paramref name="decide"/> is false),
     /// decides each from its standing now. Returns the number read, the next page's token, and whether every one is settled:
     /// one attester's own failure, or a history that does not read, is logged and does not stop the others. A report that names
-    /// another thesis version is not scored either.
+    /// another thesis version is not scored either. <paramref name="beforeEach"/> runs before each attester is scored and
+    /// before each is decided, outside that containment: what it throws stops the step.
     /// </summary>
     /// <exception cref="DamagedAttestationsException">The claim's derived rows are damaged, so no attester of it can be decided.</exception>
-    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Thesis version, Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, CancellationToken cancellationToken)
+    public async Task<(int Read, string? Next, bool Settled)> RebuildAsync(Thesis version, Claim claim, ClaimResolution? verdict, bool decide, int limit, string? continuationToken, Func<CancellationToken, Task> beforeEach, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(beforeEach);
         bool official = verdict is not null && IsOfficial(verdict);
         Page<StoredAttestation> page = await attestations.ListAsync(claim.Id, limit, continuationToken, cancellationToken);
         List<AttestationRecord> records = Readable(claim.Id, page);
         bool settled = records.Count == page.Items.Count;
         foreach (AttestationRecord record in records)
         {
+            await beforeEach(cancellationToken);
+
             // Under the time it was first listed with, so a listing that is there stays one row.
             await attestations.IndexAsync(record.First.AgentId, claim.Id, record.First.AttestedAt, cancellationToken);
             if (record.First.Thesis != version.Ref)
@@ -260,6 +264,7 @@ public sealed partial class AttestationLedger(
 
         foreach (AttestationRecord record in decide ? records : [])
         {
+            await beforeEach(cancellationToken);
             try
             {
                 await DecideAsync(claim.Id, record.First.AgentId, cancellationToken);

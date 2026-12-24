@@ -1693,6 +1693,40 @@ public sealed class AttestTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenPublishingResumedAtTheFirstAttesterOfAPage_WhenTheAggregatesAreRebuilt_ThenTheNextAttesterIsNotTouched(bool deciding)
+    {
+        // Arrange
+        using AttestationScenario s = await AttestationScenario.CreateAsync();
+        TestHost host = s.Host;
+        await s.AttesterAsync();
+        await s.AttesterAsync();
+        await s.ResolveAsync(Verdict.Supported, 71.25m);
+        await s.SweepAsync();
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        bool next = false;
+        Task Next() => Task.FromResult(next = true);
+        host.Attestations.BeforeNextIndex = deciding ? null : async () =>
+        {
+            await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+            host.Attestations.BeforeNextIndex = Next;
+        };
+        host.Attestations.BeforeNextDecision = !deciding ? Next : async () =>
+        {
+            await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+            host.Attestations.BeforeNextDecision = Next;
+        };
+
+        // Act
+        QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        run.Error.ShouldBe(RebuildAggregatesHandler.Resumed);
+        next.ShouldBeFalse();
+    }
+
+    [Theory]
     [InlineData(1, 500)]
     [InlineData(3, 500)]
     [InlineData(2_000, 2)]

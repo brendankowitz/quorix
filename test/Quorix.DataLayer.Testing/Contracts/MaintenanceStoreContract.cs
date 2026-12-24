@@ -41,6 +41,31 @@ public abstract class MaintenanceStoreContract
     }
 
     [Fact]
+    public async Task GivenPublishingPausedTwiceThenResumedAndPausedAgain_WhenThePauseIsRead_ThenOnlyTheLaterPauseHasAnotherId()
+    {
+        // Arrange
+        IMaintenanceStore store = (await OwnStorageAsync()).Maintenance;
+        string? fresh = await store.GetPublishingPauseAsync(Ct);
+
+        // Act
+        await store.SetPublishingPausedAsync(true, Ct);
+        string? first = await store.GetPublishingPauseAsync(Ct);
+        await store.SetPublishingPausedAsync(true, Ct);
+        string? pausedAgain = await store.GetPublishingPauseAsync(Ct);
+        await store.SetPublishingPausedAsync(false, Ct);
+        string? resumed = await store.GetPublishingPauseAsync(Ct);
+        await store.SetPublishingPausedAsync(true, Ct);
+        string? second = await store.GetPublishingPauseAsync(Ct);
+
+        // Assert
+        (fresh, resumed).ShouldBe((null, null));
+        first.ShouldNotBeNullOrEmpty();
+        pausedAgain.ShouldBe(first, "pausing while paused is the same pause");
+        second.ShouldNotBeNullOrEmpty();
+        second.ShouldNotBe(first);
+    }
+
+    [Fact]
     public async Task GivenARebuildLease_WhenTwoExecutionsAskForItRenewItLetItExpireAndReleaseIt_ThenOnlyOneHoldsItAtATime()
     {
         // Arrange

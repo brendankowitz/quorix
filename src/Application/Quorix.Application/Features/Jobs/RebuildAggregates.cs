@@ -36,6 +36,12 @@ namespace Quorix.Application.Features.Jobs;
 /// the next for up to that long.
 /// </para>
 /// <para>
+/// A run belongs to one pause (<see cref="Domain.Storage.IMaintenanceStore.GetPublishingPauseAsync"/>), checked whenever the
+/// lease is renewed. Once publishing is resumed the run stops with <see cref="RebuildAggregatesHandler.Resumed"/>, and a
+/// position saved in an earlier pause is void: the next run clears again, as writes may have reached rows on either side of
+/// it. The position stays saved until then, which also keeps the leaderboards from being computed from incomplete totals.
+/// </para>
+/// <para>
 /// Deliberately not safe under live traffic: it deletes what writers maintain, so anything that writes the aggregates
 /// while it runs may be lost or counted against a cleared row. Pause publishing first and let the accepted and
 /// visibility queues drain, run it until it logs finished, then resume publishing. A live-safe rebuild can come back

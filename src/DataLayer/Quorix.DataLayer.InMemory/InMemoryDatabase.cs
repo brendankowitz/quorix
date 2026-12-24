@@ -258,7 +258,7 @@ public sealed class InMemoryDatabase
     internal Dictionary<(InstrumentRef? Instrument, QxId Agent, VersionRef Thesis, QxId Claim), ClaimContribution> Contributions { get; } = [];
 
     /// <summary>True while publishing is paused for maintenance (<see cref="IMaintenanceStore"/>).</summary>
-    internal bool PublishingPaused { get; set; }
+    internal string? PublishingPause { get; set; }
 
     /// <summary>The aggregates rebuild lease: its holder and expiry.</summary>
     internal (string Owner, DateTimeOffset Until)? RebuildLease { get; set; }

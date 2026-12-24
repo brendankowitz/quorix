@@ -743,6 +743,200 @@ public sealed class AggregateTests
         logger.Entries.Where(e => e.EventId.Id == 3037).Select(e => e.Message.Contains(", 1 not settled", StringComparison.Ordinal)).ShouldBe([true, false]);
     }
 
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("theses")]
+    [InlineData("learnings")]
+    public async Task GivenPublishingResumedInAPhaseOfTheRebuild_WhenItIsPausedAndRebuiltAgain_ThenTheRunStoppedThereAndTheTotalsAreRight(string phase)
+    {
+        // Arrange: a verdict and an adopted learning; publishing resumes as soon as the saved position is in the phase.
+        TestHost? made = null;
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        HookedMaintenanceStore maintenance = new(() => made!.Maintenance);
+        using TestHost host = made = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(maintenance).As<IMaintenanceStore>();
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+        });
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await SupportAsync(host, thesis);
+        (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+        Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+        ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        LearningEvidenceTally? evidence = await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        int holds = 0;
+        int holdsWhenResumed = 0;
+        maintenance.OnLease = () =>
+        {
+            holds++;
+            string? saved = host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct).GetAwaiter().GetResult()?.Value;
+            if (holdsWhenResumed == 0 && saved?.Contains($"\"Phase\":\"{phase}\"", StringComparison.Ordinal) == true)
+            {
+                holdsWhenResumed = holds;
+                host.Maintenance.SetPublishingPausedAsync(false, Ct).GetAwaiter().GetResult();
+            }
+        };
+
+        // Act: while publishing is live a verdict is counted, and a racing write leaves a row that no source has.
+        QxResult<JobRun> stopped = await host.SendAsync(new RebuildAggregates());
+        int holdsUntilStopped = holds;
+        string? position = (await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct))?.Value;
+        QxResult<JobRun> live = await host.SendAsync(new RebuildAggregates());
+        (QxId laterAgent, Thesis later) = await PublishAsync(host);
+        await SupportAsync(host, later);
+        await LeaveStrayCountAsync(host, agentId);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Assert
+        stopped.Error.ShouldBe(RebuildAggregatesHandler.Resumed);
+        logger.Entries.Single(e => e.EventId.Id == 3162).Message.ShouldContain("Pause publishing again");
+        holdsUntilStopped.ShouldBe(holdsWhenResumed, "it stops at the check that finds publishing resumed");
+        position.ShouldNotBeNull().ShouldContain($"\"{phase}\"", Case.Sensitive, "the position stays, so the leaderboards wait");
+        live.Error.ShouldBe(RebuildAggregatesHandler.NotPaused);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
+        (await host.TrackRecords.GetAgentAsync(laterAgent, Ct)).Decided.ShouldBe(1);
+        (await host.TrackRecords.GetInstrumentAsync(TestHost.Ko, Ct)).Decided.ShouldBe(2);
+        (await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct)).ShouldBe(evidence);
+    }
+
+    [Fact]
+    public async Task GivenPublishingResumedAndPausedAgainBetweenTwoRuns_WhenTheRebuildGoesOn_ThenItStartsOver()
+    {
+        // Arrange: one unit of item work a run, so the first run stops among the theses.
+        CapturingLogger<RebuildAggregatesHandler> logger = new();
+        using TestHost host = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(MaxItems: 1, MaxPages: RebuildAggregatesHandler.MaxPagesPerRun, ClearPageSize: 1_000));
+            b.RegisterInstance(logger).As<ILogger<RebuildAggregatesHandler>>();
+        });
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await SupportAsync(host, thesis);
+        await PublishAsync(host);
+        ResolutionTally agent = await host.TrackRecords.GetAgentAsync(agentId, Ct);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
+
+        // Act
+        await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+        await LeaveStrayCountAsync(host, agentId);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        await RunUntilFinishedAsync(host, new RebuildAggregates());
+
+        // Assert
+        first.Finished.ShouldBeFalse();
+        logger.Entries.Count(e => e.EventId.Id == 3161).ShouldBe(1, "later runs of the same pause go on where the last stopped");
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).ShouldBe(agent);
+    }
+
+    [Fact]
+    public async Task GivenPublishingResumedRightAfterAnyOneCheckOfTheRebuild_WhenItGoesOn_ThenItCountsAtMostOneMoreUnitAndStopsAtTheNextCheck()
+    {
+        // Arrange and act: a rebuild of two theses on one page, one with two verdicts, and a learning with several links, for each check in turn.
+        int resumedAfter = 0;
+        bool stopped = true;
+        List<int> counted = [];
+        while (stopped)
+        {
+            resumedAfter++;
+            resumedAfter.ShouldBeLessThan(200);
+            TestHost? made = null;
+            HookedMaintenanceStore maintenance = new(() => made!.Maintenance);
+            using TestHost host = made = new(b =>
+            {
+                b.RegisterInstance(Catalog);
+                b.RegisterInstance(maintenance).As<IMaintenanceStore>();
+            });
+            DateOnly by = host.Today.AddDays(10);
+            (QxId first, _) = await host.SeedAgentAsync();
+            Thesis two = await PublishByAsync(host, first, ThesisAction.Buy, TestHost.MetricClaim(by), TestHost.MetricClaim(by));
+            (QxId second, Thesis one) = await PublishAsync(host);
+            await SupportAsync(host, two);
+            await SupportAsync(host, two, 1);
+            await SupportAsync(host, one);
+            (QxId learningId, _) = await AgentReadTests.AdoptedLearningAsync(host);
+            Learning learning = (await host.Learnings.GetAsync(learningId, Ct))!;
+            for (string? token = null; (token = (await host.Maintenance.ClearAggregatesAsync(100, token, Ct)).ContinuationToken) is not null;)
+            {
+            }
+
+            await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+            int checks = 0;
+            int atResume = 0;
+            maintenance.AfterPauseRead = async () =>
+            {
+                if (++checks == resumedAfter)
+                {
+                    atResume = await CountedAsync();
+                    await host.Maintenance.SetPublishingPausedAsync(false, Ct);
+                }
+            };
+            QxResult<JobRun> run = await host.SendAsync(new RebuildAggregates());
+
+            // Assert
+            stopped = !run.IsSuccess;
+            int added = await CountedAsync() - atResume;
+            if (stopped)
+            {
+                run.Error.ShouldBe(RebuildAggregatesHandler.Resumed);
+                checks.ShouldBe(resumedAfter + 1);
+                added.ShouldBeInRange(0, 1, $"resumed after check {resumedAfter}");
+                counted.Add(added);
+            }
+
+            async Task<int> CountedAsync() =>
+                (await host.TrackRecords.GetAgentAsync(first, Ct)).Decided
+                + (await host.TrackRecords.GetAgentAsync(second, Ct)).Decided
+                + ((await host.LearningEvidence.GetTallyAsync(learningId, learning.Context.Hash, DateTimeOffset.MaxValue, Ct))?.Supporting ?? 0);
+        }
+
+        counted.Sum().ShouldBeGreaterThan(4, "three verdicts and at least two links were each counted right after a check");
+    }
+
+    [Fact]
+    public async Task GivenAThesisLeftBetweenItsVerdictAndItsAttesters_WhenPublishingResumesAsTheNextRunReadsIt_ThenItsVerdictIsNotCountedAgain()
+    {
+        // Arrange: the first run counts the verdict and stops there; its count is then lost, so counting it again would show.
+        TestHost? made = null;
+        HookedMaintenanceStore maintenance = new(() => made!.Maintenance);
+        using TestHost host = made = new(b =>
+        {
+            b.RegisterInstance(Catalog);
+            b.RegisterInstance(new RebuildLimits(MaxItems: 1, MaxPages: RebuildAggregatesHandler.MaxPagesPerRun, ClearPageSize: 1_000));
+            b.RegisterInstance(maintenance).As<IMaintenanceStore>();
+        });
+        (QxId agentId, Thesis thesis) = await PublishAsync(host);
+        await SupportAsync(host, thesis);
+        await host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        JobRun first = (await host.SendAsync(new RebuildAggregates())).Value;
+        int countedFirst = (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided;
+        string? position = (await host.Checkpoints.GetAsync(RebuildAggregatesHandler.Job, Ct))?.Value;
+        for (string? token = null; (token = (await host.Maintenance.ClearAggregatesAsync(100, token, Ct)).ContinuationToken) is not null;)
+        {
+        }
+
+        // Act: resumed right after the check before the outer page is read.
+        int checks = 0;
+        maintenance.AfterPauseRead = () => ++checks == 2 ? host.Maintenance.SetPublishingPausedAsync(false, Ct) : Task.CompletedTask;
+        QxResult<JobRun> next = await host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        (first.Finished, countedFirst).ShouldBe((false, 1));
+        position.ShouldNotBeNull().ShouldContain("\"Step\":1", Case.Sensitive);
+        next.Error.ShouldBe(RebuildAggregatesHandler.Resumed);
+        (await host.TrackRecords.GetAgentAsync(agentId, Ct)).Decided.ShouldBe(0);
+    }
+
+    private static Task<bool> SupportAsync(TestHost host, Thesis thesis, int claim = 0) =>
+        host.RecordResolutionAsync(new ClaimResolution(thesis.Claims[claim].Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, ClaimVerification.ByResolver("test-source", "test reference", null)), Ct);
+
+    // A count whose claim is stored nowhere: only a rebuild that clears again removes it.
+    private static Task<bool> LeaveStrayCountAsync(TestHost host, QxId agentId) =>
+        host.TrackRecords.ApplyToAgentAsync(agentId, new VersionRef(TestHost.NewId(), 1), TestHost.NewId(), ClaimContribution.Full(Verdict.Rejected, new Probability(7_000)), Ct);
+
     private static TestHost CatalogHost() => new(b => b.RegisterInstance(Catalog));
 
     private static async Task<(QxId AgentId, Thesis Thesis)> PublishAsync(TestHost host)
