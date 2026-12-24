@@ -102,7 +102,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         string claimPrefix = StorageKeys.VersionRow(version.Value) + ":claim:";
-        return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
+        string exitRow = StorageKeys.TriggerRow(version.Value, RetroTrigger.Exit);
+        return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal))) with
+        {
+            ClosedAt = rows.Find(r => r.RowKey == exitRow) is { } exit ? Values.Time(exit, "t") : null,
+        };
     }
 
     public async Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
@@ -608,8 +612,9 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     // Obligation, then history, then the flag: the history row is never readable before the obligation.
     private async Task ProjectTriggerAsync(VersionRef thesis, QxId agentId, RetroTrigger trigger, string property, long ticks, CancellationToken cancellationToken)
     {
-        await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
-        await RecordTriggerAsync(thesis, agentId, trigger, ticks, cancellationToken);
+        // The time the obligation kept, so a call that repeats one a crash stopped here records the first one's.
+        long kept = await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
+        await RecordTriggerAsync(thesis, agentId, trigger, kept, cancellationToken);
         await MarkRecordedAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionRow(thesis), property, cancellationToken);
     }
 
@@ -642,18 +647,18 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     /// Sets a trigger time on the version's <c>ByAgent</c> row, keeping the earliest time under concurrent
     /// writers, and adds its obligation index row at the new earliest time in the same transaction, keeping the old
     /// index row as a forwarding pointer until the version is reviewed. It never sets the recorded flag:
-    /// that follows the history row (<see cref="MarkRecordedAsync"/>).
+    /// that follows the history row (<see cref="MarkRecordedAsync"/>). Returns the time kept.
     /// </summary>
-    private async Task MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
+    private async Task<long> MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
     {
         string agent = StorageKeys.ObjectPartition(agentId);
         string rowKey = StorageKeys.ThesisVersionRow(thesis);
         for (int attempt = 1; ; attempt++)
         {
             TableEntity? row = await _tables.ByAgent.GetAsync(agent, rowKey, cancellationToken);
-            if (row?.GetInt64(property) <= ticks)
+            if (row?.GetInt64(property) is { } earlier && earlier <= ticks)
             {
-                return;
+                return earlier;
             }
 
             TableEntity update = new(agent, rowKey) { ["th"] = Values.Version(thesis), [property] = ticks };
@@ -672,7 +677,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             // version is reviewed.
             if (await _tables.ByAgent.TrySubmitAsync(actions, cancellationToken))
             {
-                return;
+                return ticks;
             }
 
             if (attempt >= MaxAttempts)

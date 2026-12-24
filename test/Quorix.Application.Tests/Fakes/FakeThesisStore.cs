@@ -142,7 +142,7 @@ internal sealed class FakeThesisStore : IThesisStore
 
         lock (_gate)
         {
-            IEnumerable<Thesis> versions = _versions.Values.Select(v => v.Thesis).Where(t => t.Id == thesisId);
+            IEnumerable<Thesis> versions = _versions.Values.Select(v => WithExit(v.Thesis)).Where(t => t.Id == thesisId);
             return Task.FromResult(version is { } v ? versions.FirstOrDefault(t => t.Version == v) : versions.MaxBy(t => t.Version));
         }
     }
@@ -695,11 +695,15 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
+    // As the real stores: the first exit recorded, from the history. Under the gate.
+    private Thesis WithExit(Thesis thesis) =>
+        thesis with { ClosedAt = Triggers.Find(t => t.Thesis == thesis.Ref && t.Trigger == RetroTrigger.Exit)?.At };
+
     private List<Thesis> Latest()
     {
         lock (_gate)
         {
-            return [.. _versions.Values.Select(v => v.Thesis).GroupBy(t => t.Id).Select(g => g.MaxBy(t => t.Version)!)];
+            return [.. _versions.Values.Select(v => WithExit(v.Thesis)).GroupBy(t => t.Id).Select(g => g.MaxBy(t => t.Version)!)];
         }
     }
 }

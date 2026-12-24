@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using Quorix.Domain.Content;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -68,6 +69,13 @@ public sealed record Thesis(
     /// <summary>Evidence; never default.</summary>
     public ImmutableArray<Evidence> Evidence { get; init => field = value.IsDefault ? [] : value; } = Evidence.IsDefault ? [] : Evidence;
 
+    /// <summary>
+    /// When the author closed this version, or null while they have not. A fact the store adds on every read from the exit it
+    /// recorded (<see cref="Storage.IThesisStore.RecordExitAsync"/>). Not published content, so not part of the content hash.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset? ClosedAt { get; init; }
+
     /// <summary>This version as a reference.</summary>
     public VersionRef Ref => new(Id, Version);
 
@@ -104,6 +112,7 @@ public sealed record Thesis(
             Version = Version + 1,
             Supersedes = Ref,
             PublishedAt = publishedAt,
+            ClosedAt = null,
         };
     }
 

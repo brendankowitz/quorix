@@ -830,6 +830,49 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
+    public async Task GivenAnExitedVersion_WhenItIsRead_ThenEveryReadShowsTheFirstExitAlsoAfterItsRetrospective()
+    {
+        // Arrange
+        Thesis v1 = Samples.Thesis();
+        await Store.PublishAsync(v1, Samples.Hash("v1"), Ct);
+        Thesis v2 = v1.Revise(t => t with { Claims = [Samples.Claim()] }, Samples.Now.AddDays(1));
+        await Store.PublishAsync(v2, Samples.Hash("v2"), Ct);
+        DateTimeOffset closedAt = Samples.Now.AddDays(5);
+        Thesis? open = await Store.GetAsync(v1.Id, null, Ct);
+
+        // Act
+        await Store.RecordExitAsync(v2.Ref, closedAt, Ct);
+        await Store.RecordExitAsync(v2.Ref, closedAt.AddDays(2), Ct);
+        Thesis? closed = await Store.GetAsync(v1.Id, null, Ct);
+        await Storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(v2.Ref, v2.AgentId), Samples.Hash("retro"), Ct);
+
+        // Assert
+        open.ShouldNotBeNull().ClosedAt.ShouldBeNull();
+        closed.ShouldNotBeNull().ClosedAt.ShouldBe(closedAt);
+        (await Store.GetAsync(v1.Id, null, Ct))!.ClosedAt.ShouldBe(closedAt);
+        (await Store.GetAsync(v1.Id, 2, Ct))!.ClosedAt.ShouldBe(closedAt);
+        (await Store.GetBoundedAsync(v1.Id, null, Ct))!.ClosedAt.ShouldBe(closedAt);
+        (await Store.ListByAgentAsync(v1.AgentId, 10, null, Ct)).Items.ShouldHaveSingleItem().Item.ClosedAt.ShouldBe(closedAt);
+        (await Store.ListByInstrumentAsync(v1.Instrument, 200, null, Ct)).Items.Single(t => t.Item.Id == v1.Id).Item.ClosedAt.ShouldBe(closedAt);
+        (await Store.GetAsync(v1.Id, 1, Ct))!.ClosedAt.ShouldBeNull("the earlier version was revised, not closed");
+    }
+
+    [Fact]
+    public async Task GivenAReviewedVersion_WhenItIsExitedAfterwards_ThenItReadsAsNotClosed()
+    {
+        // Arrange
+        Thesis thesis = Samples.Thesis();
+        await Store.PublishAsync(thesis, Samples.Hash("v1"), Ct);
+        await Storage.Content.PublishRetrospectiveAsync(Samples.Retrospective(thesis.Ref, thesis.AgentId), Samples.Hash("retro"), Ct);
+
+        // Act
+        await Store.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(5), Ct);
+
+        // Assert
+        (await Store.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task GivenUnknownThesisVersion_WhenRecordingAnExit_ThenItIsRejected()
     {
         // Arrange
