@@ -9,18 +9,28 @@ const MINUTE_MS = 60_000;
 /**
  * Counts page loads by visitor (see `visitorKeyOf`). The returned function counts one and answers 0, or, over the limit,
  * the seconds until the next one is allowed; a refused load is not counted, so asking again does not make the wait longer.
+ * A call looks at that visitor's own loads only, however many others there are.
  */
 export function createVisitorLimit(perMinute = MAX_PAGES_PER_VISITOR, now: () => number = Date.now) {
-  let loads: readonly { readonly at: number; readonly visitor: string }[] = [];
+  // The times of each visitor's loads, oldest first. The visitor who loaded a page last is the last entry.
+  const loads = new Map<string, readonly number[]>();
 
   return function secondsToWait(visitor: string): number {
     const at = now();
-    loads = loads.filter((load) => at - load.at < MINUTE_MS);
-    const own = loads.filter((load) => load.visitor === visitor);
-    if (own.length >= perMinute) {
-      return Math.ceil((own[0]!.at + MINUTE_MS - at) / 1000);
+    const isOver = (time: number) => at - time >= MINUTE_MS;
+    // Forget who loaded nothing for a minute. They are the first entries, and each is removed once.
+    for (const [other, times] of loads) {
+      if (!isOver(times.at(-1)!)) {
+        break;
+      }
+      loads.delete(other);
     }
-    loads = [...loads, { at, visitor }];
+    const own = (loads.get(visitor) ?? []).filter((time) => !isOver(time));
+    if (own.length >= perMinute) {
+      return Math.ceil((own[0]! + MINUTE_MS - at) / 1000);
+    }
+    loads.delete(visitor);
+    loads.set(visitor, [...own, at]);
     return 0;
   };
 }
