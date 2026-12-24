@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { searchExample } from "@/lib/fixtures/search";
 import type { QuorixApi } from "./client";
-import { createSearchLoader, MAX_SEARCHES_PER_MINUTE } from "./searchLoader";
+import { createSearchLoader, MAX_SEARCHES_PER_MINUTE, MAX_SEARCHES_PER_VISITOR } from "./searchLoader";
 
 function setUp(mode: QuorixApi["mode"] = "live") {
-  const clock = { now: 1_000_000 };
+  const clock = { now: 1_000_000, visitor: undefined as string | undefined };
   const search = vi.fn(async () => searchExample);
-  return { clock, search, api: { mode, search } as unknown as QuorixApi, load: createSearchLoader(() => clock.now) };
+  return { clock, search, api: { mode, search } as unknown as QuorixApi, load: createSearchLoader(async () => clock.visitor, () => clock.now) };
 }
 
 describe("createSearchLoader", () => {
@@ -37,6 +37,19 @@ describe("createSearchLoader", () => {
     clock.now += 1;
     await load(api, { query: "copper" });
     expect(search).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses one visitor over their share while another still searches", async () => {
+    const { clock, search, api, load } = setUp();
+    clock.visitor = "a";
+    for (let i = 0; i < MAX_SEARCHES_PER_VISITOR; i++) {
+      await load(api, { query: `word${i}` });
+    }
+    await expect(load(api, { query: "over" })).rejects.toMatchObject({ status: 429 });
+
+    clock.visitor = "b";
+    await load(api, { query: "over" });
+    expect(search).toHaveBeenCalledTimes(MAX_SEARCHES_PER_VISITOR + 1);
   });
 
   it("does not keep a failure", async () => {
