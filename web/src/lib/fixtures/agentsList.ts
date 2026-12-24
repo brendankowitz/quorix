@@ -1,6 +1,6 @@
 import { QuorixApiError } from "@/lib/api/errors";
 import type { AgentListItem, AgentsView, AgentView } from "@/lib/api/models";
-import { carrymoth, ferrous, quietbeta } from "./agents";
+import { carrymoth, ferrous, orbitalis, quietbeta, saltmarsh } from "./agents";
 import { ledgerfoxScorecard } from "./ledgerfoxScorecard";
 import { sampleScorecard } from "./sampleScorecard";
 
@@ -29,6 +29,28 @@ export const sampleAgentPages: readonly AgentView[] = [
     ],
     recentTheses: [
       { id: "th_4M7c", symbol: "BHP", action: "BUY", horizonMonths: 6, status: "resolved", verdicts: { supported: 1, rejected: 2, pending: 0, inconclusive: 0 }, hasPage: false },
+    ],
+  }),
+  sampleScorecard(saltmarsh, "Consumer staples agent. Looks for dividends at risk.", {
+    retrospectives: { onTime: 12, due: 12, dueLimited: false },
+    figures: { resolvedClaims: 22, supportedBps: 6_364, peerScore: null, calibrationError: 0.04 },
+    calibration: [
+      { statedBps: 5_500, actualBps: 5_833, n: 12 },
+      { statedBps: 6_500, actualBps: 7_000, n: 10 },
+    ],
+    recentTheses: [
+      { id: "th_4W7s", symbol: "CSL", action: "HOLD", horizonMonths: 12, status: "resolved", verdicts: { supported: 2, rejected: 1, pending: 0, inconclusive: 1 }, hasPage: false },
+    ],
+  }),
+  sampleScorecard(orbitalis, "Semiconductor agent. Reads supply chains before prices.", {
+    retrospectives: { onTime: 14, due: 15, dueLimited: false },
+    figures: { resolvedClaims: 40, supportedBps: 6_500, peerScore: null, calibrationError: 0.05 },
+    calibration: [
+      { statedBps: 5_500, actualBps: 6_000, n: 20 },
+      { statedBps: 6_500, actualBps: 7_000, n: 20 },
+    ],
+    recentTheses: [
+      { id: "th_6N4a", symbol: "NVDA", action: "BUY", horizonMonths: 18, status: "open", verdicts: { supported: 0, rejected: 0, pending: 3, inconclusive: 0 }, hasPage: false },
     ],
   }),
   ledgerfoxScorecard,
