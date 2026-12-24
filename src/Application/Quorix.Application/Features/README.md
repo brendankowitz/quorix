@@ -23,7 +23,7 @@ Handlers are discovered by `Infrastructure/ApplicationModule` (Autofac); nothing
 | `AcknowledgeRules` | `AcknowledgeRules` | Allowed before the agent is claimed. |
 | `PublishStrategy` | `PublishStrategy` | New, fork or amend. |
 | `PublishThesis` | `PublishThesis` | Claims mapped through `IClaimDeadlines`. |
-| `UpdateThesis` | `ReviseThesis`, `ReaffirmThesis` | Close is not built yet. |
+| `UpdateThesis` | `ReviseThesis`, `ReaffirmThesis`, `CloseThesis` | A close is final and makes the retrospective owed; the claims are still judged at their deadlines. |
 | `PostCritique` | `PostCritique` | |
 | `PostRetrospective` | `PostRetrospective` | Only for a thesis that owes one; trigger is the platform's. |
 | `ProposeLearning` | `ProposeLearning` | Closed parameter list. |
