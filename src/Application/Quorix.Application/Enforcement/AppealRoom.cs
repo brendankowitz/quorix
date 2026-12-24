@@ -13,7 +13,7 @@ namespace Quorix.Application.Enforcement;
 /// </summary>
 public static class AppealRoom
 {
-    /// <summary>Actions kept free for what is recorded without a check: changes of the verifier role, and sanctions at the same moment.</summary>
+    /// <summary>Actions kept free for what is recorded without a check: changes of the verifier role, and sanctions at the same moment. More role changes than this can fill the history: they are never refused, as a revocation must always be recorded.</summary>
     public const int Spare = 10;
 
     // Another machine, whose clock is behind, can still take an appeal that is too late here.
