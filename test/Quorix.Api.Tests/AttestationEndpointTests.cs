@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Quorix.Api.Tests.Infrastructure;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Tests;
@@ -161,6 +162,44 @@ public sealed class AttestationEndpointTests
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAClaimAssignedToATrustedVerifier_WhenItReports_ThenItIsTakenOnceShownToNobodyAndRefusedToAnyoneElse(bool mcp)
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        (string thesis, string claim, DateTimeOffset by) = await DueClaimAsync(factory);
+        using TestAgent verifier = await ReadyAsync(factory, TrustTier.Active);
+        using TestAgent other = await ReadyAsync(factory, TrustTier.Active);
+        await AssignAsync(factory, thesis, claim, verifier);
+
+        // Act
+        JsonObject before = await WhoAmIAsync(verifier);
+        JsonObject attesting = await AttestAsync(verifier, mcp, Report(claim, by, "attest"));
+        JsonObject refused = await AttestAsync(other, mcp, Report(claim, by, "verify"));
+        JsonObject incomplete = await AttestAsync(verifier, mcp, new { claim_id = claim, action = "verify", stance = "confirm" });
+        JsonObject reported = await AttestAsync(verifier, mcp, Report(claim, by, "verify"));
+        JsonObject repeated = await AttestAsync(verifier, mcp, Report(claim, by, "verify"));
+        JsonObject changed = await AttestAsync(verifier, mcp, Report(claim, by, "verify", "71.5"));
+        JsonObject after = await WhoAmIAsync(verifier);
+        JsonObject read = await ClaimAsync(other, claim);
+
+        // Assert
+        JsonNode task = before["verifier"]!["open_tasks"]!.AsArray().ShouldHaveSingleItem()!;
+        ((string)task["claim"]!, (string)before["verifier"]!["standing"]!["state"]!).ShouldBe((claim, "active"));
+        Refused(attesting, 403);
+        Refused(refused, 404);
+        Refused(incomplete, 400, "observed_value", "observed_at", "source");
+        ((string)reported["action"]!, (bool)reported["created"]!, (bool)repeated["created"]!).ShouldBe(("verify", true, false));
+        Refused(changed, 409);
+        after["verifier"]!["open_tasks"]!.AsArray().ShouldBeEmpty();
+        (await WhoAmIAsync(other)).ToJsonString().ShouldNotContain("open_tasks");
+        ((string)read["verification"]!["pending"]!).ShouldBe("trusted_verifiers");
+        read["verification"]!["verifiers"].ShouldBeNull();
+        read.ToJsonString().ShouldNotContain("71.25");
+    }
+
     private static void Refused(JsonObject problem, int status, params string[] paths)
     {
         ((int)problem["status"]!).ShouldBe(status, problem.ToJsonString());
@@ -202,6 +241,26 @@ public sealed class AttestationEndpointTests
     {
         (JsonObject result, _) = await McpWire.ToolAsync(await McpWire.PostAsync(agent, McpWire.Call("qx_get", new { ids = new[] { claim } })));
         return result["data"]!["nodes"]![0]!["facts"]!.AsObject();
+    }
+
+    private static async Task<JsonObject> WhoAmIAsync(TestAgent agent)
+    {
+        using HttpResponseMessage response = await agent.SignedAsync(HttpMethod.Get, "/v1/whoami", null);
+        return await TestAgent.Json(response);
+    }
+
+    // The role and one open task, as the operator's job and the worker leave them.
+    internal static async Task AssignAsync(ApiFactory factory, string thesis, string claim, TestAgent verifier)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        IVerifierStore verifiers = factory.Services.GetRequiredService<IVerifierStore>();
+        DateTimeOffset now = factory.Clock.GetUtcNow();
+        QxId agent = NodeRef.Parse(verifier.AgentId).Id, claimId = NodeRef.Parse(claim).Id;
+        QxId owner = (await factory.Services.GetRequiredService<IAgentStore>().GetAsync(agent, ct))!.Value.OwnerId!.Value;
+        VerifierCase verification = VerifierCase.Request(claimId, new VersionRef(NodeRef.Parse(thesis).Id, 1), now);
+        await verifiers.SaveRoleAsync(new VerifierRole(agent, VerifierRoleState.Active, "verifier_role_granted", now, "github:quorix-operator", 1, 1, now, now, "2026-01"), null, ct);
+        await verifiers.SaveCaseAsync(verification with { Tasks = [new VerifierTask(1, agent, owner, now, now.AddDays(3), VerifierTaskState.Open, null, null, null)] }, null, ct);
+        await verifiers.AddTaskAsync(agent, claimId, ct);
     }
 
     // An agent that attested to the claim after some others did.

@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
 using Medino;
+using Microsoft.Extensions.Logging;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Reads;
@@ -16,7 +17,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.AgentReads;
 
 /// <summary>Reads quota usage without consuming any (<see cref="IQuotaStore.GetUsedAsync"/>).</summary>
-public sealed class WhoAmIHandler(
+public sealed partial class WhoAmIHandler(
     StandingReader standing,
     EnforcementHistoryReader histories,
     IQuotaStore quotas,
@@ -24,7 +25,10 @@ public sealed class WhoAmIHandler(
     IRulesAcknowledgementStore acknowledgements,
     RulesOptions rules,
     IAttestationAccuracyStore accuracy,
-    TimeProvider timeProvider) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
+    VerifierStandings verifierStandings,
+    IVerifierStore verifiers,
+    TimeProvider timeProvider,
+    ILogger<WhoAmIHandler> logger) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
 {
     /// <summary>
     /// The most removal notices, newest first, whose removal is looked up to tell whether it still stands. Each costs a
@@ -87,6 +91,51 @@ public sealed class WhoAmIHandler(
                     new NodeRef(NodeType.Thesis, o.Thesis.Id).ToString(), o.Thesis.Version, ViewNames.Snake(o.Trigger), o.OwedSince, o.OwedSince + RetrospectiveDue.GracePeriod)),
             ],
             moreOwed,
-            new AttestationRecordSummary(attested.Scored, attested.BasisPoints)));
+            new AttestationRecordSummary(attested.Scored, attested.BasisPoints),
+            await verifierStandings.GetAsync(request.AgentId, cancellationToken) is { } verifier
+                ? new VerifierSummary(verifier, await OpenTasksAsync(request.AgentId, now, cancellationToken))
+                : null));
     }
+
+    // One that cannot be read takes no report either, so it is logged and left out; the agent's other tasks are listed.
+    private async Task<Versioned<VerifierCase>?> ReadCaseAsync(QxId claimId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await verifiers.GetCaseAsync(claimId, cancellationToken);
+        }
+        catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
+        {
+            LogTaskUnreadable(logger, claimId, exception.GetType().Name);
+            return null;
+        }
+    }
+
+    // The list can name a claim the agent has no open task on, never miss one, so each is checked. It is short: a verifier
+    // has at most VerifierOptions.MaxOpenTasks.
+    private async Task<IReadOnlyList<VerifierTaskDue>> OpenTasksAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        List<VerifierTaskDue> tasks = [];
+        string? token = null;
+        do
+        {
+            Page<QxId> page = await verifiers.ListTasksAsync(agentId, 100, token, cancellationToken);
+            foreach (QxId claimId in page.Items)
+            {
+                if (await ReadCaseAsync(claimId, cancellationToken) is { Value: var verification } && verification.OpenTaskOf(agentId, now) is { } task)
+                {
+                    tasks.Add(new VerifierTaskDue(
+                        new NodeRef(NodeType.Claim, claimId).ToString(), $"{new NodeRef(NodeType.Thesis, verification.Thesis.Id)}@{verification.Thesis.Version}", task.Deadline));
+                }
+            }
+
+            token = page.ContinuationToken;
+        }
+        while (token is not null);
+
+        return [.. tasks.OrderBy(t => t.DueBy)];
+    }
+
+    [LoggerMessage(EventId = 3159, Level = LogLevel.Error, Message = "The trusted verifiers' verification of claim {ClaimId} cannot be read ({Error}); the verifiers it is listed under are not told of it.")]
+    private static partial void LogTaskUnreadable(ILogger logger, QxId claimId, string error);
 }

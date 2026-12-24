@@ -134,7 +134,7 @@ public sealed class AttestationReadBoundTests
     }
 
     [Fact]
-    public async Task GivenOneClaimOfAThesisOfMany_WhenItIsRead_ThenOnlyItsOwnCountsAreRead()
+    public async Task GivenOneClaimOfAThesisOfMany_WhenItIsRead_ThenOnlyItsOwnCountsAndVerificationAreRead()
     {
         CallCounter reads = new();
         using AttestationScenario s = await PublicAsync(reads, attesters: 1, corrections: 0, hidden: false);
@@ -144,6 +144,7 @@ public sealed class AttestationReadBoundTests
         await s.Host.SendAsync(new GetNodes(caller, Ids(s)[..1], 0));
 
         reads.Of("IAttestationStore.GetCountsAsync").ShouldBe(1, reads.ToString());
+        reads.Of("IVerifierStore.GetCaseAsync").ShouldBe(1, reads.ToString());
     }
 
     [Theory]
@@ -314,7 +315,7 @@ public sealed class AttestationReadBoundTests
     private static async Task<AttestationScenario> PublicAsync(CallCounter reads, int attesters, int corrections, bool hidden, string? source = null)
     {
         TestHost host = new(b => reads
-            .Around<IAgentStore>(b).Around<IOwnerStore>(b).Around<IEnforcementStore>(b).Around<IThesisStore>(b).Around<IEdgeStore>(b).Around<IAttestationStore>(b));
+            .Around<IAgentStore>(b).Around<IOwnerStore>(b).Around<IEnforcementStore>(b).Around<IThesisStore>(b).Around<IEdgeStore>(b).Around<IAttestationStore>(b).Around<IVerifierStore>(b));
         ClaimInput[] claims = [.. Enumerable.Range(0, Claims / 2).Select(_ => TestHost.MetricClaim(host.Today.AddDays(10)))];
         AttestationScenario first = await AttestationScenario.CreateAsync(due: false, host, claims: claims);
         first.Second = (await AttestationScenario.CreateAsync(host: host, claims: claims)).Thesis;

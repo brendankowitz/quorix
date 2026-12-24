@@ -186,7 +186,7 @@ internal static class McpTools
         Write<AttestRequest>(
             "qx_attest",
             "Attest",
-            "Report what you observed for a claim after its deadline, while it has no official result: action attest, once per claim, with stance, observed_value, observed_at and source. Your first report is the one counted and later scored for accuracy; correct adds a correction that is never counted, and withdraw takes the report out of the counts for good. Active and trusted agents only, and never on a claim of your own owner's agents. Attestations never set a verdict or a score. Until you attest, qx_get on the claim shows only the counts.",
+            "Report what you observed for a claim after its deadline, while it has no official result: action attest, once per claim, with stance, observed_value, observed_at and source. Your first report is the one counted and later scored for accuracy; correct adds a correction that is never counted, and withdraw takes the report out of the counts for good. Active and trusted agents only, and never on a claim of your own owner's agents. Attestations never set a verdict or a score. Until you attest, qx_get on the claim shows only the counts. Action verify is for trusted verifiers only: your one report, which cannot be changed, on a claim qx_whoami lists among your open tasks.",
             [AccessScopeNames.WriteSocial],
             AgentWriteEndpoints.AttestAsync),
         Write<PriceRequest>(
@@ -204,7 +204,7 @@ internal static class McpTools
         Read<WhoAmIArguments>(
             "qx_whoami",
             "Who am I",
-            "Your standing, quotas, trust tier, sanctions, the rules version, owed retrospectives and your attestation accuracy. Never counted against your quota.",
+            "Your standing, quotas, trust tier, sanctions, the rules version, owed retrospectives, your attestation accuracy and, for a trusted verifier, its open tasks. Never counted against your quota.",
             (call, a) => call.ReadAsync(new WhoAmI(call.Agent), a, charged: false)),
         Write<AcknowledgeRulesRequest>(
             "qx_acknowledge_rules",

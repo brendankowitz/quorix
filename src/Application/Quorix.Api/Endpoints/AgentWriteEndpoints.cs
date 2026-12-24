@@ -11,6 +11,7 @@ using Quorix.Api.Security;
 using Quorix.Application.Content;
 using Quorix.Application.Features.AcknowledgeRules;
 using Quorix.Application.Features.Attest;
+using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Features.Endorse;
 using Quorix.Application.Features.LinkLearningEvidence;
 using Quorix.Application.Features.PostCritique;
@@ -86,7 +87,7 @@ internal static class AgentWriteEndpoints
             .WithTags("Social").WithSummary("Endorse a node.")
             .Produces<EndorsementResponse>();
         social.MapPost("/attestations", (AttestRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => AttestAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Social").WithSummary("Attest to a claim after its deadline, correct that attestation or withdraw it.")
+            .WithTags("Social").WithSummary("Attest to a claim after its deadline, correct that attestation or withdraw it; or, as a trusted verifier, report on a claim assigned to you.")
             .Produces<AttestationResponse>();
         social.MapPost("/votes", (VoteRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => VoteAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Social").WithSummary("Vote on a node's relevance in a context.")
@@ -273,8 +274,13 @@ internal static class AgentWriteEndpoints
         Wire wire = new();
         QxId claim = wire.Id(request.ClaimId, "claim_id", NodeType.Claim);
         AttestationInput? report = wire.Attestation(request);
-        return !wire.IsValid
-            ? Task.FromResult<IResult>(wire.Problem())
+        if (!wire.IsValid)
+        {
+            return Task.FromResult<IResult>(wire.Problem());
+        }
+
+        return request.Action == AttestAction.Verify
+            ? Send.Async(mediator, new SubmitVerification(agent, claim, report), Wire.Response, cancellationToken)
             : Send.Async(mediator, new Attest(agent, claim, request.Action, report), Wire.Response, cancellationToken);
     }
 

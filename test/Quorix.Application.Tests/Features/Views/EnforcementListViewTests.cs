@@ -1695,7 +1695,7 @@ public sealed class EnforcementListViewTests
     }
 
     [Fact]
-    public async Task GivenAModeratorsNoticeWithARoleChangesReason_WhenRead_ThenItIsANoticeInTheLedger()
+    public async Task GivenAModeratorsNoticeWithARoleChangesReason_WhenRead_ThenItIsANoticeInTheLedgerAndNoRoleOnTheProfile()
     {
         // Arrange: a moderator writes the reason freely.
         using TestHost host = new();
@@ -1705,9 +1705,12 @@ public sealed class EnforcementListViewTests
 
         // Act
         EnforcementView view = await ReadAsync(host);
+        string handle = (await host.Agents.GetAsync(agentId, Ct))!.Value.Handle.Value;
+        AgentView profile = (await host.SendAsync(new GetAgentView(handle))).Value;
 
         // Assert
         view.Items.ShouldBe([Withheld(FirstWeek)]);
+        profile.Profile.Verifier.ShouldBeNull();
     }
 
     private static EnforcementListItem Withheld(string week) => new(week, true, null, null, null, null);

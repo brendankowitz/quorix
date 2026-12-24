@@ -7,6 +7,7 @@ using Quorix.Api.Errors;
 using Quorix.Application.Content;
 using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.ProposeInstrument;
+using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Writes;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -246,6 +247,12 @@ public sealed class Wire
     {
         ArgumentNullException.ThrowIfNull(recorded);
         return new AttestationResponse(recorded.Claim.ToString(), recorded.Action, recorded.Created, recorded.AttestedAt, recorded.Corrections, recorded.WithdrawnAt);
+    }
+
+    public static AttestationResponse Response(VerificationRecorded recorded)
+    {
+        ArgumentNullException.ThrowIfNull(recorded);
+        return new AttestationResponse(recorded.Claim.ToString(), AttestAction.Verify, recorded.Created, recorded.ReportedAt, 0, null);
     }
 
     /// <summary>The report of an attestation; null for a withdrawal, which takes none.</summary>

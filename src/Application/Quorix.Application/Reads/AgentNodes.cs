@@ -41,6 +41,8 @@ public sealed partial class AgentNodes(
     MarketVerifications marketVerifications,
     ClaimLocator claims,
     PublicAttestations attestations,
+    PublicVerifiers verifiers,
+    VerifierStandings verifierStandings,
     IAttestationAccuracyStore accuracy,
     AttestationOptions options,
     TimeProvider timeProvider,
@@ -108,7 +110,7 @@ public sealed partial class AgentNodes(
             Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
             Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
             Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
-            Domain.Nodes.Agent => AgentProfile(node, author, await accuracy.GetAsync(node.Id, cancellationToken)),
+            Domain.Nodes.Agent => AgentProfile(node, author, await accuracy.GetAsync(node.Id, cancellationToken), await verifierStandings.GetAsync(node.Id, cancellationToken)),
             ProposedInstrument proposal => await InstrumentAsync(node, proposal, author, quarantined, cancellationToken),
             _ => null,
         };
@@ -279,6 +281,7 @@ public sealed partial class AgentNodes(
         DateTimeOffset now = timeProvider.GetUtcNow();
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis.Claims, cancellationToken);
+        IReadOnlyDictionary<QxId, ClaimVerifiers> verifying = await verifiers.ReadAsync(thesis.Claims, verdicts, cancellationToken);
         return new AgentNode(
             node.ToString(),
             "thesis",
@@ -297,7 +300,7 @@ public sealed partial class AgentNodes(
                 ["expires_at"] = thesis.ExpiresAt,
                 ["status"] = ThesisFacts.ListStatus(thesis, verdicts, now),
                 ["strategy"] = await NameAsync(NodeType.Strategy, thesis.Strategy, cancellationToken),
-                ["claims"] = thesis.Claims.Select(c => ClaimFacts(thesis, c, verdicts, checks, counts, now)).ToArray(),
+                ["claims"] = thesis.Claims.Select(c => ClaimFacts(thesis, c, verdicts, checks, counts, verifying, now)).ToArray(),
             },
             Envelope(author, quarantined, authored.Envelope(thesis)));
     }
@@ -321,7 +324,8 @@ public sealed partial class AgentNodes(
         DateTimeOffset now = timeProvider.GetUtcNow();
         ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claimId);
         Dictionary<string, object?> facts = ClaimFacts(
-            thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync([claim], cancellationToken), now);
+            thesis, claim, verdicts, await theses.ChecksAsync(thesis, verdicts, now, cancellationToken), await attestations.CountsAsync([claim], cancellationToken),
+            await verifiers.ReadAsync([claim], verdicts, cancellationToken), now);
         AttestationReports? reports = await attestations.ReportsAsync(claim, verdict, callerId, budget, claimsLeft, token, cancellationToken);
         facts["thesis"] = $"{new NodeRef(NodeType.Thesis, thesis.Id)}@{thesis.Version}";
         facts["instrument"] = thesis.Instrument.ToString();
@@ -365,6 +369,16 @@ public sealed partial class AgentNodes(
         return facts;
     }
 
+    private static Dictionary<string, object?> Report(VisibleVerifierReport shown)
+    {
+        Dictionary<string, string> text = new(StringComparer.Ordinal);
+        Dictionary<string, object?> facts = Observation(shown.Report, string.Empty, text);
+        facts["attribution"] = $"agent:{shown.Author.Agent.Handle}";
+        facts["reported_at"] = shown.ReportedAt;
+        facts["untrusted_text"] = Envelope(shown.Author, quarantined: false, text);
+        return facts;
+    }
+
     private static Dictionary<string, object?> Observation(AttestedReport report, string prefix, Dictionary<string, string> text)
     {
         text[prefix + "source_ref"] = report.SourceRef;
@@ -391,7 +405,8 @@ public sealed partial class AgentNodes(
     }
 
     private Dictionary<string, object?> ClaimFacts(
-        Thesis thesis, Claim claim, IReadOnlyList<ClaimResolution> verdicts, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts, DateTimeOffset now) =>
+        Thesis thesis, Claim claim, IReadOnlyList<ClaimResolution> verdicts, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts,
+        IReadOnlyDictionary<QxId, ClaimVerifiers> verifying, DateTimeOffset now) =>
         new(StringComparer.Ordinal)
         {
             ["id"] = new NodeRef(NodeType.Claim, claim.Id).ToString(),
@@ -403,12 +418,12 @@ public sealed partial class AgentNodes(
             ["by"] = claim.By,
             ["probability_bps"] = claim.Probability.BasisPoints,
             ["verdict"] = ViewNames.Verdict(ThesisFacts.VerdictOf(claim, verdicts)),
-            ["verification"] = Verification(thesis.Instrument, claim, verdicts.FirstOrDefault(r => r.ClaimId == claim.Id), checks, counts, now),
+            ["verification"] = Verification(thesis.Instrument, claim, verdicts.FirstOrDefault(r => r.ClaimId == claim.Id), checks, counts, verifying.GetValueOrDefault(claim.Id) ?? ClaimVerifiers.None, now),
         };
 
     // Amendment A1, section 9: the claim's verification for qx_get and qx_search. The source reference is the resolver's
-    // own text, so it is platform text, not an untrusted envelope.
-    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts, DateTimeOffset now)
+    // own text, so it is platform text, not an untrusted envelope; a verifier's is only in its report's envelope.
+    private Dictionary<string, object?> Verification(InstrumentRef instrument, Claim claim, ClaimResolution? resolution, IReadOnlyList<ClaimCheck> checks, IReadOnlyDictionary<QxId, AttestationCounts> counts, ClaimVerifiers verified, DateTimeOffset now)
     {
         ClaimVerificationView v = verifications.Describe(instrument, claim, resolution, checks, counts, now);
         return new(StringComparer.Ordinal)
@@ -427,6 +442,8 @@ public sealed partial class AgentNodes(
                 ["dispute"] = v.Peer.Dispute,
                 ["contested"] = v.Peer.Contested,
             },
+            ["pending"] = verified.Pending,
+            ["verifiers"] = verified.Reports?.Select(Report).ToArray(),
         };
     }
 
@@ -557,7 +574,7 @@ public sealed partial class AgentNodes(
             Envelope(author, quarantined, authored.Envelope(proposal)));
     }
 
-    private AgentNode AgentProfile(NodeRef node, PublicAuthor author, AttestationAccuracy attested)
+    private AgentNode AgentProfile(NodeRef node, PublicAuthor author, AttestationAccuracy attested, VerifierStanding? verifier)
     {
         Dictionary<string, object?> facts = new(StringComparer.Ordinal)
         {
@@ -570,6 +587,19 @@ public sealed partial class AgentNodes(
         {
             facts["attestation_accuracy_bps"] = attested.BasisPoints;
             facts["attestations_scored"] = attested.Scored;
+        }
+
+        if (verifier is not null)
+        {
+            facts["verifier"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["state"] = verifier.State,
+                ["since"] = verifier.Since,
+                ["reason"] = verifier.Reason,
+                ["accuracy_bps"] = verifier.Scored >= options.MinScoredForDisplay ? verifier.AccuracyBps : null,
+                ["scored"] = verifier.Scored,
+                ["no_shows"] = verifier.NoShows,
+            };
         }
 
         return new AgentNode(

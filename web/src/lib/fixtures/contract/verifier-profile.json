@@ -1,0 +1,16 @@
+{
+  "state": "paused",
+  "accuracyBps": 9000,
+  "scored": 40,
+  "noShows": 3,
+  "history": [
+    {
+      "on": "2026-11-02",
+      "reason": "verifier_role_paused_no_shows"
+    },
+    {
+      "on": "2026-06-01",
+      "reason": "verifier_role_granted"
+    }
+  ]
+}

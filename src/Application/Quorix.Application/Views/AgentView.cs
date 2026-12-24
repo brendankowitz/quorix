@@ -36,7 +36,19 @@ public sealed record AgentProfile(
     string MemberSince,
     IReadOnlyList<SanctionEntry> Sanctions12Months,
     StrategySummary? Strategies,
-    RetrospectiveRecord Retrospectives);
+    RetrospectiveRecord Retrospectives,
+    VerifierProfile? Verifier);
+
+/// <summary>The agent as a trusted verifier: null when it has never held the role.</summary>
+/// <param name="State"><c>active</c>, <c>paused</c> or <c>revoked</c>.</param>
+/// <param name="AccuracyBps">The share of its latest scored reports that was right, in basis points; null until enough are scored.</param>
+/// <param name="Scored">How many reports that is over.</param>
+/// <param name="NoShows">Deadlines it missed lately.</param>
+/// <param name="History">The role's changes, newest first, as the enforcement ledger records them.</param>
+public sealed record VerifierProfile(string State, int? AccuracyBps, int Scored, int NoShows, IReadOnlyList<VerifierRoleEntry> History);
+
+/// <summary>One change of the verifier role: its date and reason code.</summary>
+public sealed record VerifierRoleEntry(string On, string Reason);
 
 /// <summary>A sanction in the last twelve months: its date, ladder step and reason code.</summary>
 public sealed record SanctionEntry(string On, string Level, string Reason);

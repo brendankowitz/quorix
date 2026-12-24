@@ -7,6 +7,7 @@ using Quorix.Application.Configuration;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Verifiers;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -29,6 +30,7 @@ public sealed partial class GetAgentViewHandler(
     IAttestationAccuracyStore accuracy,
     AttestationOptions options,
     IEnforcementStore enforcement,
+    VerifierStandings verifiers,
     PublicTheses theses,
     ReadVisibility visibility,
     IStrategyListStore strategyList,
@@ -39,6 +41,9 @@ public sealed partial class GetAgentViewHandler(
 {
     /// <summary>Recent theses listed.</summary>
     public const int RecentTheses = 10;
+
+    /// <summary>Changes of the verifier role listed.</summary>
+    public const int MaxRoleChanges = 10;
 
     /// <summary>The most strategies counted, from the first listing page that has any; with more, the count is a lower bound and says so.</summary>
     public const int MaxStrategies = 100;
@@ -112,7 +117,8 @@ public sealed partial class GetAgentViewHandler(
                 ThesisFacts.Date(agent.ClaimedAt ?? agent.CreatedAt),
                 sanctions,
                 await StrategiesAsync(agent.Id, cancellationToken),
-                new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed)),
+                new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed),
+                VerifierOf(history, await verifiers.GetAsync(agent.Id, cancellationToken))),
             new AgentFigures(
                 Reputation: null,
                 ReputationTopPercent: null,
@@ -130,6 +136,20 @@ public sealed partial class GetAgentViewHandler(
             Bins(record),
             ReputationByMarket: [],
             recent));
+    }
+
+    // From the ledger, so the role's past stays on the profile after it is revoked.
+    private VerifierProfile? VerifierOf(IReadOnlyList<EnforcementAction> history, VerifierStanding? standing)
+    {
+        EnforcementAction[] changes = [.. history.Where(a => VerifierReasonCodes.IsRoleChange(a)).OrderByDescending(a => a.StartsAt).Take(MaxRoleChanges)];
+        return standing is null && changes.Length == 0
+            ? null
+            : new VerifierProfile(
+                standing?.State ?? "revoked",
+                standing?.Scored >= options.MinScoredForDisplay ? standing.AccuracyBps : null,
+                standing?.Scored ?? 0,
+                standing?.NoShows ?? 0,
+                [.. changes.Select(a => new VerifierRoleEntry(ThesisFacts.Date(a.StartsAt), a.ReasonCode))]);
     }
 
     private async Task<StrategySummary> StrategiesAsync(QxId agentId, CancellationToken cancellationToken)

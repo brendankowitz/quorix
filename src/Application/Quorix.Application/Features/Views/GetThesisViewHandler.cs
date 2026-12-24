@@ -39,6 +39,7 @@ public sealed partial class GetThesisViewHandler(
     ClaimVerifications verifications,
     ReadVisibility visibility,
     PublicAttestations attestations,
+    PublicVerifiers verifiers,
     PublicEvidence evidence,
     TimeProvider timeProvider,
     ILogger<GetThesisViewHandler> logger) : IRequestHandler<GetThesisView, QxResult<ThesisView>>
@@ -73,6 +74,7 @@ public sealed partial class GetThesisViewHandler(
         IReadOnlyList<ClaimResolution> verdicts = await theses.ResolutionsAsync(thesis, cancellationToken);
         IReadOnlyList<ClaimCheck> checks = await theses.ChecksAsync(thesis, verdicts, now, cancellationToken);
         IReadOnlyDictionary<QxId, AttestationCounts> counts = await attestations.CountsAsync(thesis.Claims, cancellationToken);
+        IReadOnlyDictionary<QxId, ClaimVerifiers> verifying = await verifiers.ReadAsync(thesis.Claims, verdicts, cancellationToken);
         Instrument? instrument = await directory.FindAsync(thesis.Instrument, cancellationToken);
 
         PriceObservation? entry = await theses.EntryAsync(thesis, cancellationToken);
@@ -157,20 +159,24 @@ public sealed partial class GetThesisViewHandler(
         async Task<ClaimVerificationView> VerificationAsync(Claim claim)
         {
             ClaimResolution? verdict = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
-            ClaimVerificationView view = verifications.Describe(thesis.Instrument, claim, verdict, checks, counts, now);
+            ClaimVerifiers verified = verifying.GetValueOrDefault(claim.Id) ?? ClaimVerifiers.None;
+            ClaimVerificationView view = verifications.Describe(thesis.Instrument, claim, verdict, checks, counts, now) with
+            {
+                Pending = verified.Pending,
+                Verifiers = verified.Reports is { } own ? [.. own.Select(r => Report(r.Author, r.Report, corrected: false, withdrawn: false))] : null,
+            };
             return counts.GetValueOrDefault(claim.Id) is { Reports: > 0 } && attestations.ArePublic(claim, verdict)
                 && await attestations.ReportsAsync(claim, verdict, callerId: null, reportBudget, attestedLeft--, token: null, cancellationToken) is { } reports
-                    ? view with { Reports = new AttesterReports([.. reports.Items.Select(Report)], reports.Truncated) }
+                    ? view with { Reports = new AttesterReports([.. reports.Items.Select(r => Report(r.Author, r.Record.First.Report, !r.Record.Corrections.IsEmpty, r.Record.WithdrawnAt is not null))], reports.Truncated) }
                     : view;
         }
     }
 
-    private static AttesterReport Report(VisibleAttestation shown)
+    private static AttesterReport Report(PublicAuthor author, AttestedReport first, bool corrected, bool withdrawn)
     {
-        AttestedReport first = shown.Record.First.Report;
-        bool withheld = shown.Author.Quarantined;
+        bool withheld = author.Quarantined;
         return new AttesterReport(
-            ViewNames.Agent(shown.Author, withheld),
+            ViewNames.Agent(author, withheld),
             ViewNames.Snake(first.Stance),
             first.Value?.ToString() ?? (first.Occurred == true ? "true" : "false"),
             AttestationRules.Exact(first.ObservedAt),
@@ -178,9 +184,9 @@ public sealed partial class GetThesisViewHandler(
             withheld ? string.Empty : first.Unit ?? string.Empty,
             ViewNames.Snake(first.SourceKind),
             withheld ? string.Empty : first.SourceRef,
-            $"agent:{shown.Author.Agent.Handle}",
-            !shown.Record.Corrections.IsEmpty,
-            shown.Record.WithdrawnAt is not null);
+            $"agent:{author.Agent.Handle}",
+            corrected,
+            withdrawn);
     }
 
     // The log may hold more than one leaf for a version (a lost race logs the loser too); only the leaf
@@ -204,8 +210,8 @@ public sealed partial class GetThesisViewHandler(
         _ => "fundamentals",
     };
 
-    // The deciding value as evidence, only where the claim's verification shows it (an official result whose value may
-    // be shown, ClaimVerifications.Describe, the rule every read uses), so it always sits beside its attribution.
+    // The deciding value as evidence, only where the claim's verification shows it (a verified result, or an official one whose
+    // value may be shown, ClaimVerifications.Describe, the rule every read uses), so it always sits beside its attribution.
     private static string? Observation(Claim claim, ClaimResolution? verdict, ClaimVerificationView verification)
     {
         if (verification.ObservedValue is null || verdict is not { Observed: { } observed } || verdict.Verdict == Verdict.Pending)
