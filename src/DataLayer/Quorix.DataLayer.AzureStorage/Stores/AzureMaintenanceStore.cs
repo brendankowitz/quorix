@@ -33,9 +33,9 @@ public sealed class AzureMaintenanceStore(StorageTables tables, TimeProvider? ti
     public async Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken) =>
         await _tables.Jobs.GetAsync(Partition, PublishingRow, cancellationToken) is not null;
 
-    // Empty for a pause set before pauses had IDs.
+    // A pause set by a build that gave pauses no ID is known by its row's ETag, which a pause set later never has.
     public async Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken) =>
-        await _tables.Jobs.GetAsync(Partition, PublishingRow, cancellationToken) is { } row ? row.GetString("i") ?? string.Empty : null;
+        await _tables.Jobs.GetAsync(Partition, PublishingRow, cancellationToken) is { } row ? row.GetString("i") ?? row.ETag.ToString() : null;
 
     public async Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken)
     {

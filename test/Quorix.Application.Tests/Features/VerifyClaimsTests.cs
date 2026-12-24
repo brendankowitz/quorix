@@ -1233,6 +1233,38 @@ public sealed class VerifyClaimsTests
         }
     }
 
+    [Fact]
+    public async Task GivenPublishingResumedWhileAClaimWithoutReportsIsRecounted_WhenTheAggregatesAreRebuilt_ThenItsVerifiersAreNotRecorded()
+    {
+        // Arrange: both reports of the claim are missed, and no peer reported on it.
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 2);
+        await s.RunJobsAsync();
+        s.Host.Time.Advance(TimeSpan.FromHours(72));
+        await s.VerifyAsync();
+        int missed = await MissedAsync();
+        await s.Host.Maintenance.SetPublishingPausedAsync(true, Ct);
+        s.Host.Attestations.BeforeNextRecount = () => s.Host.Maintenance.SetPublishingPausedAsync(false, Ct);
+
+        // Act
+        QxResult<JobRun> run = await s.Host.SendAsync(new RebuildAggregates());
+
+        // Assert
+        missed.ShouldBe(2);
+        run.Error.ShouldBe(RebuildAggregatesHandler.Resumed);
+        (await MissedAsync()).ShouldBe(0, "they were cleared, and nothing is recorded once publishing is live");
+
+        async Task<int> MissedAsync()
+        {
+            int count = 0;
+            foreach (QxId verifier in (await s.Host.Verifiers.ListRolesAsync(100, null, Ct)).Items)
+            {
+                count += (await s.Host.VerifierRecords.ListMissedAsync(verifier, 100, Ct)).Count;
+            }
+
+            return count;
+        }
+    }
+
     private static async Task<string> TotalsAsync(VerifierScenario s)
     {
         List<string> totals = [System.Text.Json.JsonSerializer.Serialize(await s.RecordAsync())];

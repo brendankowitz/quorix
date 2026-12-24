@@ -24,6 +24,9 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     /// <summary>Runs once just before the next decision on an attester is stored.</summary>
     public Func<Task>? BeforeNextDecision { get; set; }
 
+    /// <summary>Runs once just before the next step of a recount.</summary>
+    public Func<Task>? BeforeNextRecount { get; set; }
+
     /// <summary>Runs once just before the next correction is stored.</summary>
     public Func<Task>? BeforeNextCorrection { get; set; }
 
@@ -174,6 +177,8 @@ internal sealed class HookedAttestationStore(IAttestationStore inner) : IAttesta
     public async Task<AttestationRecount?> RecountAsync(QxId claimId, int limit, Func<QxId, QxId?, CancellationToken, Task<(bool Counted, long Generation)>> standing, CancellationToken cancellationToken)
     {
         PageLimits.Add(limit);
+        (Func<Task>? before, BeforeNextRecount) = (BeforeNextRecount, null);
+        await (before?.Invoke() ?? Task.CompletedTask);
         if (claimId == NeverRecounted)
         {
             return null;

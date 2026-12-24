@@ -12,6 +12,9 @@ internal sealed class HookedMaintenanceStore(Func<IMaintenanceStore> inner) : IM
 
     public Action? OnLease { get; set; }
 
+    /// <summary>Runs after each read of which pause publishing is in, so what it changes is not seen by that read.</summary>
+    public Func<Task>? AfterPauseRead { get; set; }
+
     public async Task<bool> IsPublishingPausedAsync(CancellationToken cancellationToken)
     {
         bool paused = await inner().IsPublishingPausedAsync(cancellationToken);
@@ -19,7 +22,12 @@ internal sealed class HookedMaintenanceStore(Func<IMaintenanceStore> inner) : IM
         return paused;
     }
 
-    public Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken) => inner().GetPublishingPauseAsync(cancellationToken);
+    public async Task<string?> GetPublishingPauseAsync(CancellationToken cancellationToken)
+    {
+        string? pause = await inner().GetPublishingPauseAsync(cancellationToken);
+        await (AfterPauseRead?.Invoke() ?? Task.CompletedTask);
+        return pause;
+    }
 
     public Task SetPublishingPausedAsync(bool paused, CancellationToken cancellationToken) => inner().SetPublishingPausedAsync(paused, cancellationToken);
 

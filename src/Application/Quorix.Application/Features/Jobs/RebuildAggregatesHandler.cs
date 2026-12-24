@@ -127,6 +127,7 @@ public sealed partial class RebuildAggregatesHandler(
         }
         catch (PublishingResumedException)
         {
+            LogResumed(logger);
             return QxResult.Failure<JobRun>(Resumed);
         }
         finally
@@ -319,6 +320,8 @@ public sealed partial class RebuildAggregatesHandler(
                 {
                     if (await theses.GetResolutionAsync(version.Ref, claim.Id, cancellationToken) is { } verdict)
                     {
+                        // Also in a version whose work an earlier run was charged for, where nothing else is checked before this.
+                        await HoldLeaseAsync(run, cancellationToken);
                         await recorder.ApplyCountsAsync(verdict, cancellationToken);
                         verdicts[claim.Id] = verdict;
                     }
@@ -410,7 +413,7 @@ public sealed partial class RebuildAggregatesHandler(
                 }
                 else
                 {
-                    (read, string? token, bool settled) = await attestations.RebuildAsync(version, claim, verdict, at.Step == AttestersStep, limit, at.Inner, cancellationToken);
+                    (read, string? token, bool settled) = await attestations.RebuildAsync(version, claim, verdict, at.Step == AttestersStep, limit, at.Inner, ct => HoldLeaseAsync(run, ct), cancellationToken);
                     at = (token is null ? nextClaim : at with { Inner = token }) with { Bad = at.Bad || !settled };
                 }
             }
@@ -427,9 +430,10 @@ public sealed partial class RebuildAggregatesHandler(
                 await WorkAsync(run, cancellationToken, read);
             }
 
-            if (at.InnerSkip == nextClaim.InnerSkip && !await RebuildVerifiersAsync(version!, claim, verdict, cancellationToken))
+            if (at.InnerSkip == nextClaim.InnerSkip)
             {
-                at = at with { Bad = true };
+                await HoldLeaseAsync(run, cancellationToken);
+                at = at with { Bad = !await RebuildVerifiersAsync(version, claim, verdict, cancellationToken) || at.Bad };
             }
         }
 
@@ -557,6 +561,7 @@ public sealed partial class RebuildAggregatesHandler(
 
                     if (context is not null)
                     {
+                        await HoldLeaseAsync(run, cancellationToken);
                         Refreshed(await states.RefreshAsync(learning, context, cancellationToken));
                     }
                 }
@@ -835,6 +840,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3036, Level = LogLevel.Information, Message = "Aggregates rebuild: cleared {Cleared} aggregate rows; recomputing from the source rows.")]
     private static partial void LogCleared(ILogger logger, int cleared);
+
+    [LoggerMessage(EventId = 3162, Level = LogLevel.Warning, Message = "Aggregates rebuild: publishing was resumed, so the rebuild stopped and the totals are incomplete. Pause publishing again, wait until the accepted and visibility queues are empty, and run the rebuild until it finishes; it starts over from the beginning.")]
+    private static partial void LogResumed(ILogger logger);
 
     [LoggerMessage(EventId = 3161, Level = LogLevel.Warning, Message = "Aggregates rebuild: publishing was resumed since the last run, so the saved position is no longer safe; the rebuild starts over from the beginning.")]
     private static partial void LogStartsOver(ILogger logger);
