@@ -437,6 +437,57 @@ public sealed class VerifyClaimsTests
         s.Host.Enforcement.All.Count(a => a.ReasonCode == "verifier_role_revoked" && a.DecidedBy == DecisionMaker.Automated && a.Subject == subject).ShouldBe(overturned ? 0 : 1);
     }
 
+    [Fact]
+    public async Task GivenASanctionedVerifierWhoseRevocationLosesARace_WhenTheJobRuns_ThenItsReportStillSettlesNothingAndTheNextRunRevokesIt()
+    {
+        // Arrange: both reports are in, and a repeated grant changes the role between the job's read and its write.
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId dishonest, QxId other) = await s.AssignAsync();
+        await s.ReportAsync(dishonest, s.Claims.Confirming());
+        await s.ReportAsync(other, s.Claims.Confirming());
+        NodeRef subject = new(NodeType.Agent, dishonest);
+        await s.Host.ApplySanctionAsync(new SanctionDecision(
+            subject, SanctionStep.RateRestriction, "false_attestation", [subject], DecisionMaker.Human, [TestHost.NewId()], TimeSpan.FromDays(7)));
+        s.Host.Verifiers.BeforeWrite = async written =>
+        {
+            if (written is VerifierRole)
+            {
+                s.Host.Verifiers.BeforeWrite = null;
+                await s.SetRoleAsync(dishonest, VerifierRoleAction.Grant);
+            }
+        };
+
+        // Act
+        await s.VerifyAsync();
+        VerifierRoleState afterFirst = (await s.Host.Verifiers.GetRoleAsync(dishonest, Ct)).ShouldNotBeNull().Value.State;
+        ClaimResolution? verdict = await s.VerdictAsync();
+        await s.VerifyAsync();
+
+        // Assert
+        afterFirst.ShouldBe(VerifierRoleState.Active, "the race was lost");
+        verdict.ShouldBeNull();
+        (await s.CaseAsync()).Tasks.Single(t => t.AgentId == dishonest).State.ShouldBe(VerifierTaskState.Cancelled);
+        (await s.Host.Verifiers.GetRoleAsync(dishonest, Ct)).ShouldNotBeNull().Value.State.ShouldBe(VerifierRoleState.Revoked);
+    }
+
+    [Fact]
+    public async Task GivenAVerifierLostBeforeItsDeadline_WhenAnOfficialResultArrivesAfterIt_ThenOnlyTheOtherTakesANoShow()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId lost, QxId late) = await s.AssignAsync();
+        await s.SetRoleAsync(lost, VerifierRoleAction.Revoke);
+        s.Host.Time.Advance(TimeSpan.FromHours(73));
+
+        // Act: no verification run in between.
+        await s.Claims.ResolveAsync(Verdict.Supported, 71m);
+
+        // Assert
+        (await s.CaseAsync()).State.ShouldBe(VerifierCaseState.Official);
+        (await s.Host.VerifierRecords.ListMissedAsync(lost, 10, Ct)).ShouldBeEmpty();
+        (await s.Host.VerifierRecords.ListMissedAsync(late, 10, Ct)).ShouldHaveSingleItem();
+    }
+
     // The official verdict is stored, and the run that stored it stops before it closes the verification.
     [Theory]
     [InlineData(71, 0)]

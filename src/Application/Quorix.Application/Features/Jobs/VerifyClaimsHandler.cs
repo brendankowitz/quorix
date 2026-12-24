@@ -235,17 +235,9 @@ public sealed partial class VerifyClaimsHandler(
     private async Task<VerifierCase> StepAsync(VerifierCase stored, Thesis thesis, Claim claim, IReadOnlyList<QxId> active, CancellationToken cancellationToken)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
-        HashSet<QxId> lost = [];
-        foreach (VerifierTask task in stored.Tasks.Where(t => t.State is VerifierTaskState.Open or VerifierTaskState.Reported))
-        {
-            if (!await StillVerifiesAsync(task, cancellationToken))
-            {
-                lost.Add(task.AgentId);
-            }
-        }
 
         // The array of tasks is compared by reference, so an unchanged one is kept: the row is written only when it changed.
-        VerifierCase verification = stored.Cancel(lost.Contains).Expire(now);
+        VerifierCase verification = (await ledger.WithoutLostAsync(stored, cancellationToken)).Expire(now);
         if (verification.Tasks.SequenceEqual(stored.Tasks))
         {
             verification = stored;
@@ -297,12 +289,6 @@ public sealed partial class VerifyClaimsHandler(
             ],
         };
     }
-
-    // A paused verifier keeps its task. One whose agent changed owners does not: it was drawn for its owner's independence.
-    private async Task<bool> StillVerifiesAsync(VerifierTask task, CancellationToken cancellationToken) =>
-        await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is { Value: var role } && role.Covers(task)
-        && await standing.GetAsync(task.AgentId, cancellationToken) is { CanWrite: true, OwnerId: { } owner }
-        && owner == task.OwnerId;
 
     private async Task<bool> FinishAsync(VerifierCase verification, Thesis thesis, CancellationToken cancellationToken)
     {

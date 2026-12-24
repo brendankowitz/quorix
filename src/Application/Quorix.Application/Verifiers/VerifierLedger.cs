@@ -7,6 +7,7 @@ using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
+using Quorix.Application.Standing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -25,6 +26,7 @@ public sealed partial class VerifierLedger(
     IJobCheckpointStore jobs,
     IThesisStore theses,
     VerifierRoleChanges roles,
+    StandingReader standing,
     InstrumentDirectory directory,
     VerifierOptions options,
     AttestationOptions attestation,
@@ -97,6 +99,30 @@ public sealed partial class VerifierLedger(
     }
 
     /// <summary>
+    /// The <paramref name="verification"/> with the open and reported tasks taken back of every verifier that no longer
+    /// holds the role, its standing or its owner, or that was sanctioned for a false attestation, whether its role was
+    /// revoked for it yet or not. A paused verifier keeps its task; one whose agent changed owners does not, as it was
+    /// drawn for its owner's independence.
+    /// </summary>
+    public async Task<VerifierCase> WithoutLostAsync(VerifierCase verification, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(verification);
+        standing.InvalidateAll();
+        HashSet<QxId> lost = [];
+        foreach (VerifierTask task in verification.Tasks.Where(t => t.State is VerifierTaskState.Open or VerifierTaskState.Reported))
+        {
+            if (await verifiers.GetRoleAsync(task.AgentId, cancellationToken) is not { Value: var role } || !role.Covers(task)
+                || await standing.GetAsync(task.AgentId, cancellationToken) is not { CanWrite: true, OwnerId: { } owner } || owner != task.OwnerId
+                || await roles.IsBarredAsync(task.AgentId, cancellationToken))
+            {
+                lost.Add(task.AgentId);
+            }
+        }
+
+        return verification.Cancel(lost.Contains);
+    }
+
+    /// <summary>
     /// Takes back the tasks of the claim's verification that are still open, scores every report against the official
     /// <paramref name="verdict"/>, and pauses a verifier whose record no longer meets the bar. False when one verifier's
     /// part failed on its own data and is still owed.
@@ -115,7 +141,13 @@ public sealed partial class VerifierLedger(
 
             if (verification.State != VerifierCaseState.Official)
             {
-                // As of the verdict: this can run again long after it, and a task it ended is no no-show.
+                // A verifier lost before now takes no no-show. Only a deadline before the verdict can be one: this can run
+                // again long after it.
+                if (verification.OpenTasks.Any(t => t.Deadline <= verdict.ResolvedAt))
+                {
+                    verification = await WithoutLostAsync(verification, cancellationToken);
+                }
+
                 verification = verification.Expire(verdict.ResolvedAt).Settle(VerifierCaseState.Official, timeProvider.GetUtcNow());
                 if ((await verifiers.SaveCaseAsync(verification, version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
                 {
