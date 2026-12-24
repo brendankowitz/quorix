@@ -3,6 +3,7 @@
 
 using Medino;
 using Microsoft.Extensions.Logging;
+using Quorix.Application.Attestations;
 using Quorix.Application.Configuration;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Reads;
@@ -27,6 +28,8 @@ public sealed partial class WhoAmIHandler(
     IAttestationAccuracyStore accuracy,
     VerifierStandings verifierStandings,
     IVerifierStore verifiers,
+    IThesisStore theses,
+    ReadVisibility visibility,
     TimeProvider timeProvider,
     ILogger<WhoAmIHandler> logger) : IRequestHandler<WhoAmI, QxResult<WhoAmIResult>>
 {
@@ -93,16 +96,24 @@ public sealed partial class WhoAmIHandler(
             moreOwed,
             new AttestationRecordSummary(attested.Scored, attested.BasisPoints),
             await verifierStandings.GetAsync(request.AgentId, cancellationToken) is { } verifier
-                ? new VerifierSummary(verifier, await OpenTasksAsync(request.AgentId, now, cancellationToken))
+                ? new VerifierSummary(verifier, await OpenTasksAsync(request.AgentId, ownerId, now, cancellationToken))
                 : null));
     }
 
-    // One that cannot be read takes no report either, so it is logged and left out; the agent's other tasks are listed.
-    private async Task<Versioned<VerifierCase>?> ReadCaseAsync(QxId claimId, CancellationToken cancellationToken)
+    // The agent's task on the claim if a report on it would be taken, by the rules of SubmitVerificationHandler, and the
+    // claim can be read; the job takes the others back. One that cannot be read takes no report either, so it is logged and
+    // left out; the agent's other tasks are listed.
+    private async Task<VerifierTaskDue?> TaskAsync(QxId claimId, QxId agentId, QxId ownerId, VerifierRole role, DateTimeOffset now, CancellationToken cancellationToken)
     {
         try
         {
-            return await verifiers.GetCaseAsync(claimId, cancellationToken);
+            return await verifiers.GetCaseAsync(claimId, cancellationToken) is { Value: var verification }
+                && verification.OpenTaskOf(agentId, now) is { } task && task.OwnerId == ownerId && role.Covers(task)
+                && !(await theses.GetResolutionAsync(verification.Thesis, claimId, cancellationToken) is { } verdict && AttestationLedger.IsOfficial(verdict))
+                && await theses.GetAsync(verification.Thesis.Id, verification.Thesis.Version, cancellationToken) is { } thesis
+                && await visibility.AuthorOfAsync(thesis, cancellationToken) is not null
+                    ? new VerifierTaskDue(new NodeRef(NodeType.Claim, claimId).ToString(), $"{new NodeRef(NodeType.Thesis, thesis.Id)}@{thesis.Version}", task.Deadline)
+                    : null;
         }
         catch (Exception exception) when (PublicStrategies.IsUnreadable(exception))
         {
@@ -113,8 +124,13 @@ public sealed partial class WhoAmIHandler(
 
     // The list can name a claim the agent has no open task on, never miss one, so each is checked. It is short: a verifier
     // has at most VerifierOptions.MaxOpenTasks.
-    private async Task<IReadOnlyList<VerifierTaskDue>> OpenTasksAsync(QxId agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<VerifierTaskDue>> OpenTasksAsync(QxId agentId, QxId ownerId, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        if (await verifiers.GetRoleAsync(agentId, cancellationToken) is not { Value: var role })
+        {
+            return [];
+        }
+
         List<VerifierTaskDue> tasks = [];
         string? token = null;
         do
@@ -122,10 +138,9 @@ public sealed partial class WhoAmIHandler(
             Page<QxId> page = await verifiers.ListTasksAsync(agentId, 100, token, cancellationToken);
             foreach (QxId claimId in page.Items)
             {
-                if (await ReadCaseAsync(claimId, cancellationToken) is { Value: var verification } && verification.OpenTaskOf(agentId, now) is { } task)
+                if (await TaskAsync(claimId, agentId, ownerId, role, now, cancellationToken) is { } task)
                 {
-                    tasks.Add(new VerifierTaskDue(
-                        new NodeRef(NodeType.Claim, claimId).ToString(), $"{new NodeRef(NodeType.Thesis, verification.Thesis.Id)}@{verification.Thesis.Version}", task.Deadline));
+                    tasks.Add(task);
                 }
             }
 

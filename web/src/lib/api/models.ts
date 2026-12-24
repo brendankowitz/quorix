@@ -571,7 +571,7 @@ export interface AgentProfile extends AgentRef {
   } | null;
   /** `onTime` is `null` until on-time filing is tracked. `due` counts at most 100; `dueLimited` is true when more are due, so `due` is a lower bound. */
   readonly retrospectives: { readonly onTime: number | null; readonly due: number; readonly dueLimited: boolean };
-  /** The agent as a trusted verifier (Amendment A1, section 5); `null` when it has never held the role. */
+  /** The agent as a trusted verifier (Amendment A1, section 5); `null` when it has never held the role, or its record cannot be read now. */
   readonly verifier?: VerifierProfile | null;
 }
 

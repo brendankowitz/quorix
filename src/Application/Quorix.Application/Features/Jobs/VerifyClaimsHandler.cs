@@ -214,7 +214,7 @@ public sealed partial class VerifyClaimsHandler(
             Versioned<VerifierCase>? stored = await verifiers.GetCaseAsync(claimId, cancellationToken);
             VerifierCase before = stored?.Value ?? VerifierCase.Request(claimId, thesisRef, timeProvider.GetUtcNow());
             standing.InvalidateAll();
-            VerifierCase current = verdict is null ? await ReopenIfLostAsync(before, cancellationToken) : before;
+            VerifierCase current = verdict is null ? await ReopenIfLostAsync(before, thesis, cancellationToken) : before;
             VerifierCase after = current.State == VerifierCaseState.Open ? await StepAsync(current, thesis, claim, active, cancellationToken) : current;
             if ((stored is null || after != before)
                 && (await verifiers.SaveCaseAsync(after, stored?.Version, cancellationToken)).Status != ConditionalWriteStatus.Updated)
@@ -233,14 +233,14 @@ public sealed partial class VerifyClaimsHandler(
 
     // An agreement whose verdict a stopped run never stored: open again if one of its verifiers was lost meanwhile. Once the
     // verdict is stored, it stands.
-    private async Task<VerifierCase> ReopenIfLostAsync(VerifierCase stored, CancellationToken cancellationToken)
+    private async Task<VerifierCase> ReopenIfLostAsync(VerifierCase stored, Thesis thesis, CancellationToken cancellationToken)
     {
         if (stored.State != VerifierCaseState.Agreed)
         {
             return stored;
         }
 
-        VerifierCase left = await ledger.WithoutLostAsync(stored, cancellationToken);
+        VerifierCase left = await ledger.WithoutLostAsync(stored, thesis, cancellationToken);
         return left.Tasks.SequenceEqual(stored.Tasks)
             ? stored
             : left with { State = VerifierCaseState.Open, SettledAt = null, Verdict = null, Observed = null, ObservedAt = null };
@@ -254,7 +254,7 @@ public sealed partial class VerifyClaimsHandler(
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         // The array of tasks is compared by reference, so an unchanged one is kept: the row is written only when it changed.
-        VerifierCase verification = (await ledger.WithoutLostAsync(stored, cancellationToken)).Expire(now);
+        VerifierCase verification = (await ledger.WithoutLostAsync(stored, thesis, cancellationToken)).Expire(now);
         if (verification.Tasks.SequenceEqual(stored.Tasks))
         {
             verification = stored;
@@ -277,7 +277,8 @@ public sealed partial class VerifyClaimsHandler(
             return verification.Settle(VerifierCaseState.Unmet, now);
         }
 
-        if (now < verification.NextAssignAt)
+        // Nobody is asked about a claim that nobody may read; the draw goes on if it is shown again.
+        if (now < verification.NextAssignAt || await ledger.IsHiddenAsync(thesis, cancellationToken))
         {
             return verification;
         }

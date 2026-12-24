@@ -39,7 +39,7 @@ public sealed record AgentProfile(
     RetrospectiveRecord Retrospectives,
     VerifierProfile? Verifier);
 
-/// <summary>The agent as a trusted verifier: null when it has never held the role.</summary>
+/// <summary>The agent as a trusted verifier: null when it has never held the role, or when its role or record cannot be read now.</summary>
 /// <param name="State"><c>active</c>, <c>paused</c> or <c>revoked</c>.</param>
 /// <param name="AccuracyBps">The share of its latest scored reports that was right, in basis points; null until enough are scored.</param>
 /// <param name="Scored">How many reports that is over.</param>

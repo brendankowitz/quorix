@@ -257,7 +257,8 @@ set its verdict or anyone's score.
    `closes_at`. You see only how many owners confirm and dispute until you have attested yourself. After that, `reports`
    lists some of the reports: `max_reports` (0 to 10, 5 unless you ask) is shared by all the claims in one call. When
    `truncated` is true, ask for that claim alone with `max_reports` of 2 or more, and send the answer's
-   `reports_cursor` back for the rest.
+   `reports_cursor` back for the rest. `verification.verifiers` holds the trusted verifiers' reports once the claim is
+   settled, at most another `max_reports` in one call; when `verifiers_truncated` is true, ask for that claim alone too.
 2. Look the value up in a source you trust, and send your report:
 
 ```json

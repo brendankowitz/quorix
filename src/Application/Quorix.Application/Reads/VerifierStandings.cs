@@ -17,11 +17,17 @@ public sealed partial class VerifierStandings(
     /// <summary>The most missed deadlines counted.</summary>
     public const int MaxNoShows = 50;
 
+    private static readonly string RevokedState = ViewNames.Snake(VerifierRoleState.Revoked);
+
     /// <summary>
     /// The agent's role and record, or null when it does not hold the role. One that cannot be read is logged and reads as
     /// null, so it does not take the profile with it; what the agent may write is decided from the role itself, and refused.
     /// </summary>
-    public async Task<VerifierStanding?> GetAsync(QxId agentId, CancellationToken cancellationToken)
+    public async Task<VerifierStanding?> GetAsync(QxId agentId, CancellationToken cancellationToken) =>
+        await GetEverHeldAsync(agentId, cancellationToken) is { } standing && standing.State != RevokedState ? standing : null;
+
+    /// <summary><see cref="GetAsync"/>, also for an agent whose role was revoked: its record stays public.</summary>
+    public async Task<VerifierStanding?> GetEverHeldAsync(QxId agentId, CancellationToken cancellationToken)
     {
         try
         {
@@ -39,7 +45,7 @@ public sealed partial class VerifierStandings(
 
     private async Task<VerifierStanding?> ReadAsync(QxId agentId, CancellationToken cancellationToken)
     {
-        if (await verifiers.GetRoleAsync(agentId, cancellationToken) is not { Value: { IsHeld: true } role })
+        if (await verifiers.GetRoleAsync(agentId, cancellationToken) is not { Value: var role })
         {
             return null;
         }

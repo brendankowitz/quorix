@@ -41,6 +41,7 @@ public sealed class GetNodesHandler(AgentNodes nodes, NodeReader reader, ReadVis
         List<string> missing = [];
         List<HiddenNode> hidden = [];
         ReportBudget reports = new(request.MaxReports);
+        ReportBudget verifierReports = new(request.MaxReports);
         int claimsLeft = refs.Count(r => r.Type == NodeType.Claim);
         string? next = null;
         foreach (NodeRef node in refs)
@@ -55,7 +56,7 @@ public sealed class GetNodesHandler(AgentNodes nodes, NodeReader reader, ReadVis
                 QxResult<ClaimNode> claim;
                 try
                 {
-                    claim = await nodes.GetClaimAsync(node.Id, request.AgentId, reports, claimsLeft--, token, cancellationToken);
+                    claim = await nodes.GetClaimAsync(node.Id, request.AgentId, verifierReports, reports, claimsLeft--, token, cancellationToken);
                 }
                 catch (ArgumentException) when (token is not null)
                 {

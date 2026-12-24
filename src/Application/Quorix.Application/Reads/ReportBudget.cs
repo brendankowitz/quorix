@@ -7,7 +7,7 @@ using Quorix.Domain.Resolution;
 namespace Quorix.Application.Reads;
 
 /// <summary>
-/// The attesters' reports one request may still list, over all the claims it reads, and how many it may still look at:
+/// The attesters' (or, in a budget of their own, the trusted verifiers') reports one request may still list, over all the claims it reads, and how many it may still look at:
 /// each costs several storage reads for its author's standing, whether it can be shown or not. The attesters' own words
 /// have a maximum of their own, because a character outside ASCII takes up to 12 in JSON. Not thread-safe; a
 /// request reads its claims one after another, as its caches need (<see cref="ReadVisibility"/>).
@@ -37,10 +37,23 @@ public sealed class ReportBudget(int reports)
     internal int Room(int places) => _full ? 0 : Math.Min(places, _candidates);
 
     /// <summary>Takes the room for a report's own words. The first that does not fit ends the lists of the whole request.</summary>
-    internal bool TryFit(AttestationRecord record)
+    internal bool TryFit(AttestationRecord record) => TryFit([record.First.Report, .. record.Corrections.Select(c => c.Report)]);
+
+    /// <summary>Takes a place and the room for one trusted verifier's report; false when either is used up.</summary>
+    internal bool TryList(AttestedReport report)
     {
-        int size = new[] { record.First.Report }.Concat(record.Corrections.Select(c => c.Report))
-            .Sum(r => JsonEncodedText.Encode(r.SourceRef).EncodedUtf8Bytes.Length + (r.Unit?.Length ?? 0));
+        if (_reports <= 0 || _full || !TryFit([report]))
+        {
+            return false;
+        }
+
+        _reports--;
+        return true;
+    }
+
+    private bool TryFit(IReadOnlyList<AttestedReport> reports)
+    {
+        int size = reports.Sum(r => JsonEncodedText.Encode(r.SourceRef).EncodedUtf8Bytes.Length + (r.Unit?.Length ?? 0));
         _full = size > _text;
         _text -= _full ? 0 : size;
         return !_full;

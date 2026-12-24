@@ -11,6 +11,7 @@ using Quorix.Application.Results;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 
 namespace Quorix.Application.Tests.Features;
 
@@ -170,7 +171,102 @@ public sealed class VerifierDisclosureTests
         // Assert
         (page.Level, page.Pending, page.Verifiers).ShouldBe(("unverified", null, null));
         profile.IsSuccess.ShouldBeTrue(profile.Error?.Message);
+        profile.Value.Profile.Verifier.ShouldBeNull("neither a state nor figures are made up");
         status.Value.Verifier.ShouldNotBeNull().OpenTasks.ShouldBeEmpty();
+    }
+
+    public enum Refused
+    {
+        RegrantedRole,
+        MovedToAnotherOwner,
+        OfficialVerdict,
+        BannedAuthor,
+        BannedOwnerOfTheAuthor,
+    }
+
+    [Theory]
+    [InlineData(Refused.RegrantedRole)]
+    [InlineData(Refused.MovedToAnotherOwner)]
+    [InlineData(Refused.OfficialVerdict)]
+    [InlineData(Refused.BannedAuthor)]
+    [InlineData(Refused.BannedOwnerOfTheAuthor)]
+    public async Task GivenAnOpenTaskTheJobHasNotTakenBackYet_WhenItsVerifierReadsItsStatus_ThenATaskItCannotDoIsNotListed(Refused why)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId verifier, _) = await s.AssignAsync();
+        int before = (await s.Host.SendAsync(new WhoAmI(verifier))).Value.Verifier.ShouldNotBeNull().OpenTasks.Count;
+        switch (why)
+        {
+            case Refused.RegrantedRole:
+                await s.SetRoleAsync(verifier, VerifierRoleAction.Revoke);
+                s.Host.Time.Advance(TimeSpan.FromMinutes(1));
+                await s.SetRoleAsync(verifier, VerifierRoleAction.Grant);
+                break;
+            case Refused.MovedToAnotherOwner:
+                await s.Host.MoveAgentAsync(verifier);
+                break;
+            case Refused.OfficialVerdict:
+                await s.Host.Theses.TryRecordResolutionAsync(
+                    new ClaimResolution(s.Claim.Id, s.Thesis.Ref, Verdict.Supported, s.Host.Time.GetUtcNow(), null, s.Claim.Target, ClaimVerification.ByResolver("test-source", "test close", s.Claim.By)), Ct);
+                break;
+            default:
+                Agent author = (await s.Host.Agents.GetAsync(s.Thesis.AgentId, Ct))!.Value;
+                NodeRef subject = why == Refused.BannedAuthor ? new(NodeType.Agent, author.Id) : new(NodeType.Owner, author.OwnerId!.Value);
+                await s.Host.ApplySanctionAsync(new SanctionDecision(
+                    subject, why == Refused.BannedAuthor ? SanctionStep.AgentBan : SanctionStep.OwnerBan, "spam", [subject], DecisionMaker.Human, [TestHost.NewId(), TestHost.NewId()], null));
+                break;
+        }
+
+        // Act
+        WhoAmIResult status = (await s.Host.SendAsync(new WhoAmI(verifier))).Value;
+
+        // Assert
+        before.ShouldBe(1);
+        (await s.CaseAsync()).OpenTasks.ShouldContain(t => t.AgentId == verifier, "the job has not run");
+        status.Verifier.ShouldNotBeNull().OpenTasks.ShouldBeEmpty();
+        JsonSerializer.Serialize(status).ShouldNotContain(s.Claims.ClaimNode.ToString());
+    }
+
+    [Theory]
+    [InlineData(0, 0, true)]
+    [InlineData(1, 1, true)]
+    [InlineData(2, 2, false)]
+    public async Task GivenAVerifiedClaim_WhenReadWithALimit_ThenAtMostThatManyVerifiersReportsAreListedAndTheAnswerSaysSo(int limit, int listed, bool truncated)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        await s.VerifiedAsync(First, Second);
+        (QxId reader, _) = await s.Host.SeedAgentAsync();
+
+        // Act
+        using JsonDocument claim = JsonDocument.Parse(JsonSerializer.Serialize(
+            (await s.Host.SendAsync(new GetNodes(reader, [s.Claims.ClaimNode.ToString()], limit))).Value.Nodes.ShouldHaveSingleItem()));
+
+        // Assert
+        JsonElement verification = claim.RootElement.GetProperty("Facts").GetProperty("verification");
+        (verification.GetProperty("verifiers").GetArrayLength(), verification.GetProperty("verifiers_truncated").GetBoolean()).ShouldBe((listed, truncated));
+    }
+
+    [Theory]
+    [InlineData("thesis")]
+    [InlineData("search")]
+    [InlineData("search_peer")]
+    public async Task GivenAVerifiedClaim_WhenItsThesisIsReadByAnAgent_ThenNoReportIsSentAndNoVerificationIsRead(string read)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        await s.VerifiedAsync(First, Second);
+        (QxId reader, _) = await s.Host.SeedAgentAsync();
+        int before = s.Host.Verifiers.CaseReads;
+
+        // Act
+        string answer = await AttestationDisclosureTests.ReadAsync(s.Claims, read, reader);
+
+        // Assert
+        answer.ShouldContain("2 trusted verifiers");
+        (answer.Contains(First), answer.Contains(Second)).ShouldBe((false, false));
+        s.Host.Verifiers.CaseReads.ShouldBe(before);
     }
 
     [Fact]
@@ -254,7 +350,8 @@ public sealed class VerifierDisclosureTests
         verifier.History.Select(h => h.Reason).ShouldBe(["verifier_role_paused", "verifier_role_granted"]);
         paused.Sanctions12Months.ShouldBeEmpty();
         JsonSerializer.Serialize(node.Facts["verifier"]).ShouldContain("\"state\":\"paused\"");
-        revoked.Verifier.ShouldNotBeNull().State.ShouldBe("revoked");
+        VerifierProfile former = revoked.Verifier.ShouldNotBeNull();
+        (former.State, former.AccuracyBps, former.Scored, former.NoShows).ShouldBe(("revoked", 10_000, 1, 0));
         revoked.Verifier.History[0].Reason.ShouldBe("verifier_role_revoked");
     }
 

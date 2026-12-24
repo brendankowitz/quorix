@@ -27,6 +27,7 @@ public sealed partial class VerifierLedger(
     IThesisStore theses,
     VerifierRoleChanges roles,
     StandingReader standing,
+    ReadVisibility visibility,
     InstrumentDirectory directory,
     VerifierOptions options,
     AttestationOptions attestation,
@@ -102,9 +103,10 @@ public sealed partial class VerifierLedger(
     /// The <paramref name="verification"/> with the open and reported tasks taken back of every verifier that no longer
     /// holds the role, its standing or its owner, or that was sanctioned for a false attestation, whether its role was
     /// revoked for it yet or not. A paused verifier keeps its task; one whose agent changed owners does not, as it was
-    /// drawn for its owner's independence.
+    /// drawn for its owner's independence. While readers may not see the thesis (<see cref="IsHiddenAsync"/>), its verifiers
+    /// cannot read the claim either, so every open task is taken back.
     /// </summary>
-    public async Task<VerifierCase> WithoutLostAsync(VerifierCase verification, CancellationToken cancellationToken)
+    public async Task<VerifierCase> WithoutLostAsync(VerifierCase verification, Thesis thesis, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(verification);
         standing.InvalidateAll();
@@ -119,8 +121,13 @@ public sealed partial class VerifierLedger(
             }
         }
 
-        return verification.Cancel(lost.Contains);
+        VerifierCase left = verification.Cancel(lost.Contains);
+        return left.OpenTasks.Any() && await IsHiddenAsync(thesis, cancellationToken) ? left.CancelOpen() : left;
     }
+
+    /// <summary>True while the thesis reads as absent: its author is banned, or its symbol is removed.</summary>
+    public async Task<bool> IsHiddenAsync(Thesis thesis, CancellationToken cancellationToken) =>
+        await visibility.AuthorOfAsync(thesis, cancellationToken) is null;
 
     /// <summary>
     /// Takes back the tasks of the claim's verification that are still open, scores every report against the official
@@ -139,13 +146,15 @@ public sealed partial class VerifierLedger(
                 return true;
             }
 
+            Thesis thesis = await theses.GetAsync(verdict.Thesis.Id, verdict.Thesis.Version, cancellationToken)
+                ?? throw new InvalidOperationException($"The thesis version {verdict.Thesis} of a verified claim is not stored.");
             if (verification.State != VerifierCaseState.Official)
             {
                 // A verifier lost before now takes no no-show. Only a deadline before the verdict can be one: this can run
                 // again long after it.
                 if (verification.OpenTasks.Any(t => t.Deadline <= verdict.ResolvedAt))
                 {
-                    verification = await WithoutLostAsync(verification, cancellationToken);
+                    verification = await WithoutLostAsync(verification, thesis, cancellationToken);
                 }
 
                 verification = verification.Expire(verdict.ResolvedAt).Settle(VerifierCaseState.Official, timeProvider.GetUtcNow());
@@ -155,8 +164,6 @@ public sealed partial class VerifierLedger(
                 }
             }
 
-            Thesis thesis = await theses.GetAsync(verdict.Thesis.Id, verdict.Thesis.Version, cancellationToken)
-                ?? throw new InvalidOperationException($"The thesis version {verdict.Thesis} of a verified claim is not stored.");
             Claim claim = thesis.Claims.FirstOrDefault(c => c.Id == verdict.ClaimId)
                 ?? throw new InvalidOperationException($"Claim {verdict.ClaimId} is not part of {verdict.Thesis}.");
             bool recorded = await RecordAsync(verification, thesis, claim, verdict, cancellationToken);

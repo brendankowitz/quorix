@@ -32,7 +32,7 @@ public sealed record WhoAmI(QxId AgentId) : IRequest<QxResult<WhoAmIResult>>, IA
 /// <summary><c>qx_get</c>: up to <see cref="GetNodes.MaxIds"/> nodes by reference.</summary>
 /// <param name="AgentId">The caller.</param>
 /// <param name="Ids">The node references.</param>
-/// <param name="MaxReports">The most attesters' reports listed, over all the claims asked for.</param>
+/// <param name="MaxReports">The most attesters' reports listed, over all the claims asked for, and the most trusted verifiers' reports.</param>
 /// <param name="ReportsCursor">The <c>reports_cursor</c> of an earlier answer for the one claim asked for.</param>
 public sealed record GetNodes(QxId AgentId, IReadOnlyList<string> Ids, int MaxReports = GetNodes.DefaultMaxReports, string? ReportsCursor = null)
     : IRequest<QxResult<GetNodesResult>>, IAgentRequest, IValidatedRead

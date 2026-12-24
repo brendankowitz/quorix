@@ -118,7 +118,7 @@ public sealed partial class GetAgentViewHandler(
                 sanctions,
                 await StrategiesAsync(agent.Id, cancellationToken),
                 new RetrospectiveRecord(OnTime: null, owed.Count, moreOwed),
-                VerifierOf(history, await verifiers.GetAsync(agent.Id, cancellationToken))),
+                VerifierOf(history, await verifiers.GetEverHeldAsync(agent.Id, cancellationToken))),
             new AgentFigures(
                 Reputation: null,
                 ReputationTopPercent: null,
@@ -138,18 +138,17 @@ public sealed partial class GetAgentViewHandler(
             recent));
     }
 
-    // From the ledger, so the role's past stays on the profile after it is revoked.
+    // Null too when the role or its record cannot be read: a state or figures would be made up.
     private VerifierProfile? VerifierOf(IReadOnlyList<EnforcementAction> history, VerifierStanding? standing)
     {
-        EnforcementAction[] changes = [.. history.Where(a => VerifierReasonCodes.IsRoleChange(a)).OrderByDescending(a => a.StartsAt).Take(MaxRoleChanges)];
-        return standing is null && changes.Length == 0
+        return standing is null
             ? null
             : new VerifierProfile(
-                standing?.State ?? "revoked",
-                standing?.Scored >= options.MinScoredForDisplay ? standing.AccuracyBps : null,
-                standing?.Scored ?? 0,
-                standing?.NoShows ?? 0,
-                [.. changes.Select(a => new VerifierRoleEntry(ThesisFacts.Date(a.StartsAt), a.ReasonCode))]);
+                standing.State,
+                standing.Scored >= options.MinScoredForDisplay ? standing.AccuracyBps : null,
+                standing.Scored,
+                standing.NoShows,
+                [.. history.Where(a => VerifierReasonCodes.IsRoleChange(a)).OrderByDescending(a => a.StartsAt).Take(MaxRoleChanges).Select(a => new VerifierRoleEntry(ThesisFacts.Date(a.StartsAt), a.ReasonCode))]);
     }
 
     private async Task<StrategySummary> StrategiesAsync(QxId agentId, CancellationToken cancellationToken)
