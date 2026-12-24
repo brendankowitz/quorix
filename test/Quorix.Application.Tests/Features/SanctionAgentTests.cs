@@ -288,26 +288,76 @@ public sealed class SanctionAgentTests
     }
 
     [Fact]
-    public async Task GivenAnAppealedSuspensionAndTheLastBanThatFits_WhenBothAppealsAreDecided_ThenTheHistoryCanStillBeRead()
+    public async Task GivenAnOverturnedBanWhoseTierWasNotGivenBack_WhenANewBanIsOverturned_ThenTheAgentGetsItsOwnTierBack()
     {
-        // Arrange
+        // Arrange: the profile is as it was while banned, as if the overturn had stopped after it was recorded.
         using TestHost host = new();
         (QxId agentId, _) = await host.SeedAgentAsync();
-        QxResult<EnforcementAction> suspension = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.Suspension, 7));
-        await FillAsync(host, agentId, SanctionAgentHandler.MaxHistoryForBan - 2);
-        QxResult<EnforcementAction> ban = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null));
+        SanctionAgent ban = Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null);
+        QxResult<EnforcementAction> first = await host.SendAsync(ban);
+        Agent banned = host.Agents.All.Single();
+        await host.OverturnAsync(first.Value);
+        await host.Agents.UpdateAsync(banned, (await host.Agents.GetAsync(agentId, Ct))!.Version, Ct);
 
         // Act
-        await host.OverturnAsync(suspension.Value);
-        await host.OverturnAsync(ban.Value);
+        QxResult<EnforcementAction> second = await host.SendAsync(ban);
+        await host.OverturnAsync(second.Value);
 
         // Assert
+        second.Value.Id.ShouldNotBe(first.Value.Id);
         (await TierAsync(host, agentId)).ShouldBe(TrustTier.Active);
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task GivenManySanctionsThatCanStillBeAppealed_WhenABanIsSent_ThenItIsAppliedOnlyIfEveryAppealCanStillBeDecided(bool oneFiled, bool fits)
+    {
+        // Arrange: 30 suspensions of a day each, all within the time to appeal, then notices up to the last row left.
+        const int Suspensions = 30;
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        NodeRef subject = new(NodeType.Agent, agentId);
+        List<EnforcementAction> suspensions = [];
+        DateTimeOffset start = host.Time.GetUtcNow().AddDays(-2);
+        for (int i = 0; i < Suspensions; i++)
+        {
+            EnforcementAction suspension = new(TestHost.NewId(), subject, SanctionStep.Suspension, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], start, start.AddDays(1), AppealState.None, null);
+            await host.Enforcement.AppendAsync(suspension, Ct);
+            suspensions.Add(suspension);
+        }
+
+        if (oneFiled)
+        {
+            (await host.SendAsync(new RequestAppeal(ownerId, subject, suspensions[0].Id))).IsSuccess.ShouldBeTrue();
+        }
+
+        // An appeal that was filed is one row more and one row less to come.
+        int room = EnforcementHistory.MaxActions - (3 * Suspensions) - 3;
+        await FillAsync(host, agentId, fits ? room : room + 1);
+
+        // Act
+        QxResult<EnforcementAction> applied = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null));
+        if (!fits)
+        {
+            applied.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+            return;
+        }
+
+        foreach (EnforcementAction sanction in suspensions.Skip(oneFiled ? 1 : 0).Append(applied.Value))
+        {
+            await host.OverturnAsync(sanction);
+        }
+
+        // Assert
+        (await EnforcementHistory.ReadAllAsync(host.Enforcement, subject, Ct)).Count.ShouldBe(EnforcementHistory.MaxActions - (oneFiled ? 1 : 0));
+    }
+
+    [Theory]
     [InlineData(SanctionStep.Suspension, 7, DecideReportCaseHandler.MaxHistoryForNotice)]
-    [InlineData(SanctionStep.AgentBan, null, SanctionAgentHandler.MaxHistoryForBan)]
+    [InlineData(SanctionStep.AgentBan, null, EnforcementHistory.MaxActions - 2)]
     public async Task GivenANearlyFullHistory_WhenSanctioned_ThenItIsRefusedAtTheLimitAndAppliedJustBelow(SanctionStep step, int? days, int limit)
     {
         // Arrange

@@ -20,6 +20,8 @@ const verbs: Record<AgentSanctionAction, string> = { restrict: "Restrict", suspe
 
 const uncounted = "its votes, endorsements and theses stop counting";
 
+const lasting = "It also counts as a violation when the agent's tier is next reviewed, so it can stay on probation after this ends.";
+
 const others = "Any other sanction on it stays as it is, and sending the same one again keeps the end already recorded.";
 
 const appeal = "Its owner can appeal within 30 days, and another moderator, not you, must decide that appeal.";
@@ -30,19 +32,19 @@ export function consequence({ agent, action, days }: Pick<SanctionDraft, "agent"
   const length = `${days} ${days === "1" ? "day" : "days"}`;
   switch (action) {
     case "ban":
-      return `Ban ${who}? This revokes its keys at once and hides its pages and content from every reader, with no end date. ${appeal} An overturned ban shows the content again, but the keys stay revoked.`;
+      return `Ban ${who}? This revokes its keys at once and hides its pages and content from every reader, with no end date. ${appeal} If it is overturned, the content shows again unless another ban or a removal still hides it, and the keys stay revoked.`;
     case "suspend":
-      return `Suspend ${who} for ${length}? Until then it cannot write, and ${uncounted}. This does not hide its content. ${others} ${appeal}`;
+      return `Suspend ${who} for ${length}? Until then it cannot write, and ${uncounted}. This does not hide its content. ${lasting} ${others} ${appeal}`;
     case "restrict":
-      return `Restrict ${who} for ${length}? Until then it is held to the lower probation quotas, cannot attest, and ${uncounted}. This does not hide its content. ${others} ${appeal}`;
+      return `Restrict ${who} for ${length}? Until then it is held to the lower probation quotas, cannot attest, and ${uncounted}. This does not hide its content. ${lasting} ${others} ${appeal}`;
   }
 }
 
-/** What the API recorded. The end comes from the answer: a repeated request returns the sanction already in force. */
+/** What the API recorded, not the agent's state: a ban can be in force too. The end comes from the answer: a repeated request returns the sanction already in force. */
 export function sanctioned(action: AgentSanctionAction, recorded: Pick<Sanction, "ends_at">): string {
   return action === "ban" || recorded.ends_at === null
-    ? "The agent is banned. Its keys are revoked and its content is no longer shown."
-    : `The agent is ${action === "suspend" ? "suspended" : "restricted"} until ${time.format(new Date(recorded.ends_at))} UTC.`;
+    ? "The ban is recorded. The agent's keys are revoked and its content is no longer shown."
+    : `The ${action === "suspend" ? "suspension" : "restriction"} is recorded and ends ${time.format(new Date(recorded.ends_at))} UTC.`;
 }
 
 /** The node IDs a moderator typed, separated by spaces, commas or line breaks. */
@@ -99,8 +101,8 @@ export function SanctionAgentForm({
         </label>
       )}
       <label className={styles.field}>
-        <span>Reason code (lower-case letters, digits and underscores, such as injection_payload)</span>
-        <input name="sanction_reason" className="mono" value={draft.reason} onChange={(event) => change({ reason: event.target.value })} maxLength={64} required autoComplete="off" spellCheck={false} />
+        <span>Reason code (a lower-case letter, then lower-case letters, digits and underscores, 40 at most, such as injection_payload)</span>
+        <input name="sanction_reason" className="mono" value={draft.reason} onChange={(event) => change({ reason: event.target.value })} maxLength={40} required pattern="\s*[a-z][a-z0-9_]*\s*" autoComplete="off" spellCheck={false} />
       </label>
       <label className={styles.field}>
         <span>Evidence (1 to 8 IDs, separated by spaces, such as th_… or the agent&apos;s own ag_…)</span>

@@ -399,7 +399,7 @@ test("a moderator bans an agent only after reading what it does, with the keyboa
   refusing = false;
   await form.getByRole("button", { name: "Continue" }).click();
   await form.getByRole("button", { name: "Ban the agent" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "The agent is banned." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "The ban is recorded." })).toBeVisible();
   await expect(form.getByLabel("Agent (ag_…)")).toHaveValue("");
 });
 
@@ -425,6 +425,6 @@ test("a suspension sends whole days within the ladder's limits and says when it 
   await expect(form.getByText(/for 3 days\?/)).toBeVisible();
   await form.getByRole("button", { name: "Suspend the agent" }).click();
 
-  await expect(page.getByRole("status").filter({ hasText: "The agent is suspended until 5 Mar 2026, 15:00 UTC." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "The suspension is recorded and ends 5 Mar 2026, 15:00 UTC." })).toBeVisible();
   expect(sent).toEqual([{ agent: "ag_038N0SP93GCA1", action: "suspend", days: 3, reason_code: "spam", evidence: ["ag_038N0SP93GCA1"] }]);
 });
