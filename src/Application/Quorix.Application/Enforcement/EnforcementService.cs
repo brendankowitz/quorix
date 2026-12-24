@@ -93,8 +93,9 @@ public sealed class EnforcementService(
         if (priorTier == TrustTier.Banned)
         {
             // Another ban got there first, or was overturned and its tier not given back yet: its snapshot holds the tier.
+            // The one in force comes first: with clocks apart, an older ban can have the later ID.
             IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, decision.Subject, cancellationToken);
-            priorTier = history.FirstOrDefault(a => a.Step == SanctionStep.AgentBan && a.PriorTier is not null)?.PriorTier;
+            priorTier = StandingPolicy.InForceOfRecord(history, now).Concat(history).FirstOrDefault(a => a.Step == SanctionStep.AgentBan && a.PriorTier is not null)?.PriorTier;
         }
 
         List<QxId> ownerAgents = [];

@@ -308,6 +308,56 @@ public sealed class SanctionAgentTests
         (await TierAsync(host, agentId)).ShouldBe(TrustTier.Active);
     }
 
+    [Fact]
+    public async Task GivenAnOlderOverturnedBanFromAClockAhead_WhenABannedAgentIsBannedAgain_ThenTheTierComesFromTheBanInForce()
+    {
+        // Arrange: the agent is on probation when it is banned. A ban overturned before that, when it was active, was
+        // decided on a machine whose clock was ahead, so the history lists it as the newer one.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        Versioned<Agent> stored = (await host.Agents.GetAsync(agentId, Ct))!;
+        await host.Agents.UpdateAsync(stored.Value with { Tier = TrustTier.Probation }, stored.Version, Ct);
+        SanctionAgent ban = Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null);
+        QxResult<EnforcementAction> first = await host.SendAsync(ban);
+        EnforcementAction older = first.Value with { Id = TestHost.NewId(), PriorTier = TrustTier.Active };
+        await host.Enforcement.AppendAsync(older, Ct);
+        await host.Enforcement.AppendAsync(older with { Id = TestHost.NewId(), Appeal = AppealState.Overturned, Supersedes = older.Id }, Ct);
+
+        // Act
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        QxResult<EnforcementAction> second = await scope.Resolve<EnforcementService>().ApplyAsync((ban with { ModeratorId = TestHost.NewId() }).Decision, Ct);
+
+        // Assert
+        second.Value.PriorTier.ShouldBe(TrustTier.Probation);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task GivenManyOpenAppeals_WhenASuspensionIsSent_ThenItIsAppliedOnlyIfTheirDecisionsStillFit(int over, bool applied)
+    {
+        // Arrange: a sanction and its open appeal take two rows and owe one.
+        const int Appeals = 300;
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        NodeRef subject = new(NodeType.Agent, agentId);
+        DateTimeOffset start = host.Time.GetUtcNow().AddDays(-2);
+        for (int i = 0; i < Appeals; i++)
+        {
+            EnforcementAction suspension = new(TestHost.NewId(), subject, SanctionStep.Suspension, "spam", [subject], DecisionMaker.Human, [TestHost.NewId()], start, start.AddDays(1), AppealState.None, null);
+            await host.Enforcement.AppendAsync(suspension, Ct);
+            await host.Enforcement.AppendAsync(suspension with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = suspension.Id }, Ct);
+        }
+
+        await FillAsync(host, agentId, EnforcementHistory.MaxActions - (3 * Appeals) - 3 + over);
+
+        // Act
+        QxResult<EnforcementAction> result = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.Suspension, 7));
+
+        // Assert
+        (result.IsSuccess, result.Error?.Code).ShouldBe((applied, applied ? null : QxErrorCodes.Conflict));
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]

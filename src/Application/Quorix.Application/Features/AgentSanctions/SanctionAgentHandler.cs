@@ -21,6 +21,7 @@ namespace Quorix.Application.Features.AgentSanctions;
 /// click, a retry after a failure) gets the recorded sanction, and a ban's effects are finished if they were not.
 /// Known limit: two calls that both read the history before either has recorded its sanction both record one. Each is
 /// a complete sanction with its own reviewer and its own appeal, so nothing is lost; the agent is free when both ended.
+/// Each counts the room left in the history without the other, so in the last few rows they can fill it.
 /// A storage fault between the two writes of a new sanction leaves one that is not in the agent's history: it is never in
 /// force and no list shows it, and the retry applies a sanction of its own.
 /// </remarks>
@@ -53,9 +54,8 @@ public sealed class SanctionAgentHandler(
         }
 
         // The room left in a nearly full history is for bans, appeals and automation, as for a report's notice.
-        if (request.Step == SanctionStep.AgentBan
-            ? history.Count + RowsOwed(history) + 3 > EnforcementHistory.MaxActions
-            : history.Count >= DecideReportCaseHandler.MaxHistoryForNotice)
+        if (history.Count + RowsOwed(history) + 3 > EnforcementHistory.MaxActions
+            || (request.Step != SanctionStep.AgentBan && history.Count >= DecideReportCaseHandler.MaxHistoryForNotice))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict(request.Step == SanctionStep.AgentBan
                 ? "This agent's enforcement history is full, so it takes no more sanctions. An operator must review it."
@@ -77,7 +77,7 @@ public sealed class SanctionAgentHandler(
     }
 
     // The rows that the appeals of earlier sanctions can still add: a decision, and before it the appeal if none was filed.
-    // They, the ban, its appeal and its decision must fit in a history that can be read.
+    // They, the new sanction, its appeal and its decision must fit in a history that can be read.
     private int RowsOwed(IReadOnlyList<EnforcementAction> history)
     {
         HashSet<QxId> superseded = [.. history.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
