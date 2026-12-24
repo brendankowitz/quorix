@@ -46,6 +46,9 @@ public sealed class EnforcementService(
     /// <summary>Conditional-update attempts before giving up on a side effect.</summary>
     public const int MaxUpdateAttempts = 5;
 
+    /// <summary>How long recording an appeal may take once it has begun, whatever its caller does.</summary>
+    public static readonly TimeSpan AppealCompletionLimit = TimeSpan.FromSeconds(10);
+
     /// <summary>Applies a sanction after checking it against <see cref="SanctionPolicy"/>.</summary>
     public Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, CancellationToken cancellationToken) =>
         ApplyAsync(decision, null, cancellationToken);
@@ -335,13 +338,27 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("The 30-day appeal window for this sanction has closed."));
         }
 
-        // A concurrent request for the same appeal wins the same way; anything else that superseded the
-        // sanction first (a decision, a withdrawal) means it changed under us.
+        // Once begun it is finished whether or not the caller waits: each abandoned attempt would leave an entry in the
+        // moderators' list that points at nothing. A storage that hangs must not hold the request either.
+        using CancellationTokenSource finishing = new(AppealCompletionLimit, timeProvider);
+        try
+        {
+            return await RecordAppealAsync(current, finishing.Token);
+        }
+        catch (OperationCanceledException exception) when (finishing.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The appeal was not recorded within {AppealCompletionLimit}; send it again.", exception);
+        }
+    }
+
+    // A concurrent request for the same appeal wins the same way; anything else that superseded the sanction first (a
+    // decision, a withdrawal) means it changed under us.
+    private async Task<QxResult<EnforcementAction>> RecordAppealAsync(EnforcementAction current, CancellationToken cancellationToken)
+    {
         // Listed for the moderators first, under the ID the appeal is then recorded with, so no appeal is recorded unlisted.
-        // From here on the caller cannot cancel: each abandoned attempt would leave an entry that points at nothing.
         QxId appealId = ids.NewId();
-        VersionToken listed = await openAppeals.AddAsync(subject, appealId, CancellationToken.None);
-        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, CancellationToken.None);
+        VersionToken listed = await openAppeals.AddAsync(current.Subject, appealId, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, cancellationToken);
         if (!superseded.IsSuccess)
         {
             return superseded;
@@ -353,10 +370,10 @@ public sealed class EnforcementService(
             if (recorded.Appeal == AppealState.Requested)
             {
                 // An earlier request reserved the appeal, and this one recorded it if that one had stopped before.
-                await openAppeals.AddAsync(subject, recorded.Id, CancellationToken.None);
+                await openAppeals.AddAsync(current.Subject, recorded.Id, cancellationToken);
             }
 
-            await openAppeals.RemoveUnusedAsync(appealId, listed, CancellationToken.None);
+            await openAppeals.RemoveUnusedAsync(appealId, listed, cancellationToken);
         }
 
         return recorded.Appeal == AppealState.Requested

@@ -200,14 +200,16 @@ public sealed class OpenAppealTests
         (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
     }
 
-    [Fact]
-    public async Task GivenAnAppealWhoseSanctionIsMissing_WhenTheListIsReadOrRebuilt_ThenItIsCountedAndKept()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnAppealWhoseSanctionIsMissing_WhenTheListIsReadOrRebuilt_ThenItIsCountedAndKept(bool named)
     {
         // Arrange
         using TestHost host = new();
         NodeRef agent = new(NodeType.Agent, (await host.SeedAgentAsync()).AgentId);
         DateTimeOffset now = host.Time.GetUtcNow();
-        EnforcementAction orphan = new(TestHost.NewId(), agent, SanctionStep.Suspension, "spam", [agent], DecisionMaker.Human, [TestHost.NewId()], now, now.AddDays(3), AppealState.Requested, TestHost.NewId());
+        EnforcementAction orphan = new(TestHost.NewId(), agent, SanctionStep.Suspension, "spam", [agent], DecisionMaker.Human, [TestHost.NewId()], now, now.AddDays(3), AppealState.Requested, named ? TestHost.NewId() : null);
         await host.Enforcement.AppendAsync(orphan, Ct);
 
         // Act
@@ -383,6 +385,26 @@ public sealed class OpenAppealTests
 
         // Assert
         (caller.IsCancellationRequested, appealed.IsSuccess).ShouldBe((true, true));
+        (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
+    }
+
+    [Fact]
+    public async Task GivenStorageThatHangsOnceTheEntryIsWritten_WhenAnOwnerAppeals_ThenTheRequestEndsAndTheRetryIsListed()
+    {
+        // Arrange
+        HookedCheckpoints hooks = new();
+        using TestHost host = Host(hooks: hooks);
+        EnforcementAction sanction = await SuspendAsync(host);
+        hooks.AfterRecord = () => host.Time.Advance(EnforcementService.AppealCompletionLimit);
+
+        // Act
+        await Should.ThrowAsync<TimeoutException>(() => AppealAsync(host, sanction));
+        int recorded = host.Enforcement.All.Count;
+        hooks.AfterRecord = null;
+        await AppealAsync(host, sanction);
+
+        // Assert
+        recorded.ShouldBe(1);
         (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
     }
 

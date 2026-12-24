@@ -47,7 +47,7 @@ public sealed class OpenAppeals(IJobCheckpointStore jobs)
     /// True when <paramref name="action"/> records an appeal that nothing followed, neither a decision nor a withdrawal of
     /// the quarantine. A withdrawal copies the state it follows, so it is not an appeal itself.
     /// </summary>
-    /// <exception cref="InvalidDataException">An earlier action of the chain is missing, so the sanction is not known.</exception>
+    /// <exception cref="InvalidDataException">The sanction is not known: an earlier action of the chain is missing, or the appeal names none.</exception>
     public static bool IsOpen(IReadOnlyList<EnforcementAction> history, EnforcementAction action)
     {
         ArgumentNullException.ThrowIfNull(history);
@@ -59,8 +59,8 @@ public sealed class OpenAppeals(IJobCheckpointStore jobs)
             return false;
         }
 
-        return original.Supersedes is null
+        return original.Supersedes is null && original.Id != action.Id
             ? !ContentQuarantineLinks.WasWithdrawn(original, action)
-            : throw new InvalidDataException("An action that the appeal follows is not in its subject's enforcement history.");
+            : throw new InvalidDataException("The sanction this appeal is about is not in its subject's enforcement history.");
     }
 }
