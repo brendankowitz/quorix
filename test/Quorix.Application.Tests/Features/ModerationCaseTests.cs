@@ -585,13 +585,52 @@ public sealed class ModerationCaseTests
 
         // Assert
         warned.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
-        warned.Error.Message.ShouldContain("Ban the agent, or dismiss");
+        warned.Error.Message.ShouldContain("Dismiss the case; a ban is accepted while there is room");
         afterWarning.ShouldBeNull();
         removed.IsSuccess.ShouldBeTrue(removed.Error?.ToString());
         (removed.Value.NoticeId, removed.Value.RemovalId is not null).ShouldBe((null, true), "the answer says that no notice was sent");
         host.Enforcement.All.Count(a => a.Subject == agent).ShouldBe(before, "nothing more is added to the agent's history");
         host.Enforcement.All.Single(a => a.Subject == world.Thesis).Step.ShouldBe(SanctionStep.ContentRemoval);
         (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false, 0, true)]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 0, true)]
+    [InlineData(true, 1, false)]
+    public async Task GivenManyOpenAppeals_WhenTheAgentIsWarned_ThenTheNoticeIsAddedOnlyIfTheirDecisionsStillFit(bool earlier, int over, bool added)
+    {
+        // Arrange: a sanction and its open appeal take two actions and owe one.
+        const int Appeals = 200;
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        NodeRef agent = new(NodeType.Agent, world.Author);
+        DateTimeOffset start = host.Time.GetUtcNow().AddDays(-2);
+        for (int i = 0; i < Appeals; i++)
+        {
+            EnforcementAction suspension = new(TestHost.NewId(), agent, SanctionStep.Suspension, "spam", [agent], DecisionMaker.Human, [TestHost.NewId()], start, start.AddDays(1), AppealState.None, null);
+            await host.Enforcement.AppendAsync(suspension, Ct);
+            await host.Enforcement.AppendAsync(suspension with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = suspension.Id }, Ct);
+        }
+
+        await OverfillAsync(host, agent, EnforcementHistory.MaxActions - AppealRoom.Spare - (3 * Appeals) - 1 + over);
+        if (earlier)
+        {
+            await host.ReportCases.DecideAsync(
+                new ReportDecision(caseId, world.Thesis, ReportOutcome.Warned, "spam", world.Moderator, host.Time.GetUtcNow(), "1", world.Author, TestHost.NewId(), null) { Revision = 1, Version = 1 },
+                Ct);
+        }
+
+        int before = host.Enforcement.All.Count(a => a.Subject == agent);
+
+        // Act
+        QxResult<ReportDecision> warned = await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"));
+
+        // Assert
+        (warned.IsSuccess, warned.Error?.Code).ShouldBe((added, added ? null : QxErrorCodes.Conflict));
+        host.Enforcement.All.Count(a => a.Subject == agent).ShouldBe(before + (added ? 1 : 0));
     }
 
     [Fact]

@@ -87,9 +87,20 @@ public sealed class EnforcementService(
         }
 
         DateTimeOffset now = fixedAs?.DecidedAt ?? timeProvider.GetUtcNow();
+        // A tier review between this read and the ban's own write is not seen. After an overturn the agent then has the
+        // tier from before that review until its next one.
         TrustTier? priorTier = decision.Step == SanctionStep.AgentBan
             ? (await agents.GetAsync(decision.Subject.Id, cancellationToken))?.Value.Tier
             : null;
+        if (priorTier == TrustTier.Banned)
+        {
+            // Another ban got there first, or was overturned and its tier not given back yet: its snapshot holds the tier.
+            // The one in force comes first: with clocks apart, an older ban can have the later ID.
+            // With none in force that cannot be told: a tier not given back, clocks apart and two bans give the older tier.
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, decision.Subject, cancellationToken);
+            priorTier = StandingPolicy.InForceOfRecord(history, now).Concat(history).FirstOrDefault(a => a.Step == SanctionStep.AgentBan && a.PriorTier is not null)?.PriorTier;
+        }
+
         List<QxId> ownerAgents = [];
         ImmutableArray<AgentPriorTier>.Builder priorAgentTiers = ImmutableArray.CreateBuilder<AgentPriorTier>();
         if (decision.Step == SanctionStep.OwnerBan)
@@ -120,7 +131,7 @@ public sealed class EnforcementService(
             RulesVersion = fixedAs?.RulesVersion ?? rules.CurrentVersion,
             SubjectVersion = fixedAs is null ? await LatestVersionAsync(decision, cancellationToken) : fixedAs.SubjectVersion,
             SubjectHash = fixedAs?.SubjectHash,
-            PriorTier = priorTier == TrustTier.Banned ? null : priorTier,
+            PriorTier = priorTier,
             PriorAgentTiers = priorAgentTiers.ToImmutable(),
         };
 
@@ -192,7 +203,7 @@ public sealed class EnforcementService(
         // A version of the service without the ledger may have recorded it.
         await lister.ListForSanctionAsync(recorded, fixedAs.AuthorId, cancellationToken);
         EnforcementAction current = ContentQuarantineLinks.Current(history, recorded.Id) ?? recorded;
-        if (!StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
+        if (!StandingPolicy.InForceOfRecord(history, timeProvider.GetUtcNow()).Any(a => a.Id == current.Id))
         {
             return QxResult.Success(recorded);
         }
@@ -505,7 +516,7 @@ public sealed class EnforcementService(
         {
             await RestoreTiersAsync(link, cancellationToken);
         }
-        else if (StandingPolicy.InForce(history, timeProvider.GetUtcNow()).Any(a => a.Id == link.Id))
+        else if (StandingPolicy.InForceOfRecord(history, timeProvider.GetUtcNow()).Any(a => a.Id == link.Id))
         {
             await BanEffectsAsync(link, cancellationToken);
         }
@@ -575,7 +586,7 @@ public sealed class EnforcementService(
             actions.AddRange(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken));
         }
 
-        return StandingPolicy.InForce(actions, now).Any(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan);
+        return StandingPolicy.InForceOfRecord(actions, now).Any(a => a.Step is SanctionStep.AgentBan or SanctionStep.OwnerBan);
     }
 
     private async Task RestoreTierAsync(QxId agentId, TrustTier tier, CancellationToken cancellationToken)

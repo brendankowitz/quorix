@@ -115,7 +115,7 @@ public sealed class DecideReportCaseHandler(
             if (sanction.Step == SanctionStep.Notice && await IsFullForAsync(sanction.Subject, actionId, cancellationToken))
             {
                 // Never closed as if the agent had been warned. A removal of the same decision is already in force.
-                return QxResult.Failure<ReportDecision>(QxError.Conflict("This decision is recorded, but the agent's enforcement history is full, so its notice cannot be added and the case stays open. A removal it includes is in force. Ban the agent if needed; an operator must review its history."));
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("This decision is recorded, but the agent's enforcement history is full, so its notice cannot be added and the case stays open. A removal it includes is in force. An operator must review the history."));
             }
 
             FixedSanction fixedAs = new(actionId, recorded.DecidedAt, recorded.RulesVersion)
@@ -150,7 +150,7 @@ public sealed class DecideReportCaseHandler(
         try
         {
             IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(agent, cancellationToken);
-            return history.Count >= MaxHistoryToFinishNotice && history.All(a => a.Id != noticeId);
+            return (history.Count >= MaxHistoryToFinishNotice || !AppealRoom.Fits(history, 1, timeProvider.GetUtcNow())) && history.All(a => a.Id != noticeId);
         }
         catch (EnforcementHistoryTooLongException)
         {
@@ -211,11 +211,13 @@ public sealed class DecideReportCaseHandler(
         // limit. The room that is left is for bans, appeals and automation, so a nearly full history takes no more notices.
         bool notice = acts;
         NodeRef agent = new(NodeType.Agent, file.Snapshot.AuthorAgentId);
-        if (acts && (await histories.ReadAllAsync(agent, cancellationToken)).Count >= MaxHistoryForNotice)
+        if (acts
+            && await histories.ReadAllAsync(agent, cancellationToken) is var history
+            && (history.Count >= MaxHistoryForNotice || !AppealRoom.Fits(history, 1, timeProvider.GetUtcNow())))
         {
             if (request.Action == ReportOutcome.Warned)
             {
-                return QxResult.Failure<ReportDecision>(QxError.Conflict("This agent's enforcement history is nearly full, so it takes no more warnings. Ban the agent, or dismiss the case."));
+                return QxResult.Failure<ReportDecision>(QxError.Conflict("This agent's enforcement history is nearly full, so it takes no more warnings. Dismiss the case; a ban is accepted while there is room for it and its appeal."));
             }
 
             notice = false;

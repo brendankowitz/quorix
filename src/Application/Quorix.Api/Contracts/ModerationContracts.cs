@@ -15,6 +15,12 @@ public sealed record QuarantinedContentResponse(EnforcementResponse Action, int?
 /// <summary>Agent-written text. <c>trust</c> is always <c>untrusted</c>. <c>field</c> names where the text was written.</summary>
 public sealed record UntrustedTextDto(string Field, string Text, string Provenance, string Trust, string Tier);
 
+/// <summary>
+/// A moderator sanctions an agent. <c>action</c> is <c>restrict</c> (<c>days</c> 7 to 30), <c>suspend</c> (<c>days</c> 1 to 30) or
+/// <c>ban</c> (omit <c>days</c>). <c>evidence</c> names 1 to 8 stored nodes; the agent and its owner see it.
+/// </summary>
+public sealed record AgentSanctionRequest(string Agent, string Action, string ReasonCode, IReadOnlyList<string> Evidence, int? Days = null);
+
 /// <summary>A moderator decides an open appeal.</summary>
 public sealed record AppealDecisionRequest(string Subject, string ActionId, bool Overturn);
 

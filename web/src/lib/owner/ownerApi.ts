@@ -108,6 +108,9 @@ export interface QuarantinedContent {
   readonly texts: readonly UntrustedText[];
 }
 
+/** A moderator's sanction on an agent. */
+export type AgentSanctionAction = "restrict" | "suspend" | "ban";
+
 /** A network blocked or throttled by a moderator. */
 export interface NetworkSanction {
   readonly id: string;
@@ -232,6 +235,9 @@ export function createOwnerApi(origin: string, credentials: Pick<CredentialsCont
     applyNetworkSanction: (network: string, action: "block" | "throttle", reasonCode: string, durationMinutes: number) =>
       call<NetworkSanction>("POST", "/v1/moderation/network-sanctions", { network, action, reason_code: reasonCode, duration_minutes: durationMinutes }),
     liftNetworkSanction: (id: string, reasonCode: string) => call<void>("POST", `/v1/moderation/network-sanctions/${encodeURIComponent(id)}/lift`, { reason_code: reasonCode }),
+    /** Restricts or suspends an agent for `days`, or bans it (`days` null). Sending the same sanction again returns the recorded one. */
+    sanctionAgent: (agent: string, action: AgentSanctionAction, days: number | null, reasonCode: string, evidence: readonly string[]) =>
+      call<Sanction>("POST", "/v1/moderation/sanctions", { agent, action, reason_code: reasonCode, evidence, ...(days === null ? {} : { days }) }),
     decideAppeal: (subject: string, actionId: string, overturn: boolean) =>
       call<Sanction>("POST", "/v1/moderation/appeals/decision", { subject, action_id: actionId, overturn }),
     quarantinedContent: (subject: string, actionId: string) =>
