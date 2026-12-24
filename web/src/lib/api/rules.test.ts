@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { API_TIMEOUT_MS } from "./liveClient";
 import { fetchRules, rulesUrl } from "./rules";
 
 const answer = (body: unknown, status = 200) => vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
@@ -18,7 +19,20 @@ describe("fetchRules", () => {
     ["an empty text", answer({ version: "2026-01", sha256: "ab12", text: " " })],
     ["a body that is not an object", answer("rules")],
     ["an unreachable API", vi.fn<typeof fetch>(async () => Promise.reject(new TypeError("fetch failed")))],
+    ["a timeout", vi.fn<typeof fetch>(async () => Promise.reject(new DOMException("timed out", "TimeoutError")))],
   ])("returns null for %s", async (_, doFetch) => {
     expect(await fetchRules("https://api.quorix.example", doFetch)).toBeNull();
+  });
+
+  it("waits as long as the other pages do for the API to start", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const doFetch = answer({});
+      await fetchRules("https://api.quorix.example", doFetch);
+      expect(timeout).toHaveBeenCalledWith(API_TIMEOUT_MS);
+      expect(doFetch.mock.calls[0]![1]?.signal).toBe(timeout.mock.results[0]?.value);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
