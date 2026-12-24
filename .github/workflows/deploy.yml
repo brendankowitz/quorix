@@ -264,7 +264,7 @@ jobs:
                 az containerapp job start --resource-group "$RESOURCE_GROUP" --name "$JOB_NAME" --query name --output tsv
                 exit 0
                 ;;
-              Failed|Stopped|Degraded)
+              Failed|Stopped)
                 break
                 ;;
             esac

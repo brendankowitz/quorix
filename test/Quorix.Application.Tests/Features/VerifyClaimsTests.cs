@@ -228,11 +228,13 @@ public sealed class VerifyClaimsTests
         (await s.ObligationsAsync(VerifierLedger.Job)).ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task GivenOneEligibleVerifier_WhenTheJobRunsForMonths_ThenNobodyIsAssignedTheDrawIsDailyAndItEndsWithTheWindow()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GivenFewerThanTwoVerifiers_WhenTheJobRunsForMonths_ThenNobodyIsAssignedTheDrawIsDailyAndItEndsWithTheWindow(int verifiers)
     {
         // Arrange
-        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 1);
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers);
 
         // Act
         await s.RunJobsAsync();
@@ -250,7 +252,11 @@ public sealed class VerifyClaimsTests
         first.Tasks.ShouldBeEmpty("never one alone");
         hourLater.NextAssignAt.ShouldBe(first.NextAssignAt);
         dayLater.NextAssignAt.ShouldBeGreaterThan(first.NextAssignAt);
-        (await s.CaseAsync()).State.ShouldBe(VerifierCaseState.Unmet);
+        VerifierCase ended = await s.CaseAsync();
+        ended.State.ShouldBe(VerifierCaseState.Unmet);
+        ended.Tasks.ShouldBeEmpty();
+        (await s.VerdictAsync()).ShouldBeNull();
+        (await s.RecordAsync()).ShouldBe(ResolutionTally.Empty);
         (await s.ObligationsAsync(VerifierLedger.Job)).ShouldBeEmpty();
     }
 
