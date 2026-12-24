@@ -220,10 +220,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
             DateTimeOffset? before = Earliest(thesis);
             DateTimeOffset exitedAt = new(at.UtcTicks, TimeSpan.Zero);
-            if (!_db.Exits.TryGetValue(thesis, out DateTimeOffset existing) || exitedAt < existing)
-            {
-                _db.Exits[thesis] = exitedAt;
-            }
+            _db.Exits.TryAdd(thesis, exitedAt);
 
             RecordTrigger(thesis, RetroTrigger.Exit, exitedAt);
             KeepPointer(thesis, before);
@@ -390,7 +387,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
     private (string Key, Listed<Thesis> Item) Keyed(Thesis thesis) => (OrderKeys.ReverseTime(thesis.Id), new Listed<Thesis>(thesis, _db.ListedAt[thesis.Id]));
 
-    private IEnumerable<Thesis> Latest() => _db.Theses.Values.Where(v => v.Count > 0).Select(v => v.Values.Last().Thesis);
+    private IEnumerable<Thesis> Latest() => _db.Theses.Values.Where(v => v.Count > 0).Select(v => WithExit(v.Values.Last().Thesis));
 
     private Thesis? Find(QxId thesisId, int? version)
     {
@@ -401,11 +398,15 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
         if (version is null)
         {
-            return versions.Values.Last().Thesis;
+            return WithExit(versions.Values.Last().Thesis);
         }
 
-        return versions.TryGetValue(version.Value, out (Thesis Thesis, ContentHash Hash) stored) ? stored.Thesis : null;
+        return versions.TryGetValue(version.Value, out (Thesis Thesis, ContentHash Hash) stored) ? WithExit(stored.Thesis) : null;
     }
+
+    // As the Azure store, the first exit recorded, which stays after the retrospective is published. Under the gate.
+    private Thesis WithExit(Thesis thesis) =>
+        thesis with { ClosedAt = _db.Triggers.TryGetValue((thesis.Ref, RetroTrigger.Exit), out (DateTimeOffset At, DateTimeOffset VisibleAt) exit) ? exit.At : null };
 
     // The version's earliest trigger due at asOf, ignoring whether it was reviewed; null when none is due.
     private RetrospectiveDue? Owed(Thesis thesis, DateTimeOffset asOf)

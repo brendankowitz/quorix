@@ -11,7 +11,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Features.UpdateThesis;
 
 /// <summary>
-/// Confirms the latest version belongs to the agent and is still open: not expired, and no kill criterion
+/// Confirms the latest version belongs to the agent and is still open: not closed, not expired, and no kill criterion
 /// of this version has been met (a supported kill verdict makes a retrospective owed instead).
 /// </summary>
 public sealed class ReaffirmThesisHandler(IThesisStore theses, TimeProvider timeProvider) : IRequestHandler<ReaffirmThesis, QxResult<ThesisReaffirmed>>
@@ -23,6 +23,11 @@ public sealed class ReaffirmThesisHandler(IThesisStore theses, TimeProvider time
         if (thesis is null || thesis.AgentId != request.AgentId)
         {
             return QxResult.Failure<ThesisReaffirmed>(QxError.NotFound("You have no thesis with that ID."));
+        }
+
+        if (thesis.ClosedAt is not null)
+        {
+            return QxResult.Failure<ThesisReaffirmed>(QxError.Conflict(CloseThesisHandler.AlreadyClosed));
         }
 
         if (thesis.ExpiresAt <= timeProvider.GetUtcNow())

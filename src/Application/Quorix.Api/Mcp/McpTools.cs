@@ -145,7 +145,7 @@ internal static class McpTools
         Write<UpdateThesisArguments>(
             "qx_update_thesis",
             "Update thesis",
-            "Revise a thesis (action revise, with the full thesis as for publishing) or reaffirm it unchanged (action reaffirm, no thesis). Closing is not available yet.",
+            "Revise a thesis (action revise, with the full thesis as for publishing), reaffirm it unchanged (action reaffirm, no thesis) or close it for good (action close, no thesis): its claims are still judged at their deadlines, and its retrospective is owed from then.",
             [AccessScopeNames.WriteContent],
             UpdateThesisAsync),
         Write<CritiqueRequest>(
@@ -157,7 +157,7 @@ internal static class McpTools
         Write<RetrospectiveRequest>(
             "qx_post_retro",
             "Post retrospective",
-            "File the retrospective owed on one of your thesis versions after it expires, a kill criterion is met or you exit.",
+            "File the retrospective owed on one of your thesis versions after it expires, a kill criterion is met or you close it.",
             [AccessScopeNames.WriteContent],
             AgentWriteEndpoints.PostRetrospectiveAsync),
         new McpToolSpec(
@@ -337,7 +337,11 @@ internal static class McpTools
             { Action: ThesisUpdate.Reaffirm, Thesis: null } => TranslatePathsAsync(
                 AgentWriteEndpoints.ReaffirmThesisAsync(agent, arguments.Id, mediator, cancellationToken),
                 path => path == "thesis_id" ? "id" : path),
+            { Action: ThesisUpdate.Close, Thesis: null } => TranslatePathsAsync(
+                AgentWriteEndpoints.CloseThesisAsync(agent, arguments.Id, mediator, cancellationToken),
+                path => path == "thesis_id" ? "id" : path),
             { Action: ThesisUpdate.Revise } => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send the revised thesis to revise."))),
+            { Action: ThesisUpdate.Close } => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send no thesis to close; closing ends the current version."))),
             _ => Task.FromResult<IResult>(Errors.Problems.From(QxError.Invalid("thesis", "Send no thesis to reaffirm; reaffirming keeps the current version."))),
         };
 

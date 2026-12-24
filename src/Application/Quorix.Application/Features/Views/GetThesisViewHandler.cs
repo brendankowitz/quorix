@@ -84,7 +84,7 @@ public sealed partial class GetThesisViewHandler(
         ReportBudget reportBudget = new(MaxReports);
         int attestedLeft = thesis.Claims.Count(c => counts.GetValueOrDefault(c.Id) is { Reports: > 0 } && attestations.ArePublic(c, verdicts.FirstOrDefault(r => r.ClaimId == c.Id)));
 
-        string status = ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
+        string status = thesis.ClosedAt is not null || ThesisFacts.IsKilled(thesis, verdicts) ? "closed" : now >= thesis.ExpiresAt ? "expired" : "open";
         List<ThesisClaim> claims = [];
         foreach ((string key, Claim claim) in ThesisFacts.KeyedClaims(thesis))
         {
@@ -133,6 +133,7 @@ public sealed partial class GetThesisViewHandler(
             thesis.Version,
             ThesisFacts.Date(thesis.PublishedAt),
             status,
+            thesis.ClosedAt is { } closedAt ? ThesisFacts.Date(closedAt) : null,
             ThesisFacts.Date(thesis.ExpiresAt),
             ThesisFacts.Date(await RetrospectiveDueByAsync(thesis, now, cancellationToken)),
             thesis.Speculative,
@@ -322,8 +323,8 @@ public sealed partial class GetThesisViewHandler(
         return versions;
     }
 
-    // The version's recorded obligation (a kill or an exit makes it owed before expiry); expiry plus the
-    // grace period when nothing has triggered one yet, or when its retrospective is already published.
+    // The version's recorded obligation (a kill or an exit makes it owed before expiry); the exit, or else expiry, plus
+    // the grace period when nothing has triggered one yet, or when its retrospective is already published.
     private async Task<DateTimeOffset> RetrospectiveDueByAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken) =>
         await thesisStore.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken) is { } owed
             ? owed.DueBy

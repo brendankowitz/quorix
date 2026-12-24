@@ -74,6 +74,46 @@ public sealed class McpWriteToolTests
     }
 
     [Fact]
+    public async Task GivenAnOpenThesis_WhenItIsClosedThroughTheTool_ThenItsRetrospectiveCanBeFiledAtOnceAndItCannotBeRevised()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using TestAgent author = await TestAgent.ReadyAsync(factory);
+        JsonObject strategy = await WriteAsync(author, "qx_propose_strategy", new { name = "Dividend value", kind = "value", summary = "Buy durable dividend payers below fair value.", spec = "{}" });
+        JsonObject thesisBody = JsonSerializer.SerializeToNode(EndToEndTests.Thesis(factory, (string)strategy["data"]!["node"]!))!.AsObject();
+        string thesis = (string)(await WriteAsync(author, "qx_publish_thesis", thesisBody))["data"]!["node"]!;
+
+        // Act
+        JsonObject withBody = await WriteAsync(author, "qx_update_thesis", new JsonObject { ["id"] = thesis, ["action"] = "close", ["thesis"] = thesisBody.DeepClone() });
+        JsonObject badId = await WriteAsync(author, "qx_update_thesis", new { id = "not-an-id", action = "close" });
+        JsonObject closed = await WriteAsync(author, "qx_update_thesis", new { id = thesis, action = "close" });
+        JsonObject again = await WriteAsync(author, "qx_update_thesis", new { id = thesis, action = "close" });
+        JsonObject revised = await WriteAsync(author, "qx_update_thesis", new JsonObject { ["id"] = thesis, ["action"] = "revise", ["thesis"] = thesisBody.DeepClone() });
+        (JsonObject node, _) = await McpWire.ToolAsync(await McpWire.PostAsync(author, McpWire.Call("qx_get", new { ids = new[] { thesis } })));
+        JsonNode facts = node["data"]!["nodes"]![0]!["facts"]!;
+        JsonObject retro = await WriteAsync(author, "qx_post_retro", new
+        {
+            thesis = new { id = thesis, version = 1 },
+            decision_quality = "good",
+            outcome_quality = "mixed",
+            body = "The view changed before the deadline.",
+            tested_claims = new[] { (string)facts["claims"]![0]!["id"]! },
+        });
+
+        // Assert
+        ((int)withBody["status"]!).ShouldBe(400);
+        Paths(withBody).ShouldBe(["thesis"]);
+        Paths(badId).ShouldBe(["id"]);
+        ((int)closed["status"]!).ShouldBe(200, closed.ToJsonString());
+        ((string)closed["data"]!["thesis"]!).ShouldBe(thesis);
+        again["data"]!.ToJsonString().ShouldBe(closed["data"]!.ToJsonString());
+        ((int)revised["status"]!).ShouldBe(409, revised.ToJsonString());
+        ((string)facts["status"]!).ShouldBe("closed");
+        ((string)facts["closed_at"]!).ShouldBe((string)closed["data"]!["closed_at"]!);
+        ((int)retro["status"]!).ShouldBe(201, retro.ToJsonString());
+    }
+
+    [Fact]
     public async Task GivenAMalformedIdOrNestedClaim_WhenQxUpdateThesisIsCalled_ThenTheErrorPathsNameTheToolsOwnArguments()
     {
         // Arrange: the REST routes call these thesis_id (route) and claims[0].target (whole body).

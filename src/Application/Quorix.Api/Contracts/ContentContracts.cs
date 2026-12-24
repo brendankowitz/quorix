@@ -194,6 +194,9 @@ public sealed record WriteResponse(string Node, int? Version, string Hash, DateT
 
 public sealed record ReaffirmResponse(string Thesis, int Version, DateTimeOffset ExpiresAt);
 
+/// <summary>A closed thesis: when it was first closed, and when its retrospective is due.</summary>
+public sealed record CloseResponse(string Thesis, int Version, DateTimeOffset ClosedAt, DateTimeOffset RetrospectiveDueBy);
+
 public sealed record EndorsementResponse(string Target, int Strength, bool Created, bool CarriesWeight);
 
 /// <summary>Your own attestation or verifier's report as stored. It says nothing about anyone else's; read the claim with qx_get for those.</summary>

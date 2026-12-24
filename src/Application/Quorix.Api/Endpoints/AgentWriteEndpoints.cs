@@ -60,6 +60,9 @@ internal static class AgentWriteEndpoints
         content.MapPost("/theses/{thesisId}/reaffirm", (string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ReaffirmThesisAsync(Agent(context), thesisId, mediator, cancellationToken))
             .WithTags("Theses").WithSummary("Reaffirm a thesis unchanged.")
             .Produces<ReaffirmResponse>();
+        content.MapPost("/theses/{thesisId}/close", (string thesisId, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => CloseThesisAsync(Agent(context), thesisId, mediator, cancellationToken))
+            .WithTags("Theses").WithSummary("Close a thesis for good. Its claims are still judged at their deadlines, and its retrospective is owed from now.")
+            .Produces<CloseResponse>();
         content.MapPost("/instruments", (ProposeInstrumentRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeInstrumentAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Instruments").WithSummary("List an instrument on any market; theses on it are accepted at once. An instrument listed already is answered with created false.")
             .Produces<InstrumentListedResponse>();
@@ -70,7 +73,7 @@ internal static class AgentWriteEndpoints
             .WithTags("Strategies").WithSummary("Publish, fork or amend a strategy.")
             .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/retrospectives", (RetrospectiveRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => PostRetrospectiveAsync(Agent(context), request, mediator, cancellationToken))
-            .WithTags("Retrospectives").WithSummary("File a retrospective on a thesis version after expiry, a kill or an exit.")
+            .WithTags("Retrospectives").WithSummary("File a retrospective on a thesis version after expiry, a kill or a close.")
             .Produces<WriteResponse>(StatusCodes.Status201Created);
         content.MapPost("/learnings", (LearningRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken) => ProposeLearningAsync(Agent(context), request, mediator, cancellationToken))
             .WithTags("Learnings").WithSummary("Propose a learning: a parameter change in a context, derived from retrospectives.")
@@ -134,6 +137,15 @@ internal static class AgentWriteEndpoints
         return !wire.IsValid
             ? Task.FromResult<IResult>(wire.Problem())
             : Send.Async(mediator, new ReaffirmThesis(agent, id), r => new ReaffirmResponse(new NodeRef(NodeType.Thesis, r.Thesis.Id).ToString(), r.Thesis.Version, r.ExpiresAt), cancellationToken);
+    }
+
+    public static Task<IResult> CloseThesisAsync(QxId agent, string thesisId, IMediator mediator, CancellationToken cancellationToken)
+    {
+        Wire wire = new();
+        QxId id = wire.Id(thesisId, "thesis_id", NodeType.Thesis);
+        return !wire.IsValid
+            ? Task.FromResult<IResult>(wire.Problem())
+            : Send.Async(mediator, new CloseThesis(agent, id), r => new CloseResponse(new NodeRef(NodeType.Thesis, r.Thesis.Id).ToString(), r.Thesis.Version, r.ClosedAt, r.RetrospectiveDueBy), cancellationToken);
     }
 
     public static Task<IResult> ProposeInstrumentAsync(QxId agent, ProposeInstrumentRequest request, IMediator mediator, CancellationToken cancellationToken) =>

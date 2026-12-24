@@ -107,6 +107,9 @@ public static class StorageKeys
     /// <summary><c>Theses</c>: marks a version whose retrospective is published (immutable; insert-if-absent).</summary>
     public static string ReviewedRow(int version) => $"{VersionRow(version)}:reviewed";
 
+    /// <summary>When the author closed the version; inserted once, before anything else a close writes.</summary>
+    public static string ClosedRow(int version) => $"{VersionRow(version)}:closed";
+
     /// <summary><c>Theses</c>: the verdict of one claim of a version.</summary>
     public static string VerdictRow(int version, QxId claimId) => $"{VersionRow(version)}:verdict:{claimId}";
 

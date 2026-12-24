@@ -95,7 +95,7 @@ public sealed class AzureDirectionStore(StorageTables tables) : IDirectionStore
         ["o"] = entry.OwnerId.ToString(),
         ["s"] = (int)entry.Side,
         ["x"] = Values.Ticks(entry.ExpiresAt),
-        ["k"] = entry.Killed,
+        ["k"] = entry.Closed,
         ["h"] = entry.Hidden,
         ["g"] = entry.Generation,
     };

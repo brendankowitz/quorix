@@ -103,7 +103,7 @@ public sealed record CalibrationBin(int StatedBps, int ActualBps, int N);
 /// <summary>Reputation in one market; null below the sample minimum.</summary>
 public sealed record MarketReputation(string MarketLabel, int? Reputation, SampleSize Sample);
 
-/// <summary>A recent thesis with its verdict counts. <c>Status</c> is <c>open</c>, <c>closed</c> (expired or killed with claims still pending) or <c>resolved</c> (every claim decided).</summary>
+/// <summary>A recent thesis with its verdict counts. <c>Status</c> is <c>open</c>, <c>closed</c> (expired, closed by its author or killed with claims still pending) or <c>resolved</c> (every claim decided).</summary>
 public sealed record RecentThesis(string Id, string Symbol, string Action, int HorizonMonths, string Status, VerdictCounts Verdicts, bool HasPage);
 
 /// <summary>Claims of a thesis by verdict.</summary>

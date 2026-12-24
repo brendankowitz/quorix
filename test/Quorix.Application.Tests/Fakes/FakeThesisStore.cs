@@ -142,7 +142,7 @@ internal sealed class FakeThesisStore : IThesisStore
 
         lock (_gate)
         {
-            IEnumerable<Thesis> versions = _versions.Values.Select(v => v.Thesis).Where(t => t.Id == thesisId);
+            IEnumerable<Thesis> versions = _versions.Values.Select(v => WithExit(v.Thesis)).Where(t => t.Id == thesisId);
             return Task.FromResult(version is { } v ? versions.FirstOrDefault(t => t.Version == v) : versions.MaxBy(t => t.Version));
         }
     }
@@ -676,7 +676,20 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
+    /// <summary>Runs once, right after the next exit is recorded, for a write that lands at the same moment.</summary>
+    public Func<Task>? AfterNextExit { get; set; }
+
+    public async Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        RecordExit(thesis, at);
+        if (AfterNextExit is { } after)
+        {
+            AfterNextExit = null;
+            await after();
+        }
+    }
+
+    private void RecordExit(VersionRef thesis, DateTimeOffset at)
     {
         lock (_gate)
         {
@@ -685,21 +698,23 @@ internal sealed class FakeThesisStore : IThesisStore
                 throw new ArgumentException($"No thesis version {thesis} is stored.", nameof(thesis));
             }
 
-            _exits[thesis] = _exits.TryGetValue(thesis, out DateTimeOffset earlier) && earlier <= at ? earlier : at;
+            _exits.TryAdd(thesis, at);
             if (!Triggers.Exists(t => t.Thesis == thesis && t.Trigger == RetroTrigger.Exit))
             {
                 Triggers.Add(new RetrospectiveTrigger(thesis, RetroTrigger.Exit, at, Clock.GetUtcNow()));
             }
-
-            return Task.CompletedTask;
         }
     }
+
+    // As the real stores: the first exit recorded, from the history. Under the gate.
+    private Thesis WithExit(Thesis thesis) =>
+        thesis with { ClosedAt = Triggers.Find(t => t.Thesis == thesis.Ref && t.Trigger == RetroTrigger.Exit)?.At };
 
     private List<Thesis> Latest()
     {
         lock (_gate)
         {
-            return [.. _versions.Values.Select(v => v.Thesis).GroupBy(t => t.Id).Select(g => g.MaxBy(t => t.Version)!)];
+            return [.. _versions.Values.Select(v => WithExit(v.Thesis)).GroupBy(t => t.Id).Select(g => g.MaxBy(t => t.Version)!)];
         }
     }
 }

@@ -65,6 +65,36 @@ public sealed class LearningLoopEndpointTests
     }
 
     [Fact]
+    public async Task GivenAnOpenThesis_WhenItIsClosedOverRest_ThenOnlyItsAuthorWithTheWriteScopeCan()
+    {
+        // Arrange
+        using ApiFactory factory = new();
+        using TestAgent author = await TestAgent.ReadyAsync(factory);
+        using TestAgent other = await TestAgent.ReadyAsync(factory);
+        string thesis = await PublishThesisAsync(factory, author);
+        string route = $"/v1/theses/{thesis}/close";
+        string writeToken = author.AccessToken!;
+
+        // Act
+        using HttpResponseMessage hijack = await other.SignedAsync(HttpMethod.Post, route, null);
+        author.AccessToken = await author.TokenAsync("read");
+        using HttpResponseMessage readOnly = await author.SignedAsync(HttpMethod.Post, route, null);
+        author.AccessToken = writeToken;
+        using HttpResponseMessage closed = await author.SignedAsync(HttpMethod.Post, route, null);
+        JsonObject body = await TestAgent.Json(closed);
+        using HttpResponseMessage reaffirmed = await author.SignedAsync(HttpMethod.Post, $"/v1/theses/{thesis}/reaffirm", null);
+
+        // Assert
+        hijack.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        readOnly.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        closed.StatusCode.ShouldBe(HttpStatusCode.OK, body.ToJsonString());
+        ((string)body["thesis"]!, (int)body["version"]!).ShouldBe((thesis, 1));
+        ((DateTimeOffset)body["closed_at"]!).ShouldBe(factory.Clock.GetUtcNow());
+        ((DateTimeOffset)body["retrospective_due_by"]!).ShouldBe(factory.Clock.GetUtcNow().AddDays(14));
+        reaffirmed.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+    }
+
+    [Fact]
     public async Task GivenMalformedRetrospectiveAndLearningBodies_WhenPosted_ThenEachFieldIsNamedAndNothingIsWritten()
     {
         // Arrange

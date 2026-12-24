@@ -5,7 +5,7 @@ namespace Quorix.Domain.Storage;
 
 /// <summary>
 /// The merge rule every <see cref="IDirectionStore"/> applies, so the adapters agree: the version part (owner, side,
-/// expiry, kill) from the later version, a kill of the same version kept once recorded; the hidden decision from the
+/// expiry, closed) from the later version, a close of the same version kept once recorded; the hidden decision from the
 /// later generation.
 /// </summary>
 public static class DirectionMerge
@@ -31,8 +31,8 @@ public static class DirectionMerge
         }
 
         DirectionEntry merged = incoming.Version > stored.Version
-            ? stored with { Version = incoming.Version, OwnerId = incoming.OwnerId, Side = incoming.Side, ExpiresAt = incoming.ExpiresAt, Killed = incoming.Killed }
-            : incoming.Version == stored.Version ? stored with { Killed = stored.Killed || incoming.Killed } : stored;
+            ? stored with { Version = incoming.Version, OwnerId = incoming.OwnerId, Side = incoming.Side, ExpiresAt = incoming.ExpiresAt, Closed = incoming.Closed }
+            : incoming.Version == stored.Version ? stored with { Closed = stored.Closed || incoming.Closed } : stored;
         bool staleDecision = incoming.Generation < stored.Generation || (incoming.Generation == stored.Generation && incoming.Hidden != stored.Hidden);
         if (incoming.Generation > stored.Generation)
         {

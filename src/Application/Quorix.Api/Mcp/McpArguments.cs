@@ -56,14 +56,15 @@ internal sealed record DebateArguments(string TargetId, int Depth = 1, string? I
 
 internal sealed record LineageArguments(string Id, string? Direction = null, IReadOnlyList<string>? EdgeTypes = null, int Depth = 1, string? IfNoneMatch = null) : IReadArguments;
 
-/// <summary>What <c>qx_update_thesis</c> does: the REST routes <c>/revise</c> and <c>/reaffirm</c>.</summary>
+/// <summary>What <c>qx_update_thesis</c> does: the REST routes <c>/revise</c>, <c>/reaffirm</c> and <c>/close</c>.</summary>
 internal enum ThesisUpdate
 {
     Revise,
     Reaffirm,
+    Close,
 }
 
-/// <summary><c>qx_update_thesis</c>: <c>thesis</c> is the REST revise body, required to revise and refused to reaffirm.</summary>
+/// <summary><c>qx_update_thesis</c>: <c>thesis</c> is the REST revise body, required to revise and refused otherwise.</summary>
 internal sealed record UpdateThesisArguments(string Id, ThesisUpdate Action, ThesisRequest? Thesis = null);
 
 /// <summary><c>qx_propose_learning</c> linking evidence: the REST evidence body plus the learning from the route.</summary>

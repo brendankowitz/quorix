@@ -761,6 +761,48 @@ public sealed class AzureRepairTests(AzuriteFixture fixture)
     }
 
     [Fact]
+    public async Task GivenAnExitThatStoppedAfterItsMarker_WhenItIsRecordedAgainLater_ThenItWasClosedAllAlongAndIsOwedFromTheFirstTime()
+    {
+        // Arrange: the marker lands, then the obligation fails, as when the process stops there.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        DateTimeOffset closedAt = Samples.Now.AddDays(2);
+        (TableServiceClient faulty, _) = FaultPolicy.Client(fixture.ConnectionString, fixture.Prefix + TableNames.ByAgent, () => FaultPolicy.ServiceUnavailable());
+        await Should.ThrowAsync<RequestFailedException>(() => new AzureThesisStore(new StorageTables(faulty, fixture.Prefix)).RecordExitAsync(thesis.Ref, closedAt, Ct));
+        Thesis? stopped = await storage.Theses.GetAsync(thesis.Id, null, Ct);
+
+        // Act
+        await storage.Theses.RecordExitAsync(thesis.Ref, closedAt.AddHours(1), Ct);
+
+        // Assert
+        stopped.ShouldNotBeNull().ClosedAt.ShouldBe(closedAt, "a close that stopped part way is still final");
+        (await storage.Theses.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBe(closedAt);
+        (await storage.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, closedAt, Ct)).ShouldBe(new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, closedAt));
+    }
+
+    [Fact]
+    public async Task GivenAClosedThesis_WhenItIsRead_ThenItCostsTheTwoRequestsOfAnOpenOne()
+    {
+        // Arrange
+        await using StorageHarness storage = await fixture.CreateAsync();
+        Thesis thesis = Samples.Thesis();
+        await storage.Theses.PublishAsync(thesis, Samples.Hash("t"), Ct);
+        RequestProbe probe = new();
+        AzureThesisStore probed = new(probe.Tables(fixture));
+        await probed.GetAsync(thesis.Id, null, Ct);
+        int open = probe.Requests.Count;
+        await storage.Theses.RecordExitAsync(thesis.Ref, Samples.Now.AddDays(2), Ct);
+
+        // Act
+        Thesis? closed = await probed.GetAsync(thesis.Id, null, Ct);
+
+        // Assert
+        closed.ShouldNotBeNull().ClosedAt.ShouldNotBeNull();
+        (open, probe.Requests.Count - open).ShouldBe((2, 2));
+    }
+
+    [Fact]
     public async Task GivenAKillVerdictWhoseProjectionWasLost_WhenTheVerdictIsRecordedAgain_ThenTheKillIsVisibleFromTheRepairNotFromThePublication()
     {
         // Arrange: the verdict row landed, then the process stopped before the kill was projected: the obligation row

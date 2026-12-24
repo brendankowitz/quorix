@@ -182,7 +182,7 @@ public abstract class AggregateStoreContract(IStorageFactory factory) : StorageC
         (await Storage.Directions.ApplyAsync(bear, Ct)).ShouldBe(AggregateWrite.Applied);
         (await Storage.Directions.ApplyAsync(bear, Ct)).ShouldBe(AggregateWrite.Unchanged);
         OwnerDirections both = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
-        await Storage.Directions.ApplyAsync(longBull with { Killed = true }, Ct);
+        await Storage.Directions.ApplyAsync(longBull with { Closed = true }, Ct);
         (await Storage.Directions.ApplyAsync(longBull, Ct)).ShouldBe(AggregateWrite.Unchanged);
         OwnerDirections afterKill = await Storage.Directions.GetOwnerAsync(instrument, owner, Ct);
         await Storage.Directions.ApplyAsync(bear with { Version = 2, Side = MarketSide.None }, Ct);

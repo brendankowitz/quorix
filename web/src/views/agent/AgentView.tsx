@@ -16,7 +16,7 @@ import styles from "./AgentView.module.css";
 export function recentThesisStatus(t: RecentThesis): { readonly tone: ChipTone; readonly label: string } {
   const v = t.verdicts;
   if (t.status === "open" || t.status === "closed") {
-    // A closed thesis (expired or killed) with claims still pending has no verdict yet: list the counts.
+    // A closed thesis (expired, closed by its author or killed) with claims still pending has no verdict yet: list the counts.
     const parts = [
       v.supported ? `${v.supported} supported` : null,
       v.rejected ? `${v.rejected} rejected` : null,

@@ -102,7 +102,11 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         string claimPrefix = StorageKeys.VersionRow(version.Value) + ":claim:";
-        return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal)));
+        string closedRow = StorageKeys.ClosedRow(version.Value);
+        return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal))) with
+        {
+            ClosedAt = rows.Find(r => r.RowKey == closedRow) is { } closed ? Values.Time(closed, "t") : null,
+        };
     }
 
     public async Task<VersionRef?> FindClaimVersionAsync(QxId thesisId, QxId claimId, CancellationToken cancellationToken)
@@ -233,7 +237,22 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             return;
         }
 
-        await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(at), cancellationToken);
+        // The marker comes first and is never replaced: from it on the version is closed, and its time is the one the
+        // obligation and the history take, whichever call finishes them.
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        string closedRow = StorageKeys.ClosedRow(thesis.Version);
+        TableEntity? closed = rows.Find(r => r.RowKey == closedRow);
+        if (closed is null)
+        {
+            closed = new TableEntity(partition, closedRow) { ["t"] = Values.Ticks(at) };
+            if (await _tables.Theses.TryAddAsync(closed, cancellationToken) is null)
+            {
+                closed = await _tables.Theses.GetAsync(partition, closedRow, cancellationToken)
+                    ?? throw new InvalidOperationException($"The closed marker of {thesis} exists but could not be read.");
+            }
+        }
+
+        await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(Values.Time(closed, "t")), cancellationToken);
     }
 
     public async Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken) =>
