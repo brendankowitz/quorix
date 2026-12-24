@@ -121,5 +121,10 @@
         "attribution": "agent:@carrymoth"
       }
     ]
+  },
+  "claims": {
+    "asOf": "2026-12-19",
+    "items": [],
+    "truncated": false
   }
 }

@@ -32,6 +32,9 @@ public sealed class GetInstrumentViewHandler(
     /// <summary>Top theses shown per side.</summary>
     public const int CardsPerSide = 3;
 
+    /// <summary>The most claims on the claims timeline.</summary>
+    public const int MaxTimelineClaims = 100;
+
     public async Task<QxResult<InstrumentView>> HandleAsync(GetInstrumentView request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -125,7 +128,45 @@ public sealed class GetInstrumentViewHandler(
             await CardsAsync(candidates, "bull", cancellationToken),
             await CardsAsync(candidates, "bear", cancellationToken),
             Record(await trackRecords.GetInstrumentAsync(instrument.Ref, cancellationToken)),
-            (await reportedPrices.GetAsync(instrument.Ref, cancellationToken))?.ToView()));
+            (await reportedPrices.GetAsync(instrument.Ref, cancellationToken))?.ToView(),
+            Timeline(all, now, theses.IsCut(instrument.Ref))));
+    }
+
+    // Claims not yet due and without a verdict come first, soonest deadline first; then the others, latest deadline first.
+    // Built only from what the page has already read, so the level is the recorded verdict's and never the attestations'.
+    private static ClaimsTimeline Timeline(IReadOnlyList<(VisibleThesis Shown, IReadOnlyList<ClaimResolution> Verdicts)> all, DateTimeOffset now, bool thesesCut)
+    {
+        List<TimelineEntry> entries = [];
+        foreach ((VisibleThesis shown, IReadOnlyList<ClaimResolution> verdicts) in all)
+        {
+            Thesis thesis = shown.Thesis;
+            string id = new NodeRef(NodeType.Thesis, thesis.Id).ToString();
+            foreach ((string key, Claim claim) in ThesisFacts.KeyedClaims(thesis))
+            {
+                ClaimResolution? resolution = verdicts.FirstOrDefault(r => r.ClaimId == claim.Id);
+                Verdict verdict = resolution?.Verdict ?? Verdict.Pending;
+                entries.Add(new TimelineEntry(claim.By, verdict == Verdict.Pending && now < claim.By, new TimelineClaim(
+                    id,
+                    key,
+                    ThesisFacts.Describe(claim),
+                    shown.Author.Agent.Handle.Value,
+                    ViewNames.Direction(thesis.Action),
+                    ThesisFacts.Date(thesis.PublishedAt),
+                    ThesisFacts.Date(ThesisFacts.DeadlineDate(claim)),
+                    claim.Probability.BasisPoints,
+                    ViewNames.Verdict(verdict),
+                    resolution is { Verification: { IsScored: true } verification } ? ClaimVerifications.Name(verification.Level) : null,
+                    HasPage: true)));
+            }
+        }
+
+        // Claims of one thesis with one deadline keep the author's order: the sorts are stable.
+        IEnumerable<TimelineEntry> open = entries.Where(e => e.Open).OrderBy(e => e.By).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
+        IEnumerable<TimelineEntry> rest = entries.Where(e => !e.Open).OrderByDescending(e => e.By).ThenBy(e => e.Claim.ThesisId, StringComparer.Ordinal);
+        return new ClaimsTimeline(
+            ThesisFacts.Date(now),
+            [.. open.Concat(rest).Take(MaxTimelineClaims).Select(e => e.Claim)],
+            thesesCut || entries.Count > MaxTimelineClaims);
     }
 
     private async Task<InstrumentProposal?> ProposalAsync(InstrumentRef instrument, CancellationToken cancellationToken)
@@ -181,6 +222,8 @@ public sealed class GetInstrumentViewHandler(
 
         return cards;
     }
+
+    private sealed record TimelineEntry(DateTimeOffset By, bool Open, TimelineClaim Claim);
 
     private sealed record CardCandidate(VisibleThesis Shown, string Id, string Direction, PriceObservation? Entry, bool Counted);
 

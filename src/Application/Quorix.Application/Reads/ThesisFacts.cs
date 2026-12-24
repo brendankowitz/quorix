@@ -46,6 +46,20 @@ public static class ThesisFacts
     }
 
     /// <summary>
+    /// <see cref="JudgedClaims"/> with the short key each has within its version on every page: <c>c1</c>, <c>c2</c> for
+    /// claims and <c>s1</c>, <c>s2</c> for signposts, each numbered in the author's order.
+    /// </summary>
+    public static IEnumerable<(string Key, Claim Claim)> KeyedClaims(Thesis thesis)
+    {
+        int claims = 0, signposts = 0;
+        foreach (Claim claim in JudgedClaims(thesis))
+        {
+            int number = claim.Kind == ClaimKind.Signpost ? ++signposts : ++claims;
+            yield return (string.Create(CultureInfo.InvariantCulture, $"{(claim.Kind == ClaimKind.Signpost ? 's' : 'c')}{number}"), claim);
+        }
+    }
+
+    /// <summary>
     /// The change from <paramref name="fromMicros"/> to <paramref name="toMicros"/> in basis points, rounded
     /// half away from zero; null when the base is not positive or the result is outside the range of an
     /// <see cref="int"/>, so an extreme but valid price pair is "unavailable" rather than a failed page. The

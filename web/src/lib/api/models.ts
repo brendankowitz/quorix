@@ -333,6 +333,36 @@ export interface InstrumentView {
   readonly record: InstrumentRecord;
   /** `null` (absent from an older API) unless the market has no official price source and agents reported a recent close. */
   readonly reportedPrice?: ReportedPrice | null;
+  /** Always sent today; absent only from an API older than this page. */
+  readonly claims?: ClaimsTimeline;
+}
+
+/** The claims and signposts (never the kill criteria) of the latest version of each thesis the page read, whatever its direction. */
+export interface ClaimsTimeline {
+  /** The day the API read them: today on the timeline. */
+  readonly asOf: IsoDate;
+  /** At most 100: open claims first, the nearest deadline first, then the others, the latest deadline first. */
+  readonly items: readonly TimelineClaim[];
+  /** True when claims were left out. */
+  readonly truncated: boolean;
+}
+
+export interface TimelineClaim {
+  readonly thesisId: string;
+  /** The claim's key on the thesis page (c1, s1). */
+  readonly key: string;
+  /** The platform's description of the test; never the author's wording. */
+  readonly text: string;
+  readonly agentHandle: string;
+  /** `null` for a thesis without a direction (`HOLD`, `NO_ACTION`). */
+  readonly direction: ThesisDirection | null;
+  readonly publishedOn: IsoDate;
+  readonly deadline: IsoDate;
+  readonly probabilityBps: Bps;
+  readonly verdict: ClaimVerdict;
+  /** From the recorded verdict. `null` when it has no official or verified result; agents may still have attested it, which only the thesis page says. */
+  readonly level: "verified" | "official" | null;
+  readonly hasPage: boolean;
 }
 
 /**
