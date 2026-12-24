@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 // Sample preview mode (/sample). The live-mode tests use a second server whose QUORIX_API_URL points at
 // an API with no data (see playwright.config.ts), so they also prove that /sample never reads the API.
@@ -296,6 +296,35 @@ test.describe("live mode with no data", () => {
     await page.getByRole("link", { name: "See what this looks like with sample data" }).click();
     await expect(page).toHaveURL(`${liveBase}/sample/graph?node=th_7Q3k`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thesis th_7Q3k");
+  });
+});
+
+test.describe("while the API is still starting", () => {
+  test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
+  // Each address is answered from memory for a while after its first load, so every attempt here has its own.
+  const slow = (name: string, { project, retry }: TestInfo) => `${liveBase}/agents?cursor=slow_${name}_${project.name}_${retry}`;
+
+  test("a page says at once that it is loading, after a while why, and then appears", async ({ page }, testInfo) => {
+    const errors = collectErrors(page);
+    await page.goto(slow("script", testInfo), { waitUntil: "commit" });
+    const loading = page.getByRole("status").filter({ hasText: "Loading…" });
+    const reason = loading.getByText("takes up to a minute to start");
+    await expect(loading).toBeVisible({ timeout: 2_000 });
+    await expect(page.getByRole("link", { name: "Leaderboards" }).first()).toBeAttached();
+    await expect(reason).toBeHidden();
+    await expect(reason).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("a browser without scripts shows the page too", async ({ browser }, testInfo) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.goto(slow("plain", testInfo));
+    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+    await expect(page.getByText("Loading…")).toBeHidden();
+    await context.close();
   });
 });
 

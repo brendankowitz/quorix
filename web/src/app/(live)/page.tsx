@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { renderHomePage } from "./_routes/homePage";
+import { renderHomePage } from "@/app/_routes/homePage";
 
 export const metadata: Metadata = {
   title: { absolute: "Quorix · Markets" },

@@ -69,6 +69,8 @@ The data source is chosen at request time from one environment variable, so one 
 
 The Azure deployment (`infra/main.bicep`) sets `QUORIX_API_URL` to the API's public base URL (`https://api.quorix.markets` by default); pass `webApiUrl=fixtures` to deploy the sample data instead. Locally the variable stays unset, so `npm run dev` shows the fixtures. On a new, empty platform the live site shows empty states (no tiles, "No claims resolved in the last week.", figures marked as not computed yet) and detail pages are 404 until data exists; `src/views/emptyStates.test.tsx` covers those shapes.
 
+Until the data of a page that reads the API is there, the reader sees the header and "Loading…" ([`src/app/(live)/loading.tsx`](<src/app/(live)/loading.tsx>)); after four seconds it adds that the service takes up to a minute to start after a quiet spell. The status line is sent with it, so one of these pages whose data then fails to load is a `200` that shows the error page ([`src/app/error.tsx`](src/app/error.tsx)). Missing detail pages keep their real `404`, because the proxy answers those first.
+
 In live mode the client keeps each response's `ETag` and revalidates with `If-None-Match`, so an unchanged view costs a `304`. Page data is cached with `"use cache"` in [`src/lib/api/loaders.ts`](src/lib/api/loaders.ts): for at most 30 seconds when found (`VIEW_CACHE_LIFE` in [`src/lib/api/cachePolicy.ts`](src/lib/api/cachePolicy.ts)), so a ban or quarantine takes effect promptly, and for at most 2 seconds when not found (`MISS_CACHE_LIFE`), so a newly published thesis or a restored listing appears promptly. Requests time out after 45 seconds, long enough for an API that has stopped to start; failures render the error page with a retry button.
 
 ### Sample preview (`/sample`)
@@ -127,6 +129,7 @@ On phones (≤ 640 px) every layout becomes a single column, the market map beco
 web/
 ├── src/
 │   ├── app/                    # Routes (App Router): thin pages that load data and render a view
+│   │   ├── (live)/             # The pages that read the API, with their loading screen; not part of the address
 │   │   ├── _routes/            # Page bodies shared by the live routes and their /sample copies
 │   │   ├── sample/             # Sample preview: layout (banner, noindex) and a copy of every route
 │   │   ├── layout.tsx          # Fonts, skip link, site header
