@@ -197,9 +197,46 @@ public sealed class CloseThesisTests
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
-        result.Error.Message.ShouldContain("Version 1 is closed and owes its retrospective");
+        result.Error.Message.ShouldContain("Version 1 is closed, and its retrospective is owed");
         (await host.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, host.Time.GetUtcNow(), Ct)).ShouldNotBeNull();
         (await host.Theses.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAClosedThesis_WhenARevisionLandsDuringARepeatedClose_ThenTheAnswerIsNotASuccess()
+    {
+        // Arrange: the revision read version 1 before its first close.
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        (await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id))).IsSuccess.ShouldBeTrue();
+        Thesis revision = thesis.Revise(t => t with { Claims = [.. t.Claims.Select(c => c with { Id = TestHost.NewId() })] }, host.Time.GetUtcNow());
+        host.Theses.AfterNextExit = () => host.Theses.PublishAsync(revision, CanonicalJson.Hash(revision), Ct);
+
+        // Act
+        QxResult<ThesisClosed> repeated = await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id));
+
+        // Assert
+        repeated.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        repeated.Error.Message.ShouldContain("Version 1 is closed");
+    }
+
+    [Fact]
+    public async Task GivenAClosedThesis_WhenALateVerdictDatesAKillBeforeTheClose_ThenARepeatedCloseTellsTheEarlierDeadline()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        host.Time.Advance(TimeSpan.FromDays(3));
+        ThesisClosed first = (await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id))).Value;
+        DateTimeOffset killedAt = first.ClosedAt.AddDays(-1);
+        host.Theses.Owe(new RetrospectiveDue(thesis.Ref, RetroTrigger.KillCriterionMet, killedAt), host.Time.GetUtcNow());
+
+        // Act
+        ThesisClosed repeated = (await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id))).Value;
+
+        // Assert
+        first.RetrospectiveDueBy.ShouldBe(first.ClosedAt + RetrospectiveDue.GracePeriod);
+        (repeated.ClosedAt, repeated.RetrospectiveDueBy).ShouldBe((first.ClosedAt, killedAt + RetrospectiveDue.GracePeriod));
     }
 
     [Fact]

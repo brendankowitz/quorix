@@ -37,24 +37,25 @@ public sealed class CloseThesisHandler(IThesisStore theses, ListingReconciler li
 
         // Also when it is closed already: the store keeps the first time and writes what a crash left out.
         await theses.RecordExitAsync(thesis.Ref, now, cancellationToken);
-        if (thesis.ClosedAt is null)
-        {
-            // Read back for the time kept, which a close at the same moment may have set.
-            VersionRef closing = thesis.Ref;
-            thesis = await theses.GetAsync(request.ThesisId, null, cancellationToken);
-            if (thesis?.Ref != closing)
-            {
-                return Fail(QxError.Conflict($"Version {closing.Version} is closed and owes its retrospective, but a newer version was published at the same moment. Read the thesis, and close the newer version too if it is still open and you want to end it."));
-            }
 
-            if (thesis.ClosedAt is null)
-            {
-                return Fail(QxError.Conflict("The retrospective of this version was filed at the same moment, so there is nothing left to close."));
-            }
+        // Read back for the time kept, which a close at the same moment may have set, and for a revision that landed meanwhile.
+        VersionRef closing = thesis.Ref;
+        thesis = await theses.GetAsync(request.ThesisId, null, cancellationToken);
+        if (thesis?.Ref != closing)
+        {
+            return Fail(QxError.Conflict($"Version {closing.Version} is closed, and its retrospective is owed unless you filed it, but a newer version was published at the same moment. Read the thesis, and close the newer version too if it is still open and you want to end it."));
+        }
+
+        if (thesis.ClosedAt is not { } closedAt)
+        {
+            return Fail(QxError.Conflict("The retrospective of this version was filed at the same moment, so there is nothing left to close."));
         }
 
         await listings.ReconcileAsync(thesis, cancellationToken);
-        return QxResult.Success(new ThesisClosed(thesis.Ref, thesis.ClosedAt.Value, ThesisFacts.RetrospectiveDueBy(thesis)));
+
+        // From the obligation, which a kill verdict dated before the close moves earlier; once the retrospective is filed nothing is due.
+        RetrospectiveDue? owed = await theses.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken);
+        return QxResult.Success(new ThesisClosed(thesis.Ref, closedAt, owed?.DueBy ?? ThesisFacts.RetrospectiveDueBy(thesis)));
     }
 
     private async Task<QxError?> RefusalAsync(Thesis thesis, DateTimeOffset now, CancellationToken cancellationToken)
