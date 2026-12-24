@@ -94,6 +94,12 @@ public sealed class AbuseMiddleware(RequestDelegate next, NetworkSanctionCache s
         {
             autoThrottle.RecordFailure(agent.Agent.Id);
         }
+        else if (status == StatusCodes.Status400BadRequest && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
+        {
+            // A public read with a malformed filter or cursor. The website reads for all its visitors from one address,
+            // so counting these would let one visitor's bad links slow the site for everyone. The read has used up one
+            // request of the network's rate limit, and passing that limit does count.
+        }
         else
         {
             autoThrottle.RecordFailure(address);

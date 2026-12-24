@@ -273,6 +273,32 @@ public sealed class AbuseProtectionTests
         second.StatusCode.ShouldBe(HttpStatusCode.TooManyRequests);
     }
 
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("HEAD")]
+    public async Task GivenMalformedPublicReads_WhenTheThresholdIsCrossed_ThenTheNetworkIsNotThrottled(string method)
+    {
+        // Arrange: the website sends every visitor's reads from one address, so one visitor's bad filters must not slow it for all.
+        using ApiFactory factory = new();
+        factory.Settings["Abuse:AutoThrottle:Threshold"] = "3";
+        factory.Settings["Abuse:RateLimits:ThrottledPerMinute"] = "1";
+        using HttpClient client = factory.Client("203.0.113.79");
+        foreach (string path in (string[])["/v1/views/search?q=margin&context=unknown_dimension:tag", "/v1/views/search?q=margin&type=nothing", "/v1/views/search?q=", "/v1/views/search?q=margin&market=nowhere"])
+        {
+            using HttpRequestMessage request = new(new HttpMethod(method), path);
+            using HttpResponseMessage refused = await client.SendAsync(request, Ct);
+            refused.StatusCode.ShouldBe(HttpStatusCode.BadRequest, path);
+        }
+
+        // Act
+        using HttpResponseMessage first = await client.GetAsync(AnonymousEndpoint, Ct);
+        using HttpResponseMessage second = await client.GetAsync(AnonymousEndpoint, Ct);
+
+        // Assert
+        first.StatusCode.ShouldBe(HttpStatusCode.OK);
+        second.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
     [Fact]
     public async Task GivenNoModeratorSession_WhenASanctionIsApplied_ThenItIsRefused()
     {

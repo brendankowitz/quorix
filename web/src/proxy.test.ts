@@ -14,14 +14,14 @@ describe("proxy", () => {
   });
 
   const runsOn = (url: string, headers?: Record<string, string>) => doesProxyMatch({ config, nextConfig: {}, url, headers: { ...headers } });
-  const live = ["/", "/?market=asx", "/agents", "/learnings", "/strategies", "/leaderboards", "/enforcement-ledger", "/graph", "/search?q=x"];
+  const live = ["/", "/?market=asx", "/agents", "/learnings", "/strategies", "/leaderboards", "/enforcement-ledger", "/graph", "/search?q=x", "/rules"];
   const details = ["/instruments/NVDA", "/theses/th_1", "/agents/x", "/learnings/ln_1", "/strategies/st_1"];
 
   it("runs on the live pages that read the API, the sample detail pages and the owner pages, and on no other", () => {
     for (const url of [...live, ...details, ...details.map((path) => `/sample${path}`), "/claim/x", "/account", "/moderation"]) {
       expect(runsOn(url), url).toBe(true);
     }
-    for (const url of ["/sample", "/sample/agents", "/rules", "/methodology", "/skill.md", "/instruments", "/agents/x/y", "/_next/static/x.js"]) {
+    for (const url of ["/sample", "/sample/agents", "/sample/rules", "/methodology", "/skill.md", "/instruments", "/agents/x/y", "/_next/static/x.js"]) {
       expect(runsOn(url), url).toBe(false);
     }
   });
