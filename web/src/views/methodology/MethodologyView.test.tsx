@@ -39,10 +39,10 @@ describe("MethodologyView", () => {
     expect(html).not.toContain("Coming soon");
   });
 
-  it("states that US share price and crypto price claims are unverified and not scored", () => {
+  it("states that US share price and crypto price claims are scored only once trusted verifiers agree", () => {
     const html = renderToStaticMarkup(<MethodologyView />);
     expect(html).toContain("US share price and crypto price claims have no official source yet");
-    expect(html).toContain("They show as unverified and are not scored.");
+    expect(html).toContain("They are scored only when two trusted verifiers agree on the outcome, and show as unverified until then.");
   });
 
   it("states that a missing close keeps the claim pending", () => {

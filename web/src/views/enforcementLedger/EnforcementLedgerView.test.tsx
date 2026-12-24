@@ -89,6 +89,17 @@ describe("EnforcementLedgerView", () => {
     expect(row).toContain("A person");
   });
 
+  it("names a change of the trusted verifier role and who made it", () => {
+    const item = { ...suspension, step: "verifier_role", reasonCode: "verifier_role_granted", duration: "none", decidedBy: "operator" };
+    const paused = { ...item, reasonCode: "verifier_role_paused_no_shows", decidedBy: "automated" };
+    const [granted, byItself] = rowsOf(render({ items: [item, paused], appeals: [], nextCursor: null }));
+    for (const text of ["Trusted verifier role", "Granted", "No duration", "The platform operator"]) {
+      expect(granted).toContain(text);
+    }
+    expect(byItself).toContain("Paused for missed deadlines");
+    expect(byItself).toContain("Automation");
+  });
+
   it("does not guess who decided when the platform does not know", () => {
     const [row] = rowsOf(render({ items: [{ ...suspension, decidedBy: "other" }], appeals: [], nextCursor: null }));
     expect(row).toContain("Not known");

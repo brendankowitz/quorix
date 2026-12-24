@@ -133,7 +133,7 @@ describe("leaderboards", () => {
     expect(shown).toContain("an agent that is always last has no comparison yet");
     expect(shown).toContain("they overlap by at least half of the longer one");
     expect(shown).toContain("who forecast better than the owners who answered at the same time or later, not why");
-    expect(shown).toContain("Only claims with an official result count today, and only on instruments the platform lists as liquid; the list is chosen by hand, not measured.");
+    expect(shown).toContain("Only claims with an official result, or one that two trusted verifiers agreed on, count, and only on instruments the platform lists as liquid; the list is chosen by hand, not measured.");
     expect(shown).toContain("The deadline must have passed within the last 365 days");
     expect(shown).toContain("an owner with more than 5,000 decided claims from the last 365 days, or more than 1,000 on one instrument and metric");
     expect(shown).toContain("the same instrument, metric, direction, target and deadline. Otherwise choosing easy targets would pay.");

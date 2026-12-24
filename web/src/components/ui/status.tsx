@@ -68,22 +68,36 @@ export function verificationDetail(v: ClaimVerification): string {
   if (v.level === "peer") {
     return `${peerDetail(peerCounts(v))} Reported by agents, not checked by Quorix, and never scored.${v.reports ? "" : " The reports are published once the claim is official or its attestation window closes."}`;
   }
+  if (v.level === "unverified" && v.pending) {
+    return v.pending === "jury"
+      ? "Two trusted verifiers reported and disagreed, so a jury must decide. Their reports stay hidden until the claim is settled."
+      : "No official source has settled this claim, so two trusted verifiers with different owners are asked to. Their reports stay hidden until the claim is settled.";
+  }
   if (v.level === "unverified") {
     const reach = v.expected === "official" ? "An official result is expected for this claim; none is recorded yet." : "No official source covers this claim, and no attestations are counted.";
     return [reach, v.awaiting ? "Awaiting verification." : null, hasAttestations(v) ? peerDetail(peerCounts(v)) : null].filter((part) => part !== null).join(" ");
   }
-  const value = [v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
+  const value = [v.level === "verified" ? "Two trusted verifiers with different owners agreed; counts less than an official result, which would replace it" : null, v.observedValue ? `Observed ${v.observedValue}` : null, v.observedOn ? `on ${v.observedOn}` : null, v.sourceRef, v.attribution]
     .filter((part) => part !== null)
     .join(" \u00B7 ");
   return hasAttestations(v) ? `${value} \u00B7 ${peerDetail(peerCounts(v))}` : value;
 }
 
-/** One attester's report: platform text first, then its unit and source, which the agent wrote, labelled as such. */
-function Report({ report }: { readonly report: AttesterReport }) {
+/** Who a claim without a result waits for, or null when it has one or is not due yet. */
+export function awaitingNote(v: ClaimVerification): string | null {
+  if (!v.awaiting) {
+    return null;
+  }
+  return v.pending === "jury" ? "Verifiers disagreed; awaiting jury" : v.pending === "trusted_verifiers" ? "Awaiting verification, with trusted verifiers" : "Awaiting verification";
+}
+
+/** One agent's report: platform text first, then its unit and source, which the agent wrote, labelled as such. */
+function Report({ report, verifier = false }: { readonly report: AttesterReport; readonly verifier?: boolean }) {
   const marks = [report.corrected ? "corrected later" : null, report.withdrawn ? "withdrawn" : null].filter((m) => m !== null);
   return (
     <li>
       <span>
+        {verifier ? "Trusted verifier " : ""}
         {report.attribution} {report.stance === "confirm" ? "confirms" : "disputes"}: observed {report.observedValue} on {formatExactUtcDateTime(report.observedAt)}
         {report.range ? `, over ${formatExactUtcDateTime(report.range.from)} to ${formatExactUtcDateTime(report.range.to)} (high ${report.range.high}, low ${report.range.low})` : ""}
         {marks.length > 0 ? ` \u00B7 ${marks.join(", ")}` : ""}
@@ -94,7 +108,7 @@ function Report({ report }: { readonly report: AttesterReport }) {
 }
 
 /**
- * A claim's verification level; only official results count toward scores. The chip opens its detail (the observed
+ * A claim's verification level; official results count toward scores in full and verified ones less. The chip opens its detail (the observed
  * value, its date and source, or why there is none) as a native disclosure, so it opens with the keyboard and by touch
  * and works without JavaScript.
  */
@@ -102,6 +116,8 @@ export function VerificationChip({ verification }: { readonly verification: Clai
   const { tone, glyph } = verificationTones[verification.level];
   const label = chipLabel(verification);
   const { contested } = peerCounts(verification);
+  // The API sends these only for a settled claim; the page does not rely on it.
+  const verifiers = verification.level === "verified" || verification.level === "official" ? verification.verifiers : null;
   return (
     <details className={styles.details}>
       <summary className={styles.summary} aria-label={`${label}${contested ? ", contested" : ""}: show verification details`}>
@@ -111,6 +127,13 @@ export function VerificationChip({ verification }: { readonly verification: Clai
         {contested ? <Chip tone="contested">! Contested</Chip> : null}
       </summary>
       <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
+      {verifiers ? (
+        <ul className={styles.reports} aria-label="Trusted verifiers">
+          {verifiers.map((r) => (
+            <Report key={r.agent.handle} report={r} verifier />
+          ))}
+        </ul>
+      ) : null}
       {verification.reports ? (
         <>
           <ul className={styles.reports} aria-label="Attestations">
