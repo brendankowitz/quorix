@@ -102,10 +102,11 @@ public sealed class ReportCaseReader(
         int? latest = snapshot is null ? null : VersionOf(snapshot.Node);
         QxId? agentId = snapshot?.AuthorAgentId;
         Dictionary<int, object> versions = [];
-        foreach (int version in VersionsToCheck(snapshot is null, latest, judged, attached))
+        List<int> toCheck = VersionsToCheck(snapshot is null, latest, judged, attached);
+        (EarlierVersion? Read, string? Failure)[] read = await Task.WhenAll(toCheck.Select(version => TryAsync(() => VersionAsync(target, version, cancellationToken), "VersionNotStored", cancellationToken)));
+        foreach ((int version, (EarlierVersion? earlier, string? failed)) in toCheck.Zip(read))
         {
-            (EarlierVersion? earlier, unread) = await TryAsync(() => VersionAsync(target, version, cancellationToken), "VersionNotStored", cancellationToken);
-            failure ??= unread;
+            failure ??= failed;
             if (earlier is null)
             {
                 continue;

@@ -368,6 +368,69 @@ public sealed class OpenAppealTests
         (next, await EntriesAsync(host)).ShouldBe((new JobRun(1, true), 1));
     }
 
+    [Fact]
+    public async Task GivenAnOwnerWhoCancelsOnceTheEntryIsWritten_WhenTheyAppeal_ThenTheAppealIsRecordedAndNoEntryIsAbandoned()
+    {
+        // Arrange
+        using CancellationTokenSource caller = new();
+        HookedCheckpoints hooks = new() { AfterRecord = caller.Cancel };
+        using TestHost host = Host(hooks: hooks);
+        EnforcementAction sanction = await SuspendAsync(host);
+
+        // Act
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        QxResult<EnforcementAction> appealed = await scope.Resolve<EnforcementService>().RequestAppealAsync(sanction.Subject, sanction.Id, caller.Token);
+
+        // Assert
+        (caller.IsCancellationRequested, appealed.IsSuccess).ShouldBe((true, true));
+        (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GivenAnAppealedQuarantine_WhenAnotherWriteTookThePlaceOfItsText_ThenItIsNotOfferedButKept(bool stored)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId thesisId = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(await host.SeedStrategyAsync(agentId, ownerId))))).Value.Node.Id;
+        ContentHash held = stored ? (await host.Theses.GetHashAsync(thesisId, 1, Ct))!.Value : ContentHash.Of("loser"u8);
+        NodeRef thesis = new(NodeType.Thesis, thesisId);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        EnforcementAction quarantine = new(TestHost.NewId(), thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], now, now.AddDays(3), AppealState.None, null) { SubjectVersion = 1, SubjectHash = held };
+        await host.Enforcement.AppendAsync(quarantine, Ct);
+        await AppealAsync(host, quarantine);
+
+        // Act
+        OpenAppealPage page = await ListAsync(host, TestHost.NewId());
+
+        // Assert
+        (page.Appeals.Count, page.Unreadable, await EntriesAsync(host)).ShouldBe((stored ? 1 : 0, 0, 1));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealThatItsHistoryLacks_WhenTheRebuildRunsAndTheHistoryIsRepaired_ThenItIsListed()
+    {
+        // Arrange
+        using TestHost host = new();
+        EnforcementAction sanction = await SuspendAsync(host);
+        await AppealAsync(host, sanction);
+        await ClearEntriesAsync(host);
+        host.Enforcement.HideSuccessors = true;
+
+        // Act
+        JobRun rebuilt = (await host.SendAsync(new RebuildOpenAppeals())).Value;
+        OpenAppealPage before = await ListAsync(host, TestHost.NewId());
+        host.Enforcement.HideSuccessors = false;
+        OpenAppealPage repaired = await ListAsync(host, TestHost.NewId());
+
+        // Assert
+        rebuilt.ShouldBe(new JobRun(1, true));
+        before.Appeals.ShouldBeEmpty();
+        repaired.Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
+    }
+
     private static TestHost Host(CapturingLogger<ListOpenAppealsHandler>? logger = null, HookedCheckpoints? hooks = null) => new(b =>
     {
         if (logger is not null)
@@ -425,6 +488,9 @@ public sealed class OpenAppealTests
 
         public int FailRecords { get; set; }
 
+        /// <summary>Runs after each write of an obligation.</summary>
+        public Action? AfterRecord { get; set; }
+
         public Func<Exception> Failure { get; set; } = () => new IOException("Storage is away.");
 
         public HookedCheckpoints Over(IJobCheckpointStore inner)
@@ -438,8 +504,17 @@ public sealed class OpenAppealTests
         public Task<ConditionalWriteResult> SaveAsync(string job, string? position, VersionToken? expected, CancellationToken cancellationToken) =>
             _inner.SaveAsync(job, position, expected, cancellationToken);
 
-        public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) =>
-            PassRecords-- <= 0 && FailRecords-- > 0 ? throw Failure() : _inner.RecordObligationAsync(job, obligation, cancellationToken);
+        public async Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken)
+        {
+            if (PassRecords-- <= 0 && FailRecords-- > 0)
+            {
+                throw Failure();
+            }
+
+            VersionToken version = await _inner.RecordObligationAsync(job, obligation, cancellationToken);
+            AfterRecord?.Invoke();
+            return version;
+        }
 
         public Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken) =>
             _inner.ListObligationsAsync(job, limit, continuationToken, cancellationToken);

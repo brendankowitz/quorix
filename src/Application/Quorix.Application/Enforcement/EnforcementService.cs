@@ -338,9 +338,10 @@ public sealed class EnforcementService(
         // A concurrent request for the same appeal wins the same way; anything else that superseded the
         // sanction first (a decision, a withdrawal) means it changed under us.
         // Listed for the moderators first, under the ID the appeal is then recorded with, so no appeal is recorded unlisted.
+        // From here on the caller cannot cancel: each abandoned attempt would leave an entry that points at nothing.
         QxId appealId = ids.NewId();
-        VersionToken listed = await openAppeals.AddAsync(subject, appealId, cancellationToken);
-        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, cancellationToken);
+        VersionToken listed = await openAppeals.AddAsync(subject, appealId, CancellationToken.None);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, CancellationToken.None);
         if (!superseded.IsSuccess)
         {
             return superseded;
@@ -352,10 +353,10 @@ public sealed class EnforcementService(
             if (recorded.Appeal == AppealState.Requested)
             {
                 // An earlier request reserved the appeal, and this one recorded it if that one had stopped before.
-                await openAppeals.AddAsync(subject, recorded.Id, cancellationToken);
+                await openAppeals.AddAsync(subject, recorded.Id, CancellationToken.None);
             }
 
-            await openAppeals.RemoveUnusedAsync(appealId, listed, cancellationToken);
+            await openAppeals.RemoveUnusedAsync(appealId, listed, CancellationToken.None);
         }
 
         return recorded.Appeal == AppealState.Requested

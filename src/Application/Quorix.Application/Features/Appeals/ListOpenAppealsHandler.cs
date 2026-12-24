@@ -28,6 +28,7 @@ public sealed partial class ListOpenAppealsHandler(
     IEnforcementStore store,
     ReportCaseReader cases,
     ReadVisibility visibility,
+    ContentAuthors authors,
     CursorProtector cursors,
     ILogger<ListOpenAppealsHandler> logger) : IRequestHandler<ListOpenAppeals, QxResult<OpenAppealPage>>
 {
@@ -112,10 +113,18 @@ public sealed partial class ListOpenAppealsHandler(
 
             visibility.Remember(subject, history);
             EnforcementAction original = ContentQuarantineLinks.Original(history, appealId)!;
-            (CaseAccess access, string? failure) = await cases.AccessAsync(moderatorId, subject, ContentQuarantineLinks.HeldWrite(original, appeal).Version, cancellationToken);
-            return access == CaseAccess.Readable
-                ? (new OpenAppealView(original.Id, appeal, appealId.Timestamp, appeal.ReviewerIds.Contains(moderatorId)), null)
-                : (null, failure);
+            (int? version, ContentHash? hash) = ContentQuarantineLinks.HeldWrite(original, appeal);
+            (CaseAccess access, string? failure) = await cases.AccessAsync(moderatorId, subject, version, cancellationToken);
+            if (access != CaseAccess.Readable)
+            {
+                return (null, failure);
+            }
+
+            // Neither read nor decided while the quarantined write is not stored: it is still on its way, or it lost and the
+            // quarantine is about to be withdrawn.
+            return appeal.Step == SanctionStep.ContentQuarantine && !await authors.IsStoredAsync(subject, version, hash, cancellationToken)
+                ? (null, null)
+                : (new OpenAppealView(original.Id, appeal, appealId.Timestamp, appeal.ReviewerIds.Contains(moderatorId)), null);
         }
         catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))
         {

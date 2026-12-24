@@ -509,6 +509,21 @@ test("a moderator reads the open appeals, chooses one and decides it, and text s
   expect(sent).toEqual([{ subject: "cr_038N0SP93GCA2", action_id: "ea_3", overturn: false }]);
 });
 
+test("an appeal filed while the page is open shows when the list is read again", async ({ page }) => {
+  await playBack(page, [], () => ({ status: 200, body: {} }));
+  let filed = false;
+  await page.route(`${api}/v1/moderation/appeals`, (route) => json(route, 200, { appeals: filed ? [openAppeal("ea_1", "th_1")] : [], next_cursor: null, unreadable: 0 }));
+  await page.goto(`${site}/moderation`);
+  const list = page.locator("[data-open-appeals]");
+
+  await expect(list.getByText("No appeal is waiting.")).toBeVisible();
+  filed = true;
+  await list.getByRole("button", { name: "Read the appeals again" }).click();
+
+  await expect(list.locator('[data-open-appeal="ea_1"]')).toBeVisible();
+  await expect(list.getByText("No appeal is waiting.")).toHaveCount(0);
+});
+
 test("a failed read of the open appeals does not say that none is waiting, and a refused one shows who is signed in", async ({ page }) => {
   await playBack(page, [], () => ({ status: 200, body: {} }));
   let answered = 0;

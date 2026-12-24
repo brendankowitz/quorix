@@ -127,13 +127,13 @@ export function OpenAppeals({
           </button>
         </p>
       )}
-      {unread && !busy ? (
+      {appeals === null ? null : (
         <p>
-          <button type="button" className={styles.link} onClick={() => void read(null)}>
+          <button type="button" className={styles.link} disabled={busy} onClick={() => void read(null)}>
             Read the appeals again
           </button>
         </p>
-      ) : null}
+      )}
     </section>
   );
 }

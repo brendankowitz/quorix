@@ -73,13 +73,14 @@ public sealed partial class RebuildOpenAppealsHandler(
         return QxResult.Success(new JobRun(listed, token is null));
     }
 
-    // One whose history does not read is listed too: the list checks it at every read, tells moderators that it exists and
+    // One that its history lacks, or whose history does not read, is listed too: the list checks it at every read, tells moderators that it exists and
     // shows it once it is repaired. Skipped here, it would never be listed.
     private async Task<bool> MayBeOpenAsync(EnforcementAction action, CancellationToken cancellationToken)
     {
         try
         {
-            return OpenAppeals.IsOpen(await EnforcementHistory.ReadAllAsync(enforcement, action.Subject, cancellationToken), action);
+            IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, action.Subject, cancellationToken);
+            return history.Any(a => a.Id == action.Id) ? OpenAppeals.IsOpen(history, action) : !history.Any(a => a.Supersedes == action.Id);
         }
         catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
         {
