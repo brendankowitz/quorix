@@ -56,6 +56,7 @@ describe("fixture links", () => {
       <StrategyView key="st_moth" strategy={(await api.getStrategy("st_moth"))!} />,
     ];
     // A graph links to the author of every neighbour.
+    // The two nodes without neighbours, ln_2043 and st_moth, are linked to from their own pages above.
     for (const id of sampleGraphIds) {
       pages.push(<GraphView key={`graph-${id}`} view={(await api.getGraph(id))!} basePath="/graph" />);
     }
