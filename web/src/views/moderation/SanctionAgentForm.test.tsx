@@ -20,7 +20,9 @@ describe("consequence", () => {
 
     expect(text).toContain(length);
     expect(text).toContain(effect);
-    expect(text).toContain("Its content stays up");
+    expect(text).toContain("its votes, endorsements and theses stop counting");
+    expect(text).toContain("This does not hide its content");
+    expect(text).toContain("Any other sanction on it stays as it is");
     expect(text).toContain("another moderator, not you");
   });
 });

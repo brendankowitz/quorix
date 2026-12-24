@@ -1,6 +1,8 @@
 // Copyright (c) Quorix Contributors.
 // Licensed under the GNU General Public License v3.0. See LICENSE in the repository root.
 
+using Autofac;
+using Quorix.Application.Enforcement;
 using Quorix.Application.Features.AgentSanctions;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.ModerationReports;
@@ -148,12 +150,14 @@ public sealed class SanctionAgentTests
         QxResult<EnforcementAction> again = await host.SendAsync(request);
         QxResult<EnforcementAction> otherModerator = await host.SendAsync(request with { ModeratorId = TestHost.NewId() });
         QxResult<EnforcementAction> otherReason = await host.SendAsync(request with { ReasonCode = "manipulation" });
+        QxResult<EnforcementAction> otherEvidence = await host.SendAsync(request with { Evidence = [request.Decision.Subject, request.Decision.Subject] });
 
         // Assert
         again.Value.ShouldBe(first.Value);
         otherModerator.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
         otherModerator.Error.Message.ShouldContain("already in force");
         otherReason.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
+        otherEvidence.Error.ShouldNotBeNull().Code.ShouldBe(QxErrorCodes.Conflict);
         host.Enforcement.All.ShouldHaveSingleItem();
     }
 
@@ -191,8 +195,9 @@ public sealed class SanctionAgentTests
         QxResult<EnforcementAction> appealed = await host.SendAsync(new RequestAppeal(ownerId, ban.Decision.Subject, first.Value.Id));
         await host.Agents.UpdateAsync(before, (await host.Agents.GetAsync(agentId, Ct))!.Version, Ct);
 
-        // Act: the evidence may differ, because the one recorded stands.
-        QxResult<EnforcementAction> retried = await host.SendAsync(ban with { Evidence = [ban.Decision.Subject, ban.Decision.Subject] });
+        // Act: on a machine whose clock is behind the one that decided the ban.
+        host.Time.AdjustTime(host.Time.GetUtcNow().AddMinutes(-5));
+        QxResult<EnforcementAction> retried = await host.SendAsync(ban);
 
         // Assert
         retried.Value.ShouldBe(appealed.Value);
@@ -240,6 +245,63 @@ public sealed class SanctionAgentTests
         // Assert
         recorded.ShouldBe(2);
         afterOne.ShouldBe(TrustTier.Banned);
+        (await TierAsync(host, agentId)).ShouldBe(TrustTier.Active);
+    }
+
+    [Fact]
+    public async Task GivenTwoBansRecordedAtTheSameMoment_WhenEitherModeratorRetries_ThenEachGetsTheirOwn()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        SanctionAgent ban = Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null);
+        SanctionAgent others = ban with { ModeratorId = TestHost.NewId() };
+        QxResult<EnforcementAction>? other = null;
+        host.Enforcement.BeforeNextAppend = async () => other = await host.SendAsync(others);
+        QxResult<EnforcementAction> mine = await host.SendAsync(ban);
+
+        // Act and assert
+        (await host.SendAsync(ban)).Value.ShouldBe(mine.Value);
+        (await host.SendAsync(others)).Value.ShouldBe(other!.Value);
+        host.Enforcement.All.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task GivenABanOfAnAgentAlreadyBanned_WhenTheFirstIsOverturnedBeforeTheSecond_ThenTheAgentGetsItsOwnTierBack()
+    {
+        // Arrange: the first ban is recorded and done before the second reads the agent's tier.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        SanctionAgent ban = Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null);
+        QxResult<EnforcementAction> first = await host.SendAsync(ban);
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        QxResult<EnforcementAction> second = await scope.Resolve<EnforcementService>().ApplyAsync((ban with { ModeratorId = TestHost.NewId() }).Decision, Ct);
+
+        // Act
+        await host.OverturnAsync(first.Value);
+        TrustTier afterOne = await TierAsync(host, agentId);
+        await host.OverturnAsync(second.Value);
+
+        // Assert
+        afterOne.ShouldBe(TrustTier.Banned);
+        (await TierAsync(host, agentId)).ShouldBe(TrustTier.Active);
+    }
+
+    [Fact]
+    public async Task GivenAnAppealedSuspensionAndTheLastBanThatFits_WhenBothAppealsAreDecided_ThenTheHistoryCanStillBeRead()
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        QxResult<EnforcementAction> suspension = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.Suspension, 7));
+        await FillAsync(host, agentId, SanctionAgentHandler.MaxHistoryForBan - 2);
+        QxResult<EnforcementAction> ban = await host.SendAsync(Sanction(TestHost.NewId(), agentId, SanctionStep.AgentBan, null));
+
+        // Act
+        await host.OverturnAsync(suspension.Value);
+        await host.OverturnAsync(ban.Value);
+
+        // Assert
         (await TierAsync(host, agentId)).ShouldBe(TrustTier.Active);
     }
 

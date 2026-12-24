@@ -20,6 +20,8 @@ namespace Quorix.Application.Features.AgentSanctions;
 /// click, a retry after a failure) gets the recorded sanction, and a ban's effects are finished if they were not.
 /// Known limit: two calls that both read the history before either has recorded its sanction both record one. Each is
 /// a complete sanction with its own reviewer and its own appeal, so nothing is lost; the agent is free when both ended.
+/// A storage fault between the two writes of a new sanction leaves one that is not in the agent's history: it is never in
+/// force and no list shows it, and the retry applies a sanction of its own.
 /// </remarks>
 public sealed class SanctionAgentHandler(
     IAgentStore agents,
@@ -28,8 +30,8 @@ public sealed class SanctionAgentHandler(
     EnforcementService enforcement,
     TimeProvider timeProvider) : IRequestHandler<SanctionAgent, QxResult<EnforcementAction>>
 {
-    /// <summary>A ban is refused from this many actions: the ban, its appeal and the decision must still fit in a history that can be read.</summary>
-    public const int MaxHistoryForBan = EnforcementHistory.MaxActions - 2;
+    /// <summary>A ban is refused from this many actions: it, its appeal and decision, and those of the sanctions before it must still fit in a history that can be read.</summary>
+    public const int MaxHistoryForBan = EnforcementHistory.MaxActions - 50;
 
     public async Task<QxResult<EnforcementAction>> HandleAsync(SanctionAgent request, CancellationToken cancellationToken)
     {
@@ -46,7 +48,8 @@ public sealed class SanctionAgentHandler(
 
         SanctionDecision decision = request.Decision;
         IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(decision.Subject, cancellationToken);
-        if (StandingPolicy.InForceOfRecord(history, timeProvider.GetUtcNow()).FirstOrDefault(a => a.Step == request.Step) is { } inForce)
+        EnforcementAction[] inForce = [.. StandingPolicy.InForceOfRecord(history, timeProvider.GetUtcNow()).Where(a => a.Step == request.Step)];
+        if (inForce.Length > 0)
         {
             return await RepeatAsync(decision, history, inForce, cancellationToken);
         }
@@ -73,23 +76,27 @@ public sealed class SanctionAgentHandler(
             : await enforcement.ApplyAsync(decision, cancellationToken);
     }
 
-    private async Task<QxResult<EnforcementAction>> RepeatAsync(SanctionDecision decision, IReadOnlyList<EnforcementAction> history, EnforcementAction inForce, CancellationToken cancellationToken)
+    private async Task<QxResult<EnforcementAction>> RepeatAsync(SanctionDecision decision, IReadOnlyList<EnforcementAction> history, EnforcementAction[] inForce, CancellationToken cancellationToken)
     {
-        // An appeal supersedes the action it is about; what was decided is on the original.
-        EnforcementAction recorded = ContentQuarantineLinks.Original(history, inForce.Id)!;
-        bool same = recorded.ReviewerIds.SequenceEqual(decision.ReviewerIds)
-            && string.Equals(recorded.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
-            && recorded.EndsAt - recorded.StartsAt == decision.Duration;
-        if (!same)
+        // More than one only after two calls at the same moment. An appeal supersedes the action it is about; what was
+        // decided is on the original.
+        foreach (EnforcementAction current in inForce)
         {
-            return QxResult.Failure<EnforcementAction>(QxError.Conflict(
-                "A sanction of this kind is already in force on this agent, so no other was added. Wait until it ends, or choose a stronger step."));
+            EnforcementAction recorded = ContentQuarantineLinks.Original(history, current.Id)!;
+            if (recorded.ReviewerIds.SequenceEqual(decision.ReviewerIds)
+                && string.Equals(recorded.ReasonCode, decision.ReasonCode, StringComparison.Ordinal)
+                && recorded.Evidence.SequenceEqual(decision.Evidence)
+                && recorded.EndsAt - recorded.StartsAt == decision.Duration)
+            {
+                QxResult<EnforcementAction> resumed = await enforcement.ApplyAsync(
+                    decision,
+                    new FixedSanction(recorded.Id, recorded.StartsAt, recorded.RulesVersion!),
+                    cancellationToken);
+                return resumed.IsSuccess ? QxResult.Success(current) : resumed;
+            }
         }
 
-        QxResult<EnforcementAction> resumed = await enforcement.ApplyAsync(
-            decision with { Evidence = recorded.Evidence },
-            new FixedSanction(recorded.Id, recorded.StartsAt, recorded.RulesVersion!),
-            cancellationToken);
-        return resumed.IsSuccess ? QxResult.Success(inForce) : resumed;
+        return QxResult.Failure<EnforcementAction>(QxError.Conflict(
+            "A sanction of this kind is already in force on this agent, so no other was added. Wait until it ends, or choose a stronger step."));
     }
 }

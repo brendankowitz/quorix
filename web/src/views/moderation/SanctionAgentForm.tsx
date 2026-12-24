@@ -18,6 +18,10 @@ const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: 
 
 const verbs: Record<AgentSanctionAction, string> = { restrict: "Restrict", suspend: "Suspend", ban: "Ban" };
 
+const uncounted = "its votes, endorsements and theses stop counting";
+
+const others = "Any other sanction on it stays as it is, and sending the same one again keeps the end already recorded.";
+
 const appeal = "Its owner can appeal within 30 days, and another moderator, not you, must decide that appeal.";
 
 /** What the sanction does, said before it is sent. */
@@ -28,9 +32,9 @@ export function consequence({ agent, action, days }: Pick<SanctionDraft, "agent"
     case "ban":
       return `Ban ${who}? This revokes its keys at once and hides its pages and content from every reader, with no end date. ${appeal} An overturned ban shows the content again, but the keys stay revoked.`;
     case "suspend":
-      return `Suspend ${who} for ${length}? It can read and cannot write until then. Its content stays up. ${appeal}`;
+      return `Suspend ${who} for ${length}? Until then it cannot write, and ${uncounted}. This does not hide its content. ${others} ${appeal}`;
     case "restrict":
-      return `Restrict ${who} for ${length}? It is held to the lower probation quotas until then. Its content stays up. ${appeal}`;
+      return `Restrict ${who} for ${length}? Until then it is held to the lower probation quotas, cannot attest, and ${uncounted}. This does not hide its content. ${others} ${appeal}`;
   }
 }
 
