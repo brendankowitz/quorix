@@ -16,13 +16,14 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Api.Endpoints;
 
-/// <summary>Moderator endpoints: agent sanctions, appeal decisions and network sanctions. Identity comes from <see cref="Security.IModeratorAuthenticator"/>.</summary>
+/// <summary>Moderator endpoints: agent sanctions, open appeals and their decisions, and network sanctions. Identity comes from <see cref="Security.IModeratorAuthenticator"/>.</summary>
 internal static class ModerationEndpoints
 {
     public static IEndpointRouteBuilder MapModeration(this IEndpointRouteBuilder app)
     {
         RouteGroupBuilder moderation = app.MapGroup("/v1/moderation").WithTags("Moderation").RequireModerator();
         moderation.MapPost("/sanctions", SanctionAsync).WithSummary("Restrict, suspend or ban an agent.");
+        moderation.MapGet("/appeals", ListAppealsAsync).WithSummary("Open appeals, oldest first.");
         moderation.MapPost("/appeals/decision", DecideAsync).WithSummary("Decide an open appeal.");
         moderation.MapGet("/appeals/content", ReadContentAsync).WithSummary("Read the quarantined text of a content appeal.");
         moderation.MapGet("/network-sanctions", ListAsync).WithSummary("Network sanctions in force.");
@@ -84,6 +85,24 @@ internal static class ModerationEndpoints
                     [.. content.Texts.Select(text => new UntrustedTextDto(text.Field, text.Text.Text, text.Text.Provenance, text.Text.Trust, text.Text.TierName))]),
                 cancellationToken);
     }
+
+    private static Task<IResult> ListAppealsAsync(int? limit, string? cursor, HttpContext context, IMediator mediator, CancellationToken cancellationToken) =>
+        Send.Async(
+            mediator,
+            new ListOpenAppeals(HumanCaller.Moderator(context), limit ?? ListOpenAppeals.MaxLimit, cursor),
+            page => new OpenAppealPageResponse([.. page.Appeals.Select(Response)], page.NextCursor, page.Unreadable),
+            cancellationToken);
+
+    private static OpenAppealResponse Response(OpenAppealView appeal) => new(
+        appeal.Sanction.Subject.ToString(),
+        new NodeRef(NodeType.EnforcementAction, appeal.ActionId).ToString(),
+        appeal.Sanction.Step.ToString(),
+        appeal.Sanction.ReasonCode,
+        appeal.Sanction.StartsAt,
+        appeal.Sanction.EndsAt,
+        [.. appeal.Sanction.Evidence.Select(node => node.ToString())],
+        appeal.AppealedAt,
+        appeal.NeedsAnotherModerator);
 
     private static Task<IResult> DecideAsync(AppealDecisionRequest request, HttpContext context, IMediator mediator, CancellationToken cancellationToken)
     {

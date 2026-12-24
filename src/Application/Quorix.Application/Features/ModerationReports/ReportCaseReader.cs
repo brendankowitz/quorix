@@ -102,10 +102,11 @@ public sealed class ReportCaseReader(
         int? latest = snapshot is null ? null : VersionOf(snapshot.Node);
         QxId? agentId = snapshot?.AuthorAgentId;
         Dictionary<int, object> versions = [];
-        foreach (int version in VersionsToCheck(snapshot is null, latest, judged, attached))
+        List<int> toCheck = VersionsToCheck(snapshot is null, latest, judged, attached);
+        (EarlierVersion? Read, string? Failure)[] read = await Task.WhenAll(toCheck.Select(version => TryAsync(() => VersionAsync(target, version, cancellationToken), "VersionNotStored", cancellationToken)));
+        foreach ((int version, (EarlierVersion? earlier, string? failed)) in toCheck.Zip(read))
         {
-            (EarlierVersion? earlier, unread) = await TryAsync(() => VersionAsync(target, version, cancellationToken), "VersionNotStored", cancellationToken);
-            failure ??= unread;
+            failure ??= failed;
             if (earlier is null)
             {
                 continue;
@@ -152,6 +153,22 @@ public sealed class ReportCaseReader(
         {
             return CaseReading.Unreadable(exception.GetType().Name);
         }
+    }
+
+    /// <summary>
+    /// The same rule for the subject of a sanction, which can also be an owner: that is the moderator's own case when it is
+    /// their account. <paramref name="judged"/> is the version the sanction is about.
+    /// </summary>
+    /// <returns>What the moderator may do and, for <see cref="CaseAccess.Unreadable"/>, what failed.</returns>
+    public async Task<(CaseAccess Access, string? Failure)> AccessAsync(QxId moderatorId, NodeRef subject, int? judged, CancellationToken cancellationToken)
+    {
+        if (subject.Type == NodeType.Owner)
+        {
+            return (subject.Id == moderatorId ? CaseAccess.Own : CaseAccess.Readable, null);
+        }
+
+        CaseReading read = await ReadAsync(moderatorId, subject, open: null, judged, cancellationToken);
+        return (read.Access, read.Failure);
     }
 
     /// <summary>The version of a thesis or strategy; null for a node that has none.</summary>

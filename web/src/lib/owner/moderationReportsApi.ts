@@ -80,10 +80,32 @@ export interface ReportCasePage {
   readonly unreadable?: number;
 }
 
+/** An appeal that waits for a decision. */
+export interface OpenAppeal {
+  readonly subject: string;
+  /** The sanction as it was applied; send it with `subject` to read the quarantined text or to decide. */
+  readonly action_id: string;
+  readonly step: string;
+  readonly reason_code: string;
+  readonly starts_at: string;
+  readonly ends_at: string | null;
+  readonly evidence: readonly string[];
+  readonly appealed_at: string;
+  /** True when this moderator took part in the sanction, so cannot decide. */
+  readonly needs_another_moderator: boolean;
+}
+
+export interface OpenAppealPage {
+  readonly appeals: readonly OpenAppeal[];
+  readonly next_cursor: string | null;
+  /** Appeals of this page shown to no moderator because their record cannot be read. */
+  readonly unreadable: number;
+}
+
 export type ModerationReportsApi = ReturnType<typeof createModerationReportsApi>;
 
 /**
- * The moderation queue's two calls, sent with the owner session cookie the API holds. Refusals are thrown as
+ * The moderation queue's two calls and the list of open appeals, sent with the owner session cookie the API holds. Refusals are thrown as
  * {@link OwnerApiError}, as the owner client's are.
  *
  * @param origin the API's public origin, without a trailing slash
@@ -116,6 +138,11 @@ export function createModerationReportsApi(origin: string, fetchImpl: typeof fet
     /** One page of open cases; pass the previous page's `next_cursor` for the next. */
     cases(cursor: string | null = null): Promise<ReportCasePage> {
       return call<ReportCasePage>("GET", `/v1/moderation/reports${cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`}`);
+    },
+
+    /** One page of open appeals, oldest first; pass the previous page's `next_cursor` for the next. */
+    appeals(cursor: string | null = null): Promise<OpenAppealPage> {
+      return call<OpenAppealPage>("GET", `/v1/moderation/appeals${cursor === null ? "" : `?cursor=${encodeURIComponent(cursor)}`}`);
     },
 
     /** Records the decision, or returns the one already recorded when it is the same. */

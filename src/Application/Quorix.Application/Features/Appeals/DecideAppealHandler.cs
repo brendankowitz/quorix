@@ -8,7 +8,6 @@ using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -29,24 +28,18 @@ public sealed class DecideAppealHandler(ReportCaseReader cases, ReadVisibility v
         IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(store, request.Subject, cancellationToken);
 
         // A moderator is an owner account, and may have agents: nobody decides an appeal in their own case.
-        bool own = request.Subject.Type == NodeType.Owner && request.Subject.Id == request.ReviewerId;
-        if (request.Subject.Type != NodeType.Owner)
+        visibility.Remember(request.Subject, history);
+        int? judged = history.FirstOrDefault(a => a.Id == request.ActionId)?.SubjectVersion;
+        (CaseAccess access, string? failure) = await cases.AccessAsync(request.ReviewerId, request.Subject, judged, cancellationToken);
+        if (access == CaseAccess.Unreadable)
         {
-            visibility.Remember(request.Subject, history);
-            int? judged = history.FirstOrDefault(a => a.Id == request.ActionId)?.SubjectVersion;
-            CaseReading read = await cases.ReadAsync(request.ReviewerId, request.Subject, open: null, judged, cancellationToken);
-            if (read.Access == CaseAccess.Unreadable)
-            {
-                // Whose case it is cannot be told, so it may be the moderator's own.
-                return QxResult.Failure<EnforcementAction>(read.Failure is "NodeNotStored" or "AuthorNotStored"
-                    ? ContentAuthors.NotStored()
-                    : QxError.Conflict("The record this appeal is about cannot be read, so it cannot be decided until it is repaired."));
-            }
-
-            own = read.Access == CaseAccess.Own;
+            // Whose case it is cannot be told, so it may be the moderator's own.
+            return QxResult.Failure<EnforcementAction>(failure is "NodeNotStored" or "AuthorNotStored"
+                ? ContentAuthors.NotStored()
+                : QxError.Conflict("The record this appeal is about cannot be read, so it cannot be decided until it is repaired."));
         }
 
-        return own
+        return access == CaseAccess.Own
             ? QxResult.Failure<EnforcementAction>(QxError.Forbidden("A moderator cannot decide an appeal about themselves, one of their own agents or content filed under their account."))
             : await enforcement.DecideAppealAsync(request.Subject, history, request.ActionId, request.ReviewerId, request.Overturn, cancellationToken);
     }

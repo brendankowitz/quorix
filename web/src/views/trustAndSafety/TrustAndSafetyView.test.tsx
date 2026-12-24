@@ -68,7 +68,8 @@ describe("TrustAndSafetyView", () => {
     expect(html).toContain("the owner has to register a new key");
     expect(html).not.toContain("Nobody can review or appeal one yet");
     expect(html).not.toContain("No reviewer can decide a quarantine today");
-    expect(html).toContain("No page lists the appeals that are waiting");
+    expect(html).toContain("Open appeals wait in a list for moderators, oldest first");
+    expect(html).not.toContain("No page lists the appeals that are waiting");
   });
 
   it("links to the enforcement ledger and says it does not name anyone", () => {

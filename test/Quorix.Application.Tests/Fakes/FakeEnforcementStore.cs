@@ -112,6 +112,7 @@ internal sealed class FakeEnforcementStore : IEnforcementStore
     public Task<SuccessorAppend> AppendSuccessorAsync(EnforcementAction successor, CancellationToken cancellationToken)
     {
         QxId superseded = successor.Supersedes ?? throw new ArgumentException("A successor must supersede an action.", nameof(successor));
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_gate)
         {
             if (!_successors.TryGetValue(superseded, out EnforcementAction? winner))

@@ -35,6 +35,7 @@ public sealed class EnforcementService(
     IThesisStore theses,
     IStrategyStore strategies,
     ContentAuthors authors,
+    OpenAppeals openAppeals,
     EnforcementLister lister,
     IQxIdGenerator ids,
     RulesOptions rules,
@@ -44,6 +45,9 @@ public sealed class EnforcementService(
 {
     /// <summary>Conditional-update attempts before giving up on a side effect.</summary>
     public const int MaxUpdateAttempts = 5;
+
+    /// <summary>How long recording an appeal may take once it has begun, whatever its caller does.</summary>
+    public static readonly TimeSpan AppealCompletionLimit = TimeSpan.FromSeconds(10);
 
     /// <summary>Applies a sanction after checking it against <see cref="SanctionPolicy"/>.</summary>
     public Task<QxResult<EnforcementAction>> ApplyAsync(SanctionDecision decision, CancellationToken cancellationToken) =>
@@ -320,6 +324,12 @@ public sealed class EnforcementService(
 
         if (current.Appeal != AppealState.None)
         {
+            if (current.Appeal == AppealState.Requested)
+            {
+                // The request that recorded it can have stopped before it was listed (below).
+                await openAppeals.AddAsync(subject, current.Id, cancellationToken);
+            }
+
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction has already been appealed."));
         }
 
@@ -328,15 +338,44 @@ public sealed class EnforcementService(
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("The 30-day appeal window for this sanction has closed."));
         }
 
-        // A concurrent request for the same appeal wins the same way; anything else that superseded the
-        // sanction first (a decision, a withdrawal) means it changed under us.
-        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken);
+        // Once begun it is finished whether or not the caller waits: each abandoned attempt would leave an entry in the
+        // moderators' list that points at nothing. A storage that hangs must not hold the request either.
+        using CancellationTokenSource finishing = new(AppealCompletionLimit, timeProvider);
+        try
+        {
+            return await RecordAppealAsync(current, finishing.Token);
+        }
+        catch (OperationCanceledException exception) when (finishing.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The appeal was not recorded within {AppealCompletionLimit}; send it again.", exception);
+        }
+    }
+
+    // A concurrent request for the same appeal wins the same way; anything else that superseded the sanction first (a
+    // decision, a withdrawal) means it changed under us.
+    private async Task<QxResult<EnforcementAction>> RecordAppealAsync(EnforcementAction current, CancellationToken cancellationToken)
+    {
+        // Listed for the moderators first, under the ID the appeal is then recorded with, so no appeal is recorded unlisted.
+        QxId appealId = ids.NewId();
+        VersionToken listed = await openAppeals.AddAsync(current.Subject, appealId, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, cancellationToken);
         if (!superseded.IsSuccess)
         {
             return superseded;
         }
 
         EnforcementAction recorded = superseded.Value;
+        if (recorded.Id != appealId)
+        {
+            if (recorded.Appeal == AppealState.Requested)
+            {
+                // An earlier request reserved the appeal, and this one recorded it if that one had stopped before.
+                await openAppeals.AddAsync(current.Subject, recorded.Id, cancellationToken);
+            }
+
+            await openAppeals.RemoveUnusedAsync(appealId, listed, cancellationToken);
+        }
+
         return recorded.Appeal == AppealState.Requested
             ? QxResult.Success(recorded)
             : QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
@@ -486,14 +525,15 @@ public sealed class EnforcementService(
     // registers a new key, because the old one may be what was abused.
     private async Task CompleteDecisionAsync(EnforcementAction decided, CancellationToken cancellationToken)
     {
-        if (decided.Appeal != AppealState.Overturned)
+        if (decided.Appeal == AppealState.Overturned)
         {
-            return;
+            VisibilityMark? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, decided.Id, cancellationToken);
+            await RestoreTiersAsync(decided, cancellationToken);
+            await QueueVisibilityAsync(mark, cancellationToken);
         }
 
-        VisibilityMark? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, decided.Id, cancellationToken);
-        await RestoreTiersAsync(decided, cancellationToken);
-        await QueueVisibilityAsync(mark, cancellationToken);
+        // A decision supersedes the appeal it decides.
+        await openAppeals.SettleAsync(decided.Subject, decided.Supersedes!.Value, cancellationToken);
     }
 
     /// <summary>

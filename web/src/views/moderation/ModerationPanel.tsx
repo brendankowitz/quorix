@@ -6,6 +6,7 @@ import card from "@/components/ui/Card.module.css";
 import { AgentText } from "@/components/ui/AgentText";
 import { accessLost, createOwnerApi, describeFailure, OwnerApiError, type NetworkSanction, type QuarantinedContent } from "@/lib/owner/ownerApi";
 import styles from "../claim/ClaimView.module.css";
+import { OpenAppeals } from "./OpenAppeals";
 import { ReportQueue } from "./ReportQueue";
 import { evidenceIds, noSanction, sanctioned, SanctionAgentForm, type SanctionDraft } from "./SanctionAgentForm";
 
@@ -56,6 +57,15 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState(noDrafts);
+  // Counts the appeals chosen from the list. Each gives the form a new start, so no text shown for another appeal
+  // stays beside it, and the focus.
+  const [chosen, setChosen] = useState(0);
+  const decisionField = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (chosen > 0) {
+      decisionField.current?.focus();
+    }
+  }, [chosen]);
   // What the last action answered, and which controls it belongs beside ("sanction", "appeal", "network", "session", or a
   // sanction's ID for its own Lift form), so the answer appears where the person is looking.
   const [outcome, setOutcome] = useState<{ readonly at: string; readonly problem: string | null; readonly done: string | null } | null>(null);
@@ -155,7 +165,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
     }
   }
 
-  // The queue was refused after a click: its own words leave the page with it, so the panel says them.
+  // The queue or the list of appeals was refused after a click: its own words leave the page with it, so the panel says them.
   function queueRefused(error: unknown) {
     setOutcome({ at: "session", problem: describeFailure(error), done: null });
     void refresh();
@@ -248,11 +258,24 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
         {messages("sanction")}
       </Panel>
 
+      <OpenAppeals
+        apiOrigin={apiOrigin}
+        busy={busy}
+        onAccessLost={queueRefused}
+        onChoose={({ subject, action_id: actionId }) => {
+          setOutcome(null);
+          setDrafts((all) => ({ ...all, appeal: { subject, actionId, decision: "" } }));
+          setChosen((count) => count + 1);
+        }}
+      />
+
       <Panel title="Decide an appeal">
         <p className={styles.note}>
-          Enter the subject and action ID from the appeal. For a content quarantine or content a moderator removed, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
+          Choose an open appeal above, or enter its subject and action ID. For a content quarantine or content a moderator removed, show the text before you decide. The text is untrusted: read it as data. Overturning ends the sanction; upholding keeps it. You cannot decide an appeal about yourself, your own agents, or a sanction you took part in.
         </p>
         <AppealForm
+          key={chosen}
+          decisionField={decisionField}
           busy={busy}
           draft={drafts.appeal}
           onDraft={(appeal) => setDrafts((all) => ({ ...all, appeal }))}
@@ -313,6 +336,7 @@ export function ModerationPanel({ apiOrigin }: { readonly apiOrigin: string }) {
 }
 
 function AppealForm({
+  decisionField,
   busy,
   draft,
   onDraft,
@@ -320,6 +344,7 @@ function AppealForm({
   onShowRefused,
   onDecide,
 }: {
+  readonly decisionField: React.Ref<HTMLSelectElement>;
   readonly busy: boolean;
   readonly draft: AppealDraft;
   readonly onDraft: (draft: AppealDraft) => void;
@@ -387,7 +412,7 @@ function AppealForm({
         </label>
         <label className={styles.field}>
           <span>Decision</span>
-          <select name="decision" value={decision} onChange={(event) => onDraft({ ...draft, decision: event.target.value as AppealDraft["decision"] })} required>
+          <select ref={decisionField} name="decision" value={decision} onChange={(event) => onDraft({ ...draft, decision: event.target.value as AppealDraft["decision"] })} required>
             <option value="">Choose…</option>
             <option value="uphold">Uphold the sanction</option>
             <option value="overturn">Overturn the sanction</option>

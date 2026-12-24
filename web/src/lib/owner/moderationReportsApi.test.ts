@@ -27,6 +27,20 @@ describe("createModerationReportsApi", () => {
     expect(fetchImpl.mock.calls[0]![0]).toBe(`${origin}/v1/moderation/reports?cursor=a%2Bb%2Fc%3D`);
   });
 
+  it("reads the open appeals, first page and next", async () => {
+    const { fetchImpl, api } = fake(200, { appeals: [], next_cursor: "a+b", unreadable: 1 });
+
+    const page = await api.appeals();
+    fetchImpl.mockResolvedValue(new Response("{}", { status: 200 }));
+    await api.appeals(page.next_cursor);
+
+    expect(page.unreadable).toBe(1);
+    expect(fetchImpl.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["GET", `${origin}/v1/moderation/appeals`],
+      ["GET", `${origin}/v1/moderation/appeals?cursor=a%2Bb`],
+    ]);
+  });
+
   it("sends a removal with its case and reason code", async () => {
     const { fetchImpl, api } = fake(200, { case_id: "c1", target: "th_1", action: "remove", reason_code: "spam", decided_at: "2026-01-01T00:00:00Z", notice_id: "ea_1", removal_id: "ea_2" });
 

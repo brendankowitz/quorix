@@ -61,6 +61,11 @@ async function mockApi(page: Page, handler: (route: Route, url: URL) => Promise<
       await answer(route, 200, { cases: [], next_cursor: null });
       return;
     }
+    // It lists the open appeals as well; here the references are typed (moderation-queue.spec.ts chooses from the list).
+    if (url.pathname === "/v1/moderation/appeals") {
+      await answer(route, 200, { appeals: [], next_cursor: null, unreadable: 0 });
+      return;
+    }
     if (!(await handler(route, url))) {
       await answer(route, 404, { code: "not_found", detail: "No mock for this call." });
     }

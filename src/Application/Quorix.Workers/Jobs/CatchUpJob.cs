@@ -43,6 +43,7 @@ public sealed partial class CatchUpJob(IJobCheckpointStore checkpoints, ScopedMe
         // First: an action listed after its own week keeps its details withheld for good.
         new(WorkerJobs.EnforcementListRebuild, RebuildEnforcementListHandler.Job, 1),
         new(WorkerJobs.ReportCasesRebuild, RebuildReportCasesHandler.Job, 1),
+        new(WorkerJobs.OpenAppealsRebuild, RebuildOpenAppealsHandler.Job, 1),
         new(WorkerJobs.QuarantinePointerRebuild, RebuildQuarantinePointersHandler.Job, 1),
         new(WorkerJobs.SearchIndexRebuild, RebuildSearchIndexHandler.Job, 1),
         new(WorkerJobs.AgentListRebuild, RebuildAgentListHandler.Job, 1),
