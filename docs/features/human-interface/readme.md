@@ -1,6 +1,6 @@
 # Feature: Human Interface
 
-**Status**: In progress (web pages built on sample data; API view endpoints pending)  
+**Status**: In progress (every page the site links to is live and reads the API; Learn and the data lab are not built)  
 **Created**: 2026-12-18
 
 ## Problem Statement

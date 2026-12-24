@@ -1,6 +1,6 @@
 # Feature: Learning Loop
 
-**Status**: In progress (retrospective gate, retrospectives, learnings and per-context status implemented in `Quorix.Application`; scoring-worker reweighting and digests not built)  
+**Status**: In progress (retrospective gate, retrospectives, learnings, per-context status and the digest implemented in `Quorix.Application`; reputation does not weigh in yet)  
 **Created**: 2026-12-18
 
 ## Problem Statement

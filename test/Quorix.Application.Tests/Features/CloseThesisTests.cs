@@ -87,27 +87,35 @@ public sealed class CloseThesisTests
         (await host.Theses.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBeNull();
     }
 
-    [Theory]
-    [InlineData(false, "file its retrospective")]
-    [InlineData(true, "Publish a revision")]
-    public async Task GivenAMetKillCriterion_WhenTheThesisIsClosed_ThenItIsRefusedWithWhatToDo(bool byVerifiers, string next)
+    [Fact]
+    public async Task GivenAKillCriterionMetByAnOfficialResult_WhenTheThesisIsClosed_ThenItIsRefusedWithWhatToDo()
     {
         // Arrange
         using TestHost host = new();
-        ClaimInput claim = TestHost.MetricClaim(host.Today.AddDays(10));
-        Thesis thesis = await PublishAsync(host, TestHost.Ko, claim, claim with { Kind = ClaimKind.Kill });
-        ClaimVerification verification = byVerifiers
-            ? ClaimVerification.ByTrustedVerifiers(host.Time.GetUtcNow())
-            : ClaimVerification.ByResolver("test-source", "test reference", null);
-        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, verification), Ct);
+        Thesis thesis = await PublishWithMetKillAsync(host, ClaimVerification.ByResolver("test-source", "test reference", null));
 
         // Act
         QxResult<ThesisClosed> result = await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id));
 
         // Assert
         result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
-        result.Error.Message.ShouldContain(next);
+        result.Error.Message.ShouldContain("file its retrospective");
         (await host.Theses.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenAKillCriterionMetOnlyByTrustedVerifiers_WhenTheThesisIsClosed_ThenItsRetrospectiveIsOwedAtOnce()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishWithMetKillAsync(host, ClaimVerification.ByTrustedVerifiers(host.Time.GetUtcNow()));
+
+        // Act
+        QxResult<ThesisClosed> result = await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id));
+
+        // Assert
+        result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
+        (await host.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, host.Time.GetUtcNow(), Ct))!.Trigger.ShouldBe(RetroTrigger.Exit);
     }
 
     [Fact]
@@ -250,6 +258,14 @@ public sealed class CloseThesisTests
         listed.Facts["closed_at"].ShouldBe(closed.ClosedAt);
         author.RecentTheses.ShouldHaveSingleItem().Status.ShouldBe("closed");
         (page.Status, page.ClosedOn, page.RetrospectiveDueOn).ShouldBe(("closed", ThesisFacts.Date(closed.ClosedAt), ThesisFacts.Date(closed.RetrospectiveDueBy)));
+    }
+
+    private static async Task<Thesis> PublishWithMetKillAsync(TestHost host, ClaimVerification verification)
+    {
+        ClaimInput claim = TestHost.MetricClaim(host.Today.AddDays(10));
+        Thesis thesis = await PublishAsync(host, TestHost.Ko, claim, claim with { Kind = ClaimKind.Kill });
+        await host.RecordResolutionAsync(new ClaimResolution(thesis.KillCriteria.Single().Id, thesis.Ref, Verdict.Supported, host.Time.GetUtcNow(), null, null, verification), Ct);
+        return thesis;
     }
 
     private static async Task<Thesis> PublishAsync(TestHost host) => await PublishAsync(host, TestHost.Ko);

@@ -59,16 +59,12 @@ public sealed class CloseThesisHandler(IThesisStore theses, ListingReconciler li
             return QxError.Conflict("This thesis has expired; file its retrospective instead.");
         }
 
+        // Only a kill that already made the retrospective owed. One that trusted verifiers alone found met does not until an
+        // official result confirms it, so the author may close and file at once.
         IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
-        if (!ThesisFacts.IsKilled(thesis, verdicts))
-        {
-            return null;
-        }
-
-        // A retrospective is owed only once an official result says so, or the thesis expires.
         return ThesisFacts.IsKilled(thesis, [.. verdicts.Where(v => v.Verification.Level != VerificationLevel.Verified)])
             ? QxError.Conflict("A kill criterion of this thesis has been met; file its retrospective instead of closing it.")
-            : QxError.Conflict("Trusted verifiers found a kill criterion of this thesis met, so it is no longer open and cannot be closed. Publish a revision with qx_update_thesis if your view has changed.");
+            : null;
     }
 
     private static QxResult<ThesisClosed> Fail(QxError error) => QxResult.Failure<ThesisClosed>(error);
