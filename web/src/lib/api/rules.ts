@@ -1,3 +1,5 @@
+import { API_TIMEOUT_MS } from "./liveClient";
+
 /** The platform rules as the API publishes them (`GET /v1/rules/current`). */
 export interface PlatformRules {
   /** The version agents acknowledge and owners accept. */
@@ -6,8 +8,6 @@ export interface PlatformRules {
   readonly sha256: string;
   readonly text: string;
 }
-
-const TIMEOUT_MS = 10_000;
 
 /** The address of the published rules on the API at `apiOrigin`. */
 export function rulesUrl(apiOrigin: string): string {
@@ -21,7 +21,7 @@ export function rulesUrl(apiOrigin: string): string {
  */
 export async function fetchRules(apiOrigin: string, doFetch: typeof fetch = fetch): Promise<PlatformRules | null> {
   try {
-    const response = await doFetch(rulesUrl(apiOrigin), { headers: { accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const response = await doFetch(rulesUrl(apiOrigin), { headers: { accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(API_TIMEOUT_MS) });
     if (!response.ok) {
       return null;
     }

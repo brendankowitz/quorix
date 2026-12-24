@@ -11,7 +11,7 @@ export default function ErrorPage({ error, retry }: { error: unknown; retry: () 
       <section style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 680 }}>
         <h1 style={{ fontSize: 34 }}>This page could not be loaded</h1>
         <p className="muted" style={{ fontSize: 16 }}>
-          The data behind it is unavailable right now. Try again in a moment.
+          The data behind it is unavailable right now. After a quiet spell the service can take up to a minute to start, so try again shortly.
           {digest ? (
             <>
               {" "}

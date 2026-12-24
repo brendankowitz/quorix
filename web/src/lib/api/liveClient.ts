@@ -19,7 +19,12 @@ interface CachedBody {
   readonly body: unknown;
 }
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+/**
+ * How long the website waits for an answer. The API stops when nobody uses it, and its first answer after that took
+ * 29 seconds when measured, so a shorter wait shows the first visitor an error. A cache fill while Next.js prerenders fails
+ * on its own after 54 seconds, so the wait stays below that.
+ */
+export const API_TIMEOUT_MS = 45_000;
 const DEFAULT_MAX_CACHED_BODIES = 500;
 
 /**
@@ -36,7 +41,7 @@ const DEFAULT_MAX_CACHED_BODIES = 500;
 export function createLiveClient(options: LiveClientOptions): QuorixApi {
   const baseUrl = normaliseBaseUrl(options.baseUrl);
   const doFetch = options.fetch ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? API_TIMEOUT_MS;
   const maxCachedBodies = options.maxCachedBodies ?? DEFAULT_MAX_CACHED_BODIES;
   const bodies = new Map<string, CachedBody>();
 

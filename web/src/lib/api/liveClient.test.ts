@@ -197,4 +197,14 @@ describe("live client", () => {
     await createLiveClient({ baseUrl: "https://api.example.test", fetch, timeoutMs: 50 }).getThesis("t");
     expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
+
+  it("waits longer than the API takes to start after a quiet spell", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await createLiveClient({ baseUrl: "https://api.example.test", fetch: mockFetch(json({})) }).getThesis("t");
+      expect(timeout.mock.calls[0]?.[0]).toBeGreaterThan(30_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
 });
