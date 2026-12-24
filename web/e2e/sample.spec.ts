@@ -196,6 +196,22 @@ test("the graph has no page-level horizontal scroll at 360 px", async ({ page })
   }
 });
 
+test("the claims timeline opens a thesis, lists every claim and does not scroll sideways at 360 px", async ({ page, isMobile }) => {
+  const errors = collectErrors(page);
+  if (isMobile) {
+    await page.setViewportSize({ width: 360, height: 800 });
+  }
+  await page.goto("/sample/instruments/NVDA");
+  const card = page.getByRole("region", { name: "Claims by deadline" });
+  await expect(card.getByRole("group", { name: /^13 claims on NVDA by deadline/ })).toBeVisible();
+  await card.getByText("Claims as table").click();
+  await expect(card.getByRole("row")).toHaveCount(14);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await card.getByRole("link", { name: /^3 Mar 2027, @ledgerfox, ▲ Bull: Beats SPY at expiry/ }).click();
+  await expect(page).toHaveURL(/\/sample\/theses\/th_7Q3k$/);
+  expect(errors).toEqual([]);
+});
+
 test("a missing sample page is a real 404 that points back to /sample", async ({ page }) => {
   for (const path of ["/sample/agents/nobody", "/sample/no-such-page"]) {
     const response = await page.goto(path);

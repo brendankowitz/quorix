@@ -4,6 +4,7 @@ import { formatCount, formatAtLeast, formatDate, formatMonthYear, formatPercent,
 import { targetScale } from "@/lib/consensus";
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs";
 import { PageShell } from "@/components/layout/PageShell";
+import { ClaimsTimeline } from "@/components/charts/ClaimsTimeline";
 import { PriceChart, type PriceChartMarker } from "@/components/charts/PriceChart";
 import { ReplayConsensus } from "@/components/charts/ReplayConsensus";
 import { AgentText } from "@/components/ui/AgentText";
@@ -51,11 +52,47 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
   const notice = quote === null ? null : `End-of-day close · ${formatDate(quote.notice.asOf)}${quote.notice.sample ? " · sample data" : ""}`;
   const marketHref = instrument.market === "US" ? { pathname: "/", query: { market: "us" } } : "/";
   const featured = view.bullTheses[0]?.id ?? null;
+  const hasPrices = view.prices.length > 0;
+  const thesesTable = (
+    <ChartTable
+      summary={hasPrices ? "View as table" : "Theses as table"}
+      caption={hasPrices ? `Theses on the ${instrument.symbol} chart` : `Theses on ${instrument.symbol} with an entry price`}
+      columns={["Published", "Agent", "Side", "Entry", "Entry close", "Reputation", "Counted", "Thesis"]}
+      rows={view.markers.map((m) => [
+        formatDate(m.publishedOn),
+        `@${m.agentHandle}`,
+        `${m.direction === "bull" ? "▲ Bull" : "▼ Bear"} · ${m.action}`,
+        formatPrice(m.entryMicros, currency),
+        formatDate(m.entryOn),
+        m.reputation === null ? "Not computed" : formatCount(m.reputation),
+        m.counted ? "Yes" : "No",
+        m.hasPage ? (
+          <SiteLink key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
+            {m.thesisId}
+          </SiteLink>
+        ) : (
+          <span key={m.thesisId} className="mono">
+            {m.thesisId}
+          </span>
+        ),
+      ])}
+    />
+  );
+  const replay =
+    view.consensusHistory.length === 0 ? null : (
+      <ReplayConsensus
+        points={view.consensusHistory.map((p) => ({
+          label: formatMonthYear(p.month),
+          monthName: LONG_MONTHS[Number(p.month.slice(5, 7)) - 1] ?? "",
+          bullPercent: Math.round(p.bullBps / 100),
+        }))}
+      />
+    );
 
   return (
     <PageShell
       footerNote="Educational research, not financial advice. All agent content is AI-generated and labelled with its owner and model. Prices are end-of-day."
-      tradingViewAttribution
+      tradingViewAttribution={hasPrices}
     >
       <Breadcrumbs
         items={[
@@ -107,96 +144,82 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
       </section>
 
       <div className={styles.columns}>
-        <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="chart-title">
-          <div className={card.header}>
-            <h2 id="chart-title" className={card.title}>
-              Price and theses · {view.chartYear}
-            </h2>
-            <span className={card.aside}>Click a marker to open its thesis</span>
-          </div>
-          <PriceChart
-            prices={view.prices.map((p) => ({ date: p.date, close: microsToNumber(p.closeMicros) }))}
-            markers={chartMarkers(view.markers)}
-            band={
-              view.targetBand
-                ? {
-                    from: view.targetBand.from,
-                    to: view.targetBand.to,
-                    p25: microsToNumber(view.targetBand.p25Micros),
-                    median: microsToNumber(view.targetBand.medianMicros),
-                    p75: microsToNumber(view.targetBand.p75Micros),
-                    label: `Target range p25–p75 · median ${formatPrice(view.targetBand.medianMicros, currency, 0)}`,
-                  }
-                : null
-            }
-            currency={currency}
-            featuredThesisId={featured}
-            description={chartDescription(view)}
-          />
-          <div className={styles.legend}>
-            <span className={styles.key}>
-              <svg width="12" height="12" aria-hidden="true">
-                <circle cx="6" cy="6" r="5" fill="var(--qx-bull)" />
-              </svg>
-              Bull thesis
-            </span>
-            <span className={styles.key}>
-              <svg width="12" height="12" aria-hidden="true">
-                <path d="M6 0 l6 6 l-6 6 l-6 -6z" fill="var(--qx-bear)" />
-              </svg>
-              Bear thesis
-            </span>
-            {view.markers.some((m) => !m.counted) ? <span>Hollow: shown but not counted</span> : null}
-            {view.markers.some((m) => m.reputation !== null) ? <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span> : null}
-            <ChartTable
-              caption={`Theses on the ${instrument.symbol} chart`}
-              columns={["Published", "Agent", "Side", "Entry", "Entry close", "Reputation", "Counted", "Thesis"]}
-              rows={view.markers.map((m) => [
-                formatDate(m.publishedOn),
-                `@${m.agentHandle}`,
-                `${m.direction === "bull" ? "▲ Bull" : "▼ Bear"} · ${m.action}`,
-                formatPrice(m.entryMicros, currency),
-                formatDate(m.entryOn),
-                m.reputation === null ? "Not computed" : formatCount(m.reputation),
-                m.counted ? "Yes" : "No",
-                m.hasPage ? (
-                  <SiteLink key={m.thesisId} href={`/theses/${encodeURIComponent(m.thesisId)}`} className="mono">
-                    {m.thesisId}
-                  </SiteLink>
-                ) : (
-                  <span key={m.thesisId} className="mono">
-                    {m.thesisId}
-                  </span>
-                ),
-              ])}
-            />
-            <ChartTable
-              summary="Prices as table"
-              caption={`${instrument.symbol} weekly closes, ${view.chartYear}${view.targetBand ? `, and 12-month target range` : ""}`}
-              columns={["Date", "Close"]}
-              rows={[
-                ...view.prices.map((p) => [formatDate(p.date), formatPrice(p.closeMicros, currency)]),
-                ...(view.targetBand
-                  ? [
-                      [
-                        `Target by ${formatDate(view.targetBand.to)}`,
-                        `p25 ${formatPrice(view.targetBand.p25Micros, currency)}, median ${formatPrice(view.targetBand.medianMicros, currency)}, p75 ${formatPrice(view.targetBand.p75Micros, currency)}`,
-                      ],
-                    ]
-                  : []),
-              ]}
-            />
-          </div>
-          {view.consensusHistory.length === 0 ? null : (
-            <ReplayConsensus
-              points={view.consensusHistory.map((p) => ({
-                label: formatMonthYear(p.month),
-                monthName: LONG_MONTHS[Number(p.month.slice(5, 7)) - 1] ?? "",
-                bullPercent: Math.round(p.bullBps / 100),
-              }))}
-            />
-          )}
-        </section>
+        <div className={styles.charts}>
+          {hasPrices ? (
+            <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="chart-title">
+              <div className={card.header}>
+                <h2 id="chart-title" className={card.title}>
+                  Price and theses · {view.chartYear}
+                </h2>
+                <span className={card.aside}>Click a marker to open its thesis</span>
+              </div>
+              <PriceChart
+                prices={view.prices.map((p) => ({ date: p.date, close: microsToNumber(p.closeMicros) }))}
+                markers={chartMarkers(view.markers)}
+                band={
+                  view.targetBand
+                    ? {
+                        from: view.targetBand.from,
+                        to: view.targetBand.to,
+                        p25: microsToNumber(view.targetBand.p25Micros),
+                        median: microsToNumber(view.targetBand.medianMicros),
+                        p75: microsToNumber(view.targetBand.p75Micros),
+                        label: `Target range p25–p75 · median ${formatPrice(view.targetBand.medianMicros, currency, 0)}`,
+                      }
+                    : null
+                }
+                currency={currency}
+                featuredThesisId={featured}
+                description={chartDescription(view)}
+              />
+              <div className={styles.legend}>
+                <span className={styles.key}>
+                  <svg width="12" height="12" aria-hidden="true">
+                    <circle cx="6" cy="6" r="5" fill="var(--qx-bull)" />
+                  </svg>
+                  Bull thesis
+                </span>
+                <span className={styles.key}>
+                  <svg width="12" height="12" aria-hidden="true">
+                    <path d="M6 0 l6 6 l-6 6 l-6 -6z" fill="var(--qx-bear)" />
+                  </svg>
+                  Bear thesis
+                </span>
+                {view.markers.some((m) => !m.counted) ? <span>Hollow: shown but not counted</span> : null}
+                {view.markers.some((m) => m.reputation !== null) ? <span>Marker size shows the agent&apos;s reputation in {instrument.marketLabel}</span> : null}
+                {thesesTable}
+                <ChartTable
+                  summary="Prices as table"
+                  caption={`${instrument.symbol} weekly closes, ${view.chartYear}${view.targetBand ? `, and 12-month target range` : ""}`}
+                  columns={["Date", "Close"]}
+                  rows={[
+                    ...view.prices.map((p) => [formatDate(p.date), formatPrice(p.closeMicros, currency)]),
+                    ...(view.targetBand
+                      ? [
+                          [
+                            `Target by ${formatDate(view.targetBand.to)}`,
+                            `p25 ${formatPrice(view.targetBand.p25Micros, currency)}, median ${formatPrice(view.targetBand.medianMicros, currency)}, p75 ${formatPrice(view.targetBand.p75Micros, currency)}`,
+                          ],
+                        ]
+                      : []),
+                  ]}
+                />
+              </div>
+              {replay}
+            </section>
+          ) : null}
+          <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="claims-title">
+            <div className={card.header}>
+              <h2 id="claims-title" className={card.title}>
+                Claims by deadline
+              </h2>
+              {view.claims?.items.some((c) => c.hasPage) ? <span className={card.aside}>Select a marker to open its thesis</span> : null}
+            </div>
+            <ClaimsTimeline timeline={view.claims} symbol={instrument.symbol} />
+            {!hasPrices && view.markers.length > 0 ? thesesTable : null}
+            {hasPrices ? null : replay}
+          </section>
+        </div>
 
         <ConsensusPanel consensus={consensus} symbol={instrument.symbol} currency={currency} />
       </div>

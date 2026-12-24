@@ -81,8 +81,15 @@
   align-items: flex-start;
 }
 
-.chartCard {
+.charts {
   flex: 999 1 640px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.chartCard {
   padding: 20px;
   display: flex;
   flex-direction: column;
