@@ -21,15 +21,13 @@ public sealed class OpenAppeals(IJobCheckpointStore jobs)
     /// <summary>The obligations' job name.</summary>
     public const string Job = "open-appeals";
 
-    /// <summary>
-    /// How long an entry whose appeal is not recorded is kept: far longer than any request runs, so it is never removed
-    /// from under an appeal that is being recorded.
-    /// </summary>
-    public static readonly TimeSpan UnrecordedKeptFor = TimeSpan.FromDays(1);
-
     /// <summary>Lists the appeal that <paramref name="appealId"/> records or is about to record against <paramref name="subject"/>.</summary>
     public Task<VersionToken> AddAsync(NodeRef subject, QxId appealId, CancellationToken cancellationToken) =>
         jobs.RecordObligationAsync(Job, new JobObligation(appealId.ToString(), subject.ToString()), cancellationToken);
+
+    /// <summary>Takes back the entry of a request that lost: another one recorded the appeal, or something else followed the sanction first. <paramref name="entry"/> is what <see cref="AddAsync"/> returned for it.</summary>
+    public Task RemoveUnusedAsync(QxId appealId, VersionToken entry, CancellationToken cancellationToken) =>
+        jobs.SettleObligationAsync(Job, appealId.ToString(), entry, cancellationToken);
 
     /// <summary>Takes a decided appeal off the list. The entry is written once more first, as only a known version can be removed.</summary>
     public async Task SettleAsync(NodeRef subject, QxId appealId, CancellationToken cancellationToken) =>
@@ -49,13 +47,20 @@ public sealed class OpenAppeals(IJobCheckpointStore jobs)
     /// True when <paramref name="action"/> records an appeal that nothing followed, neither a decision nor a withdrawal of
     /// the quarantine. A withdrawal copies the state it follows, so it is not an appeal itself.
     /// </summary>
+    /// <exception cref="InvalidDataException">An earlier action of the chain is missing, so the sanction is not known.</exception>
     public static bool IsOpen(IReadOnlyList<EnforcementAction> history, EnforcementAction action)
     {
         ArgumentNullException.ThrowIfNull(history);
         ArgumentNullException.ThrowIfNull(action);
-        return action.Appeal == AppealState.Requested
-            && !history.Any(a => a.Supersedes == action.Id)
-            && ContentQuarantineLinks.Original(history, action.Id) is { } original
-            && !ContentQuarantineLinks.WasWithdrawn(original, action);
+        if (action.Appeal != AppealState.Requested
+            || history.Any(a => a.Supersedes == action.Id)
+            || ContentQuarantineLinks.Original(history, action.Id) is not { } original)
+        {
+            return false;
+        }
+
+        return original.Supersedes is null
+            ? !ContentQuarantineLinks.WasWithdrawn(original, action)
+            : throw new InvalidDataException("An action that the appeal follows is not in its subject's enforcement history.");
     }
 }

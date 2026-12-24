@@ -17,7 +17,7 @@ namespace Quorix.Application.Features.Appeals;
 
 /// <summary>
 /// Reads a page of <see cref="OpenAppeals"/> and checks each entry against its subject's enforcement history: only an
-/// appeal that is still open is shown. An entry that no longer points at one is removed on the way.
+/// appeal that is still open is shown. An entry whose appeal is over is removed on the way.
 /// </summary>
 /// <remarks>
 /// The store's position can name an appeal that was left out as the moderator's own, so the cursor travels sealed
@@ -29,7 +29,6 @@ public sealed partial class ListOpenAppealsHandler(
     ReportCaseReader cases,
     ReadVisibility visibility,
     CursorProtector cursors,
-    TimeProvider timeProvider,
     ILogger<ListOpenAppealsHandler> logger) : IRequestHandler<ListOpenAppeals, QxResult<OpenAppealPage>>
 {
     private const int MaxCursorLength = 2048;
@@ -88,7 +87,8 @@ public sealed partial class ListOpenAppealsHandler(
         QxResult.Failure<OpenAppealPage>(QxError.Invalid("cursor", "Send the next_cursor of the previous page unchanged, or none for the first page."));
 
     // The appeal, or what failed when its record cannot be read. Neither when there is nothing to show: it is not open,
-    // or it is the moderator's own, which nothing tells them.
+    // or it is the moderator's own. A damaged one of their own can be counted when whose it is cannot be read either:
+    // that tells them nothing, as only the owner files an appeal.
     private async Task<(OpenAppealView? View, string? Failure)> ReadAsync(QxId moderatorId, Versioned<JobObligation> entry, CancellationToken cancellationToken)
     {
         NodeRef? named = null;
@@ -98,21 +98,23 @@ public sealed partial class ListOpenAppealsHandler(
             named = subject;
             IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(store, subject, cancellationToken);
             EnforcementAction? appeal = history.FirstOrDefault(a => a.Id == appealId);
-            if (appeal is null || !OpenAppeals.IsOpen(history, appeal))
+            if (appeal is null)
             {
-                // An entry can precede its appeal, so one without is kept for a while.
-                if (appeal is not null || timeProvider.GetUtcNow() - appealId.Timestamp >= OpenAppeals.UnrecordedKeptFor)
-                {
-                    await jobs.SettleObligationAsync(OpenAppeals.Job, entry.Value.Key, entry.Version, cancellationToken);
-                }
+                // Kept: it can be on its way, or its request stopped halfway and the owner's retry or a repair completes it.
+                return (null, null);
+            }
 
+            if (!OpenAppeals.IsOpen(history, appeal))
+            {
+                await jobs.SettleObligationAsync(OpenAppeals.Job, entry.Value.Key, entry.Version, cancellationToken);
                 return (null, null);
             }
 
             visibility.Remember(subject, history);
-            (CaseAccess access, string? failure) = await cases.AccessAsync(moderatorId, subject, appeal.SubjectVersion, cancellationToken);
+            EnforcementAction original = ContentQuarantineLinks.Original(history, appealId)!;
+            (CaseAccess access, string? failure) = await cases.AccessAsync(moderatorId, subject, ContentQuarantineLinks.HeldWrite(original, appeal).Version, cancellationToken);
             return access == CaseAccess.Readable
-                ? (new OpenAppealView(ContentQuarantineLinks.Original(history, appealId)!.Id, appeal, appealId.Timestamp, appeal.ReviewerIds.Contains(moderatorId)), null)
+                ? (new OpenAppealView(original.Id, appeal, appealId.Timestamp, appeal.ReviewerIds.Contains(moderatorId)), null)
                 : (null, failure);
         }
         catch (Exception exception) when (ReportCaseReader.IsRecordFailure(exception, cancellationToken))

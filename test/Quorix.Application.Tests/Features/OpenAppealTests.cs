@@ -7,6 +7,7 @@ using Quorix.Application.Appeals;
 using Quorix.Application.Enforcement;
 using Quorix.Application.Features.Appeals;
 using Quorix.Application.Features.Jobs;
+using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Domain.Identifiers;
@@ -142,24 +143,23 @@ public sealed class OpenAppealTests
     }
 
     [Fact]
-    public async Task GivenAnEntryWhoseAppealIsNotRecorded_WhenTheListIsRead_ThenItIsKeptWhileTheAppealMayStillBeRecorded()
+    public async Task GivenAnEntryWhoseAppealIsNotRecorded_WhenTheListIsRead_ThenItShowsNothingAndStays()
     {
-        // Arrange
+        // Arrange: its request stopped halfway.
         using TestHost host = new();
         EnforcementAction sanction = await SuspendAsync(host);
         QxId appealId = QxId.Create(host.Time.GetUtcNow(), 1, 1);
         await AddEntryAsync(host, appealId.ToString(), sanction.Subject.ToString());
+        host.Time.Advance(TimeSpan.FromDays(3));
 
         // Act
-        host.Time.Advance(OpenAppeals.UnrecordedKeptFor - TimeSpan.FromSeconds(1));
-        OpenAppealPage fresh = await ListAsync(host, TestHost.NewId());
-        int kept = await EntriesAsync(host);
-        host.Time.Advance(TimeSpan.FromSeconds(1));
-        OpenAppealPage old = await ListAsync(host, TestHost.NewId());
+        OpenAppealPage before = await ListAsync(host, TestHost.NewId());
+        await host.Enforcement.AppendAsync(sanction with { Id = appealId, Supersedes = sanction.Id, Appeal = AppealState.Requested }, Ct);
+        OpenAppealPage repaired = await ListAsync(host, TestHost.NewId());
 
         // Assert
-        (fresh.Appeals.Count + old.Appeals.Count, fresh.Unreadable + old.Unreadable).ShouldBe((0, 0));
-        (kept, await EntriesAsync(host)).ShouldBe((1, 0));
+        (before.Appeals.Count, before.Unreadable).ShouldBe((0, 0));
+        repaired.Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
     }
 
     [Fact]
@@ -177,6 +177,77 @@ public sealed class OpenAppealTests
         // Assert
         recorded.Id.ShouldBe(reserved.Id);
         (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
+        (await EntriesAsync(host)).ShouldBe(1, "the request that lost takes its own entry back");
+    }
+
+    [Fact]
+    public async Task GivenAReservedAppealThatWasRecordedButNotListed_WhenTheOwnerAppealsAgain_ThenItIsRefusedAndListed()
+    {
+        // Arrange: the second request records the first one's appeal, and stops before it lists it.
+        HookedCheckpoints hooks = new() { PassRecords = 1, FailRecords = 1 };
+        using TestHost host = Host(hooks: hooks);
+        EnforcementAction sanction = await SuspendAsync(host);
+        host.Enforcement.ReserveOnly(sanction with { Id = QxId.Create(host.Time.GetUtcNow(), 1, 1), Supersedes = sanction.Id, Appeal = AppealState.Requested });
+        await Should.ThrowAsync<IOException>(() => AppealAsync(host, sanction));
+        int unlisted = (await ListAsync(host, TestHost.NewId())).Appeals.Count;
+
+        // Act
+        await using ILifetimeScope scope = host.Root.BeginLifetimeScope();
+        QxResult<EnforcementAction> again = await scope.Resolve<EnforcementService>().RequestAppealAsync(sanction.Subject, sanction.Id, Ct);
+
+        // Assert
+        (unlisted, again.Error!.Code).ShouldBe((0, QxErrorCodes.Conflict));
+        (await ListAsync(host, TestHost.NewId())).Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
+    }
+
+    [Fact]
+    public async Task GivenAnAppealWhoseSanctionIsMissing_WhenTheListIsReadOrRebuilt_ThenItIsCountedAndKept()
+    {
+        // Arrange
+        using TestHost host = new();
+        NodeRef agent = new(NodeType.Agent, (await host.SeedAgentAsync()).AgentId);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        EnforcementAction orphan = new(TestHost.NewId(), agent, SanctionStep.Suspension, "spam", [agent], DecisionMaker.Human, [TestHost.NewId()], now, now.AddDays(3), AppealState.Requested, TestHost.NewId());
+        await host.Enforcement.AppendAsync(orphan, Ct);
+
+        // Act
+        JobRun rebuilt = (await host.SendAsync(new RebuildOpenAppeals())).Value;
+        OpenAppealPage page = await ListAsync(host, TestHost.NewId());
+
+        // Assert
+        rebuilt.ShouldBe(new JobRun(1, true));
+        (page.Appeals.Count, page.Unreadable, await EntriesAsync(host)).ShouldBe((0, 1, 1));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealThatDoesNotNameTheJudgedVersion_WhenTheModeratorFiledThatVersion_ThenItIsLeftOut()
+    {
+        // Arrange: version 5 of 40 was filed under the moderator's account; only the sanction names it, and the newest versions alone do not reach it.
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        QxId moderator = TestHost.NewId();
+        QxId thesisId = (await host.SendAsync(new PublishThesis(agentId, TestHost.Ko, host.Thesis(await host.SeedStrategyAsync(agentId, ownerId))))).Value.Node.Id;
+        Thesis first = (await host.Theses.GetAsync(thesisId, 1, Ct))!;
+        for (int version = 2; version <= 40; version++)
+        {
+            await host.Theses.PublishAsync(first with { Version = version, OwnerId = version == 5 ? moderator : first.OwnerId }, ContentHash.Of(BitConverter.GetBytes(version)), Ct);
+        }
+
+        NodeRef thesis = new(NodeType.Thesis, thesisId);
+        DateTimeOffset now = host.Time.GetUtcNow();
+        EnforcementAction sanction = new(TestHost.NewId(), thesis, SanctionStep.ContentQuarantine, "spam", [thesis], DecisionMaker.Automated, [], now, now.AddDays(3), AppealState.None, null) { SubjectVersion = 5 };
+        EnforcementAction appeal = sanction with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = sanction.Id, SubjectVersion = null };
+        await host.Enforcement.AppendAsync(sanction, Ct);
+        await host.Enforcement.AppendSuccessorAsync(appeal, Ct);
+        await AddEntryAsync(host, appeal.Id.ToString(), thesis.ToString());
+
+        // Act
+        OpenAppealPage own = await ListAsync(host, moderator);
+        OpenAppealPage others = await ListAsync(host, TestHost.NewId());
+
+        // Assert
+        (own.Appeals.Count, own.Unreadable).ShouldBe((0, 0));
+        others.Appeals.ShouldHaveSingleItem().ActionId.ShouldBe(sanction.Id);
     }
 
     [Fact]
@@ -349,6 +420,9 @@ public sealed class OpenAppealTests
     {
         private IJobCheckpointStore _inner = null!;
 
+        /// <summary>How many writes pass before <see cref="FailRecords"/> counts.</summary>
+        public int PassRecords { get; set; }
+
         public int FailRecords { get; set; }
 
         public Func<Exception> Failure { get; set; } = () => new IOException("Storage is away.");
@@ -365,7 +439,7 @@ public sealed class OpenAppealTests
             _inner.SaveAsync(job, position, expected, cancellationToken);
 
         public Task<VersionToken> RecordObligationAsync(string job, JobObligation obligation, CancellationToken cancellationToken) =>
-            FailRecords-- > 0 ? throw Failure() : _inner.RecordObligationAsync(job, obligation, cancellationToken);
+            PassRecords-- <= 0 && FailRecords-- > 0 ? throw Failure() : _inner.RecordObligationAsync(job, obligation, cancellationToken);
 
         public Task<Page<Versioned<JobObligation>>> ListObligationsAsync(string job, int limit, string? continuationToken, CancellationToken cancellationToken) =>
             _inner.ListObligationsAsync(job, limit, continuationToken, cancellationToken);

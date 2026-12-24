@@ -162,7 +162,7 @@ export function AppealRow({ appeal, busy, onChoose }: { readonly appeal: OpenApp
       {appeal.needs_another_moderator ? (
         <span className={styles.note}>You took part in this sanction, so another moderator must decide.</span>
       ) : (
-        <button type="button" className={styles.link} disabled={busy} onClick={onChoose}>
+        <button type="button" className={styles.link} aria-label={`Decide this appeal: ${appeal.subject}, action ${appeal.action_id}`} disabled={busy} onClick={onChoose}>
           Decide this appeal
         </button>
       )}

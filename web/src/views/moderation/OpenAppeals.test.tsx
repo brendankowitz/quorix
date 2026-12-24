@@ -23,7 +23,7 @@ describe("AppealRow", () => {
 
     expect(html).toContain("ag_038N0SP93GCA1: suspension, reason spam, until 5 Mar 2026, 15:00 UTC.");
     expect(html).toContain("Appealed 3 Mar 2026, 09:30 UTC. Action ea_038N0SP93GCAE, evidence th_038N0SP93GCAF");
-    expect(html).toContain("Decide this appeal");
+    expect(render({})).toContain('aria-label="Decide this appeal: ag_038N0SP93GCA1, action ea_038N0SP93GCAE"');
     expect(render({ ends_at: null, step: "AgentBan" }).replace(/<[^>]+>/g, "")).toContain("agent ban, reason spam, no end date.");
   });
 

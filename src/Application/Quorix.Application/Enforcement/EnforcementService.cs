@@ -321,6 +321,12 @@ public sealed class EnforcementService(
 
         if (current.Appeal != AppealState.None)
         {
+            if (current.Appeal == AppealState.Requested)
+            {
+                // The request that recorded it can have stopped before it was listed (below).
+                await openAppeals.AddAsync(subject, current.Id, cancellationToken);
+            }
+
             return QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction has already been appealed."));
         }
 
@@ -333,7 +339,7 @@ public sealed class EnforcementService(
         // sanction first (a decision, a withdrawal) means it changed under us.
         // Listed for the moderators first, under the ID the appeal is then recorded with, so no appeal is recorded unlisted.
         QxId appealId = ids.NewId();
-        await openAppeals.AddAsync(subject, appealId, cancellationToken);
+        VersionToken listed = await openAppeals.AddAsync(subject, appealId, cancellationToken);
         QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, cancellationToken);
         if (!superseded.IsSuccess)
         {
@@ -341,19 +347,20 @@ public sealed class EnforcementService(
         }
 
         EnforcementAction recorded = superseded.Value;
-        if (recorded.Appeal != AppealState.Requested)
-        {
-            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
-        }
-
         if (recorded.Id != appealId)
         {
-            // An earlier request reserved the appeal. If it stopped before recording it, this one just did, maybe long
-            // after its entry was dropped.
-            await openAppeals.AddAsync(subject, recorded.Id, cancellationToken);
+            if (recorded.Appeal == AppealState.Requested)
+            {
+                // An earlier request reserved the appeal, and this one recorded it if that one had stopped before.
+                await openAppeals.AddAsync(subject, recorded.Id, cancellationToken);
+            }
+
+            await openAppeals.RemoveUnusedAsync(appealId, listed, cancellationToken);
         }
 
-        return QxResult.Success(recorded);
+        return recorded.Appeal == AppealState.Requested
+            ? QxResult.Success(recorded)
+            : QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
     }
 
     /// <summary>
