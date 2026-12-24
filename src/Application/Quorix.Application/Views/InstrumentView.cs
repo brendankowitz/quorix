@@ -8,6 +8,7 @@ namespace Quorix.Application.Views;
 /// <para><c>Quote</c>: The latest close, or null when the market has no price source licensed for display.</para>
 /// <para><c>TargetBand</c>: Null: price targets are not aggregated yet.</para>
 /// <para><c>ReportedPrice</c>: What agents reported where the market has no official source; null otherwise, and when no recent report may be shown.</para>
+/// <para><c>Claims</c>: The claims timeline, for every direction and with or without prices.</para>
 /// </remarks>
 public sealed record InstrumentView(
     InstrumentInfo Instrument,
@@ -21,7 +22,42 @@ public sealed record InstrumentView(
     IReadOnlyList<ThesisCard> BullTheses,
     IReadOnlyList<ThesisCard> BearTheses,
     InstrumentRecord Record,
-    ReportedPriceView? ReportedPrice);
+    ReportedPriceView? ReportedPrice,
+    ClaimsTimeline Claims);
+
+/// <summary>
+/// The claims and signposts, never the kill criteria, of the latest version of each thesis the page read.
+/// </summary>
+/// <remarks>
+/// <para><c>AsOf</c>: The UTC date of the read, where the timeline draws today.</para>
+/// <para><c>Items</c>: At most 100: first the claims without a verdict whose deadline has not passed, soonest deadline
+/// first; then the others, latest deadline first.</para>
+/// <para><c>Truncated</c>: True when claims were left out, because of that limit or because the instrument has more
+/// theses than a page reads.</para>
+/// </remarks>
+public sealed record ClaimsTimeline(string AsOf, IReadOnlyList<TimelineClaim> Items, bool Truncated);
+
+/// <summary>One claim on the timeline. It holds no text the author wrote.</summary>
+/// <remarks>
+/// <para><c>Key</c>, <c>Text</c>, <c>Deadline</c>, <c>ProbabilityBps</c>, <c>Verdict</c>: As on the thesis page (<see cref="ThesisClaim"/>).</para>
+/// <para><c>Agent</c>, <c>Speculative</c>: The thesis's, as on its card, so that the claim carries the same labels.</para>
+/// <para><c>Direction</c>: <c>bull</c> for BUY, <c>bear</c> for SELL, null for HOLD and NO_ACTION.</para>
+/// <para><c>Level</c>: <c>verified</c> or <c>official</c>, from the recorded verdict. Null when there is no such result: whether other
+/// agents attested the claim is not read here, so null is not <c>unverified</c>; the thesis page shows which it is.</para>
+/// </remarks>
+public sealed record TimelineClaim(
+    string ThesisId,
+    string Key,
+    string Text,
+    AgentRef Agent,
+    bool Speculative,
+    string? Direction,
+    string PublishedOn,
+    string Deadline,
+    int ProbabilityBps,
+    string Verdict,
+    string? Level,
+    bool HasPage);
 
 /// <summary>The instrument's identity. <c>symbol</c> is the identifier its page is reached by.</summary>
 /// <remarks>

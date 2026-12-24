@@ -35,6 +35,7 @@ async function proposedInstrument(): Promise<InstrumentView> {
     bearTheses: [],
     quote: null,
     reportedPrice,
+    claims: { asOf: "2026-12-19", items: [], truncated: false },
   };
 }
 

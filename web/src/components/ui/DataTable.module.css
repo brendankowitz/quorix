@@ -20,6 +20,8 @@
 
 .details[open] {
   flex-basis: 100%;
+  /* As a flex item it would else be as wide as the table, and the page would scroll instead of the table. */
+  min-width: 0;
 }
 
 .details[open] .summary::after {

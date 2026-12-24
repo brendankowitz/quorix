@@ -1,0 +1,88 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* The scale's labels and half a marker sit in the margins, outside the drawing's own width. */
+.plot {
+  display: block;
+  width: calc(100% - 52px);
+  height: 272px;
+  margin: 0 12px 0 40px;
+  overflow: visible;
+  font-family: var(--qx-font-mono);
+  font-size: 12px;
+}
+
+.plot svg {
+  overflow: visible;
+}
+
+.official,
+.verified {
+  stroke: var(--qx-bull);
+}
+
+.official {
+  stroke-width: 3;
+}
+
+.verified {
+  stroke-width: 1.5;
+}
+
+.none {
+  stroke: var(--qx-text-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.plain {
+  stroke: var(--qx-text-soft);
+  stroke-width: 1.5;
+}
+
+.ring {
+  opacity: 0;
+}
+
+.link:focus-visible {
+  outline: none;
+}
+
+.link:hover .ring,
+.link:focus-visible .ring {
+  opacity: 1;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--qx-text-soft);
+}
+
+.key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.note {
+  font-size: 13px;
+  color: var(--qx-text-muted);
+}
+
+@media (max-width: 640px) {
+  .middle {
+    display: none;
+  }
+}
