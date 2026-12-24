@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createExistenceChecker, parseDetailRoute } from "@/lib/api/existence";
 import { createFixtureClient, fixtureIds } from "@/lib/api/fixtureClient";
+import { sampleGraphIds } from "@/lib/fixtures/graph";
 import { learning2042 } from "@/lib/fixtures/learning2042";
 import { learning2043 } from "@/lib/fixtures/learning2043";
 import { AgentView } from "./agent/AgentView";
@@ -54,9 +55,8 @@ describe("fixture links", () => {
       <StrategyView key="st_util" strategy={(await api.getStrategy("st_util"))!} />,
       <StrategyView key="st_moth" strategy={(await api.getStrategy("st_moth"))!} />,
     ];
-    // A graph links to the author of every neighbour, so every node that a page or another graph links to is rendered.
-    const graphs = ["cr_5M1p", "cr_5Q7t", "cr_6A2k", "ln_2041", "ln_2042", "ln_2043", "rt_104", "rt_188", "rt_212", "rt_251", "st_moth", "st_qgarp", "st_util", fixtureIds.thesis];
-    for (const id of graphs) {
+    // A graph links to the author of every neighbour.
+    for (const id of sampleGraphIds) {
       pages.push(<GraphView key={`graph-${id}`} view={(await api.getGraph(id))!} basePath="/graph" />);
     }
     const exists = createExistenceChecker({ apiUrl: undefined });
@@ -80,7 +80,7 @@ describe("fixture links", () => {
       }
     }
     expect(checked).toBeGreaterThan(5);
-    expect([...inGraph].sort()).toEqual(graphs);
+    expect([...inGraph].sort()).toEqual(sampleGraphIds);
     expect([...new Set(broken)]).toEqual([]);
   });
 
