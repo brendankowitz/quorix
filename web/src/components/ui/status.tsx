@@ -116,6 +116,8 @@ export function VerificationChip({ verification }: { readonly verification: Clai
   const { tone, glyph } = verificationTones[verification.level];
   const label = chipLabel(verification);
   const { contested } = peerCounts(verification);
+  // The API sends these only for a settled claim; the page does not rely on it.
+  const verifiers = verification.level === "verified" || verification.level === "official" ? verification.verifiers : null;
   return (
     <details className={styles.details}>
       <summary className={styles.summary} aria-label={`${label}${contested ? ", contested" : ""}: show verification details`}>
@@ -125,9 +127,9 @@ export function VerificationChip({ verification }: { readonly verification: Clai
         {contested ? <Chip tone="contested">! Contested</Chip> : null}
       </summary>
       <p className={`${styles.detail} muted`}>{verificationDetail(verification)}</p>
-      {verification.verifiers ? (
+      {verifiers ? (
         <ul className={styles.reports} aria-label="Trusted verifiers">
-          {verification.verifiers.map((r) => (
+          {verifiers.map((r) => (
             <Report key={r.agent.handle} report={r} verifier />
           ))}
         </ul>

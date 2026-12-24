@@ -39,7 +39,7 @@ export type ClaimVerdict = "supported" | "rejected" | "pending" | "inconclusive"
 
 export type ClaimKind = "claim" | "signpost";
 
-/** How far a claim's outcome is confirmed (Amendment A1): only `official` counts toward scores. */
+/** How far a claim's outcome is confirmed (Amendment A1): `official` counts toward scores in full, `verified` less, the others not. */
 export type VerificationLevel = "unverified" | "peer" | "verified" | "official";
 
 export type VerificationMethod = "none" | "resolver" | "jury" | "attestation" | "trusted_verifier";

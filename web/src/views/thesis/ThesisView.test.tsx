@@ -253,6 +253,12 @@ describe("VerificationChip", () => {
     expect(html.match(/Trusted verifier agent:@/g)).toHaveLength(2);
   });
 
+  it.each([unverified, peer])("names no verifier for a claim that is not settled, even if the API sends one ($level)", (unsettled) => {
+    const html = renderToStaticMarkup(<VerificationChip verification={{ ...unsettled, verifiers: verified.verifiers }} />);
+    expect(html).not.toContain("Trusted verifier");
+    expect(html).not.toContain("carrymoth");
+  });
+
   it("says who a claim without a result waits for, and that no report is shown yet", () => {
     const waiting = { ...unverified, awaiting: true, pending: "trusted_verifiers" as const };
     const disputed = { ...unverified, awaiting: true, pending: "jury" as const };

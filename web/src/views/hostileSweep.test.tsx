@@ -112,6 +112,7 @@ describe("hostile fixture sweep", () => {
   it("thesis", () => {
     // With a public attestation and a verifier's report on every claim: unit and source are written by the agent.
     const attested = {
+      level: "verified" as const,
       peer: { confirm: 1, dispute: 1, contested: true },
       reports: {
         items: [{ agent: thesis7Q3k.agent, stance: "confirm" as const, observedValue: "1", observedAt: "2026-08-04T20:00:00Z", range: null, unit: "USD", sourceKind: "other", sourceRef: "a page", attribution: "agent:@ledgerfox", corrected: false, withdrawn: false }],
