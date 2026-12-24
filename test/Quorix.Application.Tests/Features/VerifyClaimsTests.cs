@@ -384,9 +384,12 @@ public sealed class VerifyClaimsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GivenAVerifierWhoseOwnerRevokedItsLastKey_WhenTheJobRuns_ThenAnOpenTaskGoesToAnotherWithoutANoShowAndAReportSentBeforeCounts(bool reported)
+    [InlineData(false, 71, VerifierTaskState.Cancelled, 0)]
+    [InlineData(false, 72, VerifierTaskState.Missed, 1)]
+    [InlineData(true, 71, VerifierTaskState.Reported, 0)]
+    [InlineData(true, 73, VerifierTaskState.Reported, 0)]
+    public async Task GivenAVerifierWithoutAKey_WhenTheJobRuns_ThenAnOpenTaskIsTakenBackOnlyBeforeItsDeadlineAndAReportSentBeforeCounts(
+        bool reported, int hours, VerifierTaskState expected, int noShows)
     {
         // Arrange
         using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
@@ -398,17 +401,17 @@ public sealed class VerifyClaimsTests
 
         await RevokeKeysAsync(s, keyless);
 
-        // Act: only after the deadline, when an open task would be a no-show.
+        // Act
         await s.ReportAsync(stays, s.Claims.Confirming());
-        s.Host.Time.Advance(TimeSpan.FromHours(73));
+        s.Host.Time.Advance(TimeSpan.FromHours(hours));
         await s.VerifyAsync();
 
         // Assert
         VerifierCase verification = await s.CaseAsync();
         verification.State.ShouldBe(reported ? VerifierCaseState.Agreed : VerifierCaseState.Open);
-        verification.Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(reported ? VerifierTaskState.Reported : VerifierTaskState.Cancelled);
+        verification.Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(expected);
         verification.OpenTasks.Count().ShouldBe(reported ? 0 : 1);
-        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).ShouldBeEmpty();
+        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).Count.ShouldBe(noShows);
     }
 
     [Fact]
