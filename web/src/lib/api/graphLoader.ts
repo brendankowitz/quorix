@@ -11,7 +11,7 @@ export const MAX_GRAPHS_PER_VISITOR = 8;
 
 /**
  * Reads nodes for visitors within a budget of their own ({@link createBudgetedLoader}), because the neighbours of one
- * cost the API many reads. Over the budget it, or over one visitor's share, it fails as the API's own limit does, with a 429.
+ * cost the API many reads. Over the budget, or over one visitor's share, it fails as the API's own limit does, with a 429.
  */
 export function createGraphLoader(visitor: () => Promise<string | undefined>, now?: () => number) {
   const load = createBudgetedLoader<GraphView | null>({

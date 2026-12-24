@@ -12,7 +12,7 @@ export const MAX_SEARCHES_PER_VISITOR = 8;
 
 /**
  * Runs searches for visitors within a budget of their own ({@link createBudgetedLoader}), because a search costs the
- * API more than a page does. Over the budget it, or over one visitor's share, it fails as the API's own limit does, with a 429.
+ * API more than a page does. Over the budget, or over one visitor's share, it fails as the API's own limit does, with a 429.
  */
 export function createSearchLoader(visitor: () => Promise<string | undefined>, now?: () => number) {
   const load = createBudgetedLoader<SearchView>({
