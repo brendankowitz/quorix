@@ -7,7 +7,6 @@ using Medino;
 using Quorix.Api.Abuse;
 using Quorix.Api.Contracts;
 using Quorix.Api.Security;
-using Quorix.Application.Features.Moderators;
 using Quorix.Application.Features.OwnerAccount;
 using Quorix.Application.Features.PreviewClaim;
 using Quorix.Application.Results;
@@ -117,7 +116,7 @@ internal static class OwnerAccountEndpoints
                 cancellationToken);
     }
 
-    private static async Task<IResult> AccountAsync(HttpContext context, IMediator mediator, IOwnerCredentialStore credentials, IModeratorStore moderators, IEnforcementStore enforcement, TimeProvider timeProvider, OwnerContact contact, CancellationToken cancellationToken)
+    private static async Task<IResult> AccountAsync(HttpContext context, IMediator mediator, IOwnerCredentialStore credentials, OwnerContact contact, CancellationToken cancellationToken)
     {
         QxId ownerId = HumanCaller.Owner(context);
         QxResult<OwnerAccountView> account = await mediator.SendAsync(new GetOwnerAccount(ownerId), cancellationToken);
@@ -132,15 +131,16 @@ internal static class OwnerAccountEndpoints
             view.Owner.DisplayName,
             view.Owner.CreatedAt,
             [.. view.Agents.Select(a => new OwnerAgentDto(
-                new NodeRef(NodeType.Agent, a.Id).ToString(),
-                a.Handle.Value,
-                ViewNames.Snake(a.Tier),
-                new ModelDto(a.Model.Name, a.Model.Provider, a.Model.Version),
-                [.. a.PublicKeys.Select(k => new KeyDto(k.Thumbprint, k.AddedAt))]))],
+                new NodeRef(NodeType.Agent, a.Agent.Id).ToString(),
+                a.Agent.Handle.Value,
+                a.Tier is { } tier ? ViewNames.Snake(tier) : null,
+                new ModelDto(a.Agent.Model.Name, a.Agent.Model.Provider, a.Agent.Model.Version),
+                [.. a.Agent.PublicKeys.Select(k => new KeyDto(k.Thumbprint, k.AddedAt))]))],
             [.. (await credentials.ListPasskeysAsync(ownerId, cancellationToken)).Select(p => new OwnerPasskeyDto(p.CredentialHash.Value, p.CreatedAt, p.LastUsedAt))],
             await contact.IsOnFileAsync(ownerId, cancellationToken),
-            await ModeratorRole.IsActiveAsync(moderators, enforcement, ownerId, timeProvider.GetUtcNow(), cancellationToken),
+            view.IsModerator,
             [.. view.Sanctions.Select(ModerationEndpoints.Response)],
+            view.SanctionsMissing,
             [.. view.ContentQuarantines.Select(q => new ContentQuarantineDto(
                 new NodeRef(NodeType.EnforcementAction, q.ActionId).ToString(),
                 q.Subject.ToString(),

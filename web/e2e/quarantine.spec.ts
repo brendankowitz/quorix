@@ -485,7 +485,7 @@ for (const sameOwner of [true, false]) {
     await page.getByRole("button", { name: "Show older" }).click();
     await expect(page.locator("[data-content-quarantine=ea_older]")).toBeVisible();
     await page.getByRole("button", { name: "Show older" }).click();
-    await expect(page.locator('p[role="alert"]')).toHaveText("The page could not be read.");
+    await expect(page.locator("[data-outcome]")).toHaveText(sameOwner ? "The page could not be read." : "Someone else is signed in now, so this is their account.");
     await expect(page.getByText(sameOwner ? "E2E Owner" : "Other Owner")).toBeVisible();
     await expect(page.locator("[data-content-quarantine]")).toHaveCount(sameOwner ? 2 : 0);
     await expect(page.getByRole("button", { name: "Show older" })).toHaveCount(sameOwner ? 1 : 0);
@@ -810,4 +810,183 @@ test("a moderator's removal is listed as a removal, beside a quarantine, and can
   await expect(page.locator("[data-content-quarantine=ea_held]")).toContainText("Quarantine on th_held");
   await removed.getByRole("button", { name: "Appeal" }).click();
   await expect.poll(() => appealed).toEqual({ subject: "th_removed", action_id: "ea_removed" });
+});
+
+test("after every account action the focus is on its result, where the person was working", async ({ page }) => {
+  const sanction = { action_id: "ea_sanction", subject: "ag_one", step: "RateRestriction", reason_code: "spam", starts_at: "2026-03-01T00:00:00Z", ends_at: null, appeal: "None", evidence: [] };
+  const key = (thumbprint: string) => ({ thumbprint, added_at: "2026-03-01T00:00:00Z" });
+  let signedIn = true;
+  let refuseAppeal = false;
+  const shown = {
+    ...account([quarantine("ea_first", "th_first")], "ea_first"),
+    agents: ["ag_one", "ag_two"].map((agent_id) => ({ agent_id, handle: agent_id, tier: "active", model: { name: "m", provider: "p", version: "1" }, keys: [key(`${agent_id}_a`), key(`${agent_id}_b`)] })),
+    passkeys: ["pk_1", "pk_2"].map((id) => ({ id, created_at: "2026-03-01T00:00:00Z", last_used_at: "2026-03-01T00:00:00Z" })),
+    email_on_file: true,
+    sanctions: [sanction],
+  };
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      await answer(route, signedIn ? 200 : 401, signedIn ? shown : { code: "unauthenticated", detail: "Sign in first." });
+    } else if (url.pathname === "/v1/owners/me/content-quarantines") {
+      await answer(route, 200, { owner_id: "ow_e2e", items: [quarantine("ea_older", "th_older"), quarantine("ea_oldest", "th_oldest")], next_after: null });
+    } else if (url.pathname === "/v1/appeals" && refuseAppeal) {
+      await answer(route, 409, { code: "conflict", detail: "This sanction has already been appealed." });
+    } else {
+      signedIn = signedIn && url.pathname !== "/v1/owners/session";
+      await answer(route, 200, {});
+    }
+    return true;
+  });
+  await page.goto(`${site}/account`);
+
+  const outcome = page.locator("[data-outcome]");
+  const said = async (text: string, role: "status" | "alert" = "status") => {
+    await expect(outcome).toHaveText(text);
+    await expect(outcome).toBeFocused();
+    await expect(outcome).toHaveAttribute("role", role);
+  };
+  const appealed = "Your appeal was recorded and waits for a moderator.";
+  const panel = (title: string) => page.locator("section").filter({ has: page.getByRole("heading", { name: title }) });
+  const agent = page.locator('[data-agent="ag_two"]');
+
+  await expect(page.locator("[data-sanction]")).toHaveCount(1);
+  await expect(outcome).toHaveCount(0);
+
+  await page.locator("[data-sanction=ea_sanction]").getByRole("button", { name: "Appeal" }).click();
+  await said(appealed);
+  await expect(page.locator("[data-sanction=ea_sanction] [data-outcome]")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Show older" }).click();
+  await said("Older ones, from here on.");
+  await expect(page.locator("[data-content-quarantine=ea_older] [data-outcome]")).toHaveCount(1);
+
+  await page.locator("[data-content-quarantine=ea_oldest]").getByRole("button", { name: "Appeal" }).click();
+  await said(appealed);
+  await expect(page.locator("[data-content-quarantine=ea_oldest] [data-outcome]")).toHaveCount(1);
+
+  refuseAppeal = true;
+  await page.locator("[data-content-quarantine=ea_first]").getByRole("button", { name: "Appeal" }).click();
+  await said("This sanction has already been appealed.", "alert");
+  await expect(page.locator("[data-content-quarantine=ea_first] [data-outcome]")).toHaveCount(1);
+
+  // A refusal reads the list again without the older rows, so the refused row is gone; its section is not.
+  await page.getByRole("button", { name: "Show older" }).click();
+  await page.locator("[data-content-quarantine=ea_older]").getByRole("button", { name: "Appeal" }).click();
+  await said("This sanction has already been appealed.", "alert");
+  await expect(page.locator("[data-content-quarantine=ea_older]")).toHaveCount(0);
+  await expect(panel("Content quarantines").locator("[data-outcome]")).toHaveCount(1);
+
+  await agent.getByLabel(/Add an Ed25519 public key/).fill("k");
+  await agent.getByRole("button", { name: "Add key" }).click();
+  await said("The key was added.");
+  await expect(agent.locator("[data-outcome]")).toHaveCount(1);
+  await agent.getByRole("button", { name: "Revoke" }).first().click();
+  await said("The key was revoked.");
+  await expect(agent.locator("[data-outcome]")).toHaveCount(1);
+
+  await panel("Passkeys").getByRole("button", { name: "Remove" }).first().click();
+  await said("The passkey was removed.");
+  await expect(panel("Passkeys").locator("[data-outcome]")).toHaveCount(1);
+
+  await page.getByLabel("Email address").fill("someone@example.test");
+  await page.getByRole("button", { name: "Save" }).click();
+  await said("The address was saved.");
+  await page.getByRole("button", { name: "Delete the address on file" }).click();
+  await said("The address was deleted.");
+  await expect(panel("Contact email (optional)").locator("[data-outcome]")).toHaveCount(1);
+
+  // The next key press goes on from the result, not from the top of the page.
+  await page.keyboard.press("Tab");
+  await expect(page.getByLabel("Email address")).toBeFocused();
+
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await said("You are signed out.");
+  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+});
+
+test("an account whose sanctions cannot all be read says so, claims no tier, and its keys still work", async ({ page }) => {
+  let revoked = false;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      const model = { name: "m", provider: "p", version: "1" };
+      const keys = [{ thumbprint: "one", added_at: "2026-03-01T00:00:00Z" }].slice(revoked ? 1 : 0);
+      await answer(route, 200, { ...account([], null), sanctions_missing: true, agents: [{ agent_id: "ag_one", handle: "one", tier: null, model, keys }] });
+      return true;
+    }
+    if (url.pathname === "/v1/agents/ag_one/keys/one") {
+      revoked = true;
+      await answer(route, 200, {});
+      return true;
+    }
+    return false;
+  });
+  await page.goto(`${site}/account`);
+
+  await expect(page.getByText("could not be read, so this list is not complete")).toBeVisible();
+  await expect(page.getByText("None against you or your agents.")).toHaveCount(0);
+  const agent = page.locator('[data-agent="ag_one"]');
+  await expect(agent).toContainText("tier not known now");
+  await agent.getByRole("button", { name: "Revoke" }).click();
+  await expect(agent.locator("[data-outcome]")).toHaveText("The key was revoked.");
+  await expect(agent.getByRole("button", { name: "Revoke" })).toHaveCount(0);
+});
+
+for (const refused of [true, false]) {
+  test(`a sign-in ${refused ? "that is refused says why" : "whose cookie the browser drops says so"}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const bytes = new ArrayBuffer(1);
+      const credential = { id: "pk", rawId: bytes, type: "public-key", response: { clientDataJSON: bytes, authenticatorData: bytes, signature: bytes, userHandle: null } };
+      navigator.credentials.get = () => Promise.resolve(credential as unknown as Credential);
+    });
+    await mockApi(page, async (route, url) => {
+      if (url.pathname === "/v1/owners/me") {
+        await answer(route, 401, { code: "unauthenticated", detail: "Sign in first." });
+      } else if (url.pathname.endsWith("/options")) {
+        await answer(route, 200, { ceremony: "c", public_key: { challenge: "AA" } });
+      } else if (refused) {
+        await answer(route, 401, { code: "unauthenticated", detail: "That passkey is not known here." });
+      } else {
+        await answer(route, 200, { owner_id: "ow_e2e", expires_at: "2027-01-01T00:00:00Z" });
+      }
+      return true;
+    });
+    await page.goto(`${site}/account`);
+    await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+    const outcome = page.locator("[data-outcome]");
+    await expect(outcome).toHaveText(refused ? "That passkey is not known here." : "Your browser did not keep the sign-in. Allow cookies for this site, then try again.");
+    await expect(outcome).toBeFocused();
+    await expect(outcome).toHaveAttribute("role", "alert");
+  });
+}
+
+test("what one owner did is not told to another who signed in meanwhile", async ({ page }) => {
+  let appealed = false;
+  await mockApi(page, async (route, url) => {
+    if (url.pathname === "/v1/owners/me") {
+      await answer(route, 200, appealed ? { ...account([], null), owner_id: "ow_other", display_name: "Other Owner" } : account([quarantine("ea_first", "th_first")], null));
+    } else {
+      appealed = true;
+      await answer(route, 200, {});
+    }
+    return true;
+  });
+  await page.goto(`${site}/account`);
+  await page.locator("[data-content-quarantine=ea_first]").getByRole("button", { name: "Appeal" }).click();
+  await expect(page.locator("[data-outcome]")).toHaveText("Someone else is signed in now, so this is their account.");
+  await expect(page.locator("[data-outcome]")).toBeFocused();
+  await expect(page.locator("[data-owner-name]")).toHaveText("Other Owner");
+});
+
+test("a sign-in this deployment does not offer says so, with the focus on it", async ({ page }) => {
+  await mockApi(page, async (route, url) => {
+    const off = url.pathname !== "/v1/owners/me";
+    await answer(route, off ? 503 : 401, off ? { code: "not_configured", detail: "Owner sign-in is off." } : { code: "unauthenticated", detail: "Sign in first." });
+    return true;
+  });
+  await page.goto(`${site}/account`);
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  const outcome = page.locator("[data-outcome]");
+  await expect(outcome).toHaveText("This deployment has not turned owner sign-in on yet.");
+  await expect(outcome).toBeFocused();
+  await expect(outcome).toHaveAttribute("role", "alert");
 });

@@ -225,6 +225,8 @@ test("the owner adds and revokes an agent key from the account page, and is not 
   await row.getByLabel(/Add an Ed25519 public key/).fill(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!);
   await row.getByRole("button", { name: "Add key" }).click();
   await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(2);
+  await expect(row.locator("[data-outcome]")).toHaveText("The key was added.");
+  await expect(row.locator("[data-outcome]")).toBeFocused();
 
   await row.getByRole("button", { name: "Revoke" }).first().click();
   await expect(row.getByRole("button", { name: "Revoke" })).toHaveCount(1);

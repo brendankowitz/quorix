@@ -28,9 +28,11 @@ public static class ModeratorRole
             return false;
         }
 
-        IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken);
-
-        // The stored tier is not the question here, so the policy starts from a tier no sanction produces.
-        return StandingPolicy.EffectiveTier(TrustTier.Active, StandingPolicy.InForce(history, now)) is not (TrustTier.Banned or TrustTier.Suspended);
+        return IsUsable(await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Owner, ownerId), cancellationToken), now);
     }
+
+    /// <summary>True when an owner who holds the role may use it now, by the owner's whole enforcement history.</summary>
+    public static bool IsUsable(IReadOnlyList<EnforcementAction> ownerHistory, DateTimeOffset now) =>
+        // The stored tier is not the question here, so the policy starts from a tier no sanction produces.
+        StandingPolicy.EffectiveTier(TrustTier.Active, StandingPolicy.InForce(ownerHistory, now)) is not (TrustTier.Banned or TrustTier.Suspended);
 }

@@ -143,6 +143,16 @@
   font-size: 14px;
 }
 
+.outcome {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.rows li > .problem,
+.rows li > .outcome {
+  flex-basis: 100%;
+}
+
 .actions {
   display: flex;
   gap: 16px;

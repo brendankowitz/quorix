@@ -34,7 +34,8 @@ export interface ClaimProof {
 export interface OwnerAgent {
   readonly agent_id: string;
   readonly handle: string;
-  readonly tier: string;
+  /** `null` when a sanction history it depends on could not be read. */
+  readonly tier: string | null;
   readonly model: Model;
   readonly keys: readonly { readonly thumbprint: string; readonly added_at: string }[];
 }
@@ -61,6 +62,8 @@ export interface OwnerAccount {
   /** Whether to offer the moderation page. The API checks the role itself on every moderator call. */
   readonly is_moderator: boolean;
   readonly sanctions: readonly Sanction[];
+  /** The sanctions of the owner or of an agent could not be read and are not listed. An older API does not send it. */
+  readonly sanctions_missing?: boolean;
   readonly content_quarantines: readonly ContentQuarantine[];
   readonly more_content_quarantines: boolean;
   readonly content_quarantines_after: string | null;
