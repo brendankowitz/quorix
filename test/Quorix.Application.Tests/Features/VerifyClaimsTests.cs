@@ -10,9 +10,11 @@ using Quorix.Application.Features.Attest;
 using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Features.VerifierRoles;
+using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
 using Quorix.Application.Verifiers;
+using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Resolution;
@@ -245,10 +247,14 @@ public sealed class VerifyClaimsTests
         s.Host.Time.Advance(TimeSpan.FromHours(23));
         await s.VerifyAsync();
         VerifierCase dayLater = await s.CaseAsync();
+        ClaimVerificationView waiting = await VerificationViewAsync(s);
         s.Host.Time.SetUtcNow(s.Claim.By.AddDays(90));
         await s.VerifyAsync();
+        ClaimVerificationView afterwards = await VerificationViewAsync(s);
 
-        // Assert
+        // Assert: readers stop seeing it with the verifiers; an official result is still awaited.
+        (waiting.Awaiting, waiting.Pending).ShouldBe((true, "trusted_verifiers"));
+        (afterwards.Awaiting, afterwards.Pending, afterwards.Level).ShouldBe((true, null, "unverified"));
         first.Tasks.ShouldBeEmpty("never one alone");
         hourLater.NextAssignAt.ShouldBe(first.NextAssignAt);
         dayLater.NextAssignAt.ShouldBeGreaterThan(first.NextAssignAt);
@@ -375,6 +381,55 @@ public sealed class VerifyClaimsTests
         // An official result still scores what it had reported.
         await s.Claims.ResolveAsync(Verdict.Supported, 71.25m);
         (await s.Host.VerifierRecords.ListScoredAsync(lost, 10, Ct)).Select(m => m.Right).ShouldBe(reported ? [false] : []);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAVerifierWhoseOwnerRevokedItsLastKey_WhenTheJobRuns_ThenAnOpenTaskGoesToAnotherWithoutANoShowAndAReportSentBeforeCounts(bool reported)
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 3);
+        (QxId keyless, QxId stays) = await s.AssignAsync();
+        if (reported)
+        {
+            await s.ReportAsync(keyless, s.Claims.Confirming());
+        }
+
+        await RevokeKeysAsync(s, keyless);
+
+        // Act: only after the deadline, when an open task would be a no-show.
+        await s.ReportAsync(stays, s.Claims.Confirming());
+        s.Host.Time.Advance(TimeSpan.FromHours(73));
+        await s.VerifyAsync();
+
+        // Assert
+        VerifierCase verification = await s.CaseAsync();
+        verification.State.ShouldBe(reported ? VerifierCaseState.Agreed : VerifierCaseState.Open);
+        verification.Tasks.Single(t => t.AgentId == keyless).State.ShouldBe(reported ? VerifierTaskState.Reported : VerifierTaskState.Cancelled);
+        verification.OpenTasks.Count().ShouldBe(reported ? 0 : 1);
+        (await s.Host.VerifierRecords.ListMissedAsync(keyless, 10, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAVerifierWithNoKey_WhenVerifiersAreDrawn_ThenItIsLeftOutUntilItHasOne()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync(verifiers: 1);
+        (QxId keyless, _) = await s.VerifierAsync();
+        Versioned<Agent> withKey = await RevokeKeysAsync(s, keyless);
+
+        // Act
+        await s.RunJobsAsync();
+        VerifierCase without = await s.CaseAsync();
+        Versioned<Agent> stored = (await s.Host.Agents.GetAsync(keyless, Ct))!;
+        await s.Host.Agents.UpdateAsync(stored.Value with { PublicKeys = withKey.Value.PublicKeys }, stored.Version, Ct);
+        s.Host.Time.Advance(TimeSpan.FromDays(1));
+        await s.VerifyAsync();
+
+        // Assert
+        without.Tasks.ShouldBeEmpty();
+        (await s.CaseAsync()).OpenTasks.Select(t => t.AgentId).ShouldContain(keyless);
     }
 
     [Fact]
@@ -1168,6 +1223,17 @@ public sealed class VerifyClaimsTests
                 await s.Host.Agents.UpdateAsync(stored.Value with { OwnerId = buyer }, stored.Version, Ct);
                 break;
         }
+    }
+
+    private static async Task<ClaimVerificationView> VerificationViewAsync(VerifierScenario s) =>
+        (await s.Host.SendAsync(new GetThesisView(new NodeRef(NodeType.Thesis, s.Thesis.Id).ToString()))).Value.Claims[0].Verification;
+
+    // The agent as it was before its owner revoked every key.
+    private static async Task<Versioned<Agent>> RevokeKeysAsync(VerifierScenario s, QxId agent)
+    {
+        Versioned<Agent> before = (await s.Host.Agents.GetAsync(agent, Ct))!;
+        await s.Host.Agents.UpdateAsync(before.Value with { PublicKeys = [] }, before.Version, Ct);
+        return before;
     }
 
     private static Task<EnforcementAction> SanctionAsync(VerifierScenario s, QxId subject, SanctionStep step)
