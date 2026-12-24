@@ -4,6 +4,9 @@ import { QuorixApiError } from "@/lib/api/errors";
 import { searchExample } from "@/lib/fixtures/search";
 import { renderSearchPage } from "./searchPage";
 
+// These tests render without a request, so without its headers.
+vi.mock("@/lib/visitorNetwork", () => ({ visitorKey: async () => undefined }));
+
 const search = vi.hoisted(() => vi.fn());
 const mode = vi.hoisted(() => ({ is: "live" }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/search" }));
