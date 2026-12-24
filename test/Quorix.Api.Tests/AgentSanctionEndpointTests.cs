@@ -13,7 +13,7 @@ using Quorix.Domain.Identifiers;
 
 namespace Quorix.Api.Tests;
 
-/// <summary>A moderator's sanctions on agents over HTTP with real sign-in: who may send them and what a ban does to the agent.</summary>
+/// <summary>A moderator's sanctions on agents and the list of open appeals, over HTTP with real sign-in: who may use them, what a ban does to the agent and what the list shows to whom.</summary>
 public sealed class AgentSanctionEndpointTests : IClassFixture<PasskeyApi>
 {
     private const string Sanctions = "/v1/moderation/sanctions";
@@ -111,6 +111,51 @@ public sealed class AgentSanctionEndpointTests : IClassFixture<PasskeyApi>
         (await PathsAsync(badList)).ShouldBe(["action", "evidence[0]", "evidence[1]"], ignoreOrder: true);
         nulls.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         suspended.StatusCode.ShouldBe(HttpStatusCode.Created, await suspended.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task GivenAnAppealedSuspension_WhenEachModeratorReadsTheOpenAppeals_ThenItIsListedUntilItIsDecidedAndNotToItsOwner()
+    {
+        // Arrange: the owner is a moderator too.
+        const string Appeals = "/v1/moderation/appeals";
+        using OwnerBrowser anonymous = new(_factory);
+        using OwnerBrowser plain = await OwnerBrowser.SignedUpAsync(_factory);
+        using OwnerBrowser owner = await ModeratorAsync();
+        using OwnerBrowser moderator = await ModeratorAsync();
+        using OwnerBrowser second = await ModeratorAsync();
+        using TestAgent agent = await ClaimedAsync(owner);
+        JsonObject action = await TestAgent.Json(await moderator.SendAsync(HttpMethod.Post, Sanctions, new { agent = agent.AgentId, action = "suspend", days = 3, reason_code = "spam", evidence = new[] { agent.AgentId } }));
+        string actionId = (string)action["action_id"]!;
+        (await owner.SendAsync(HttpMethod.Post, "/v1/appeals", new { subject = agent.AgentId, action_id = actionId })).EnsureSuccessStatusCode();
+
+        // Act
+        using HttpResponseMessage noSession = await anonymous.SendAsync(HttpMethod.Get, Appeals);
+        using HttpResponseMessage noRole = await plain.SendAsync(HttpMethod.Get, Appeals);
+        JsonObject? toSecond = await ListedAsync(second);
+        JsonObject? toModerator = await ListedAsync(moderator);
+        JsonObject? toOwner = await ListedAsync(owner);
+        using HttpResponseMessage badCursor = await second.SendAsync(HttpMethod.Get, $"{Appeals}?cursor=x");
+        using HttpResponseMessage decided = await second.SendAsync(HttpMethod.Post, $"{Appeals}/decision", new { subject = (string)toSecond!["subject"]!, action_id = (string)toSecond["action_id"]!, overturn = false });
+        JsonObject? afterwards = await ListedAsync(second);
+
+        // Assert
+        (noSession.StatusCode, noRole.StatusCode).ShouldBe((HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden));
+        toSecond.Select(p => p.Key).ShouldBe(["subject", "action_id", "step", "reason_code", "starts_at", "ends_at", "evidence", "appealed_at", "needs_another_moderator"]);
+        ((string)toSecond["action_id"]!, (string)toSecond["step"]!, (string)toSecond["reason_code"]!, (bool)toSecond["needs_another_moderator"]!).ShouldBe((actionId, "Suspension", "spam", false));
+        ((bool)toModerator!["needs_another_moderator"]!).ShouldBeTrue();
+        toOwner.ShouldBeNull();
+        (await PathsAsync(badCursor)).ShouldBe(["cursor"]);
+        decided.StatusCode.ShouldBe(HttpStatusCode.OK, await decided.Content.ReadAsStringAsync(Ct));
+        afterwards.ShouldBeNull();
+
+        // Another test's appeals can be on the list too.
+        async Task<JsonObject?> ListedAsync(OwnerBrowser browser)
+        {
+            JsonObject page = await TestAgent.Json(await browser.SendAsync(HttpMethod.Get, Appeals));
+            ((int)page["unreadable"]!).ShouldBe(0, page.ToJsonString());
+            page.ContainsKey("next_cursor").ShouldBeTrue();
+            return page["appeals"]!.AsArray().Select(a => a!.AsObject()).SingleOrDefault(a => (string)a["subject"]! == agent.AgentId);
+        }
     }
 
     private static async Task<string[]> PathsAsync(HttpResponseMessage response)

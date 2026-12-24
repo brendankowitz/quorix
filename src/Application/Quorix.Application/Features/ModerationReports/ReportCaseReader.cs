@@ -154,6 +154,22 @@ public sealed class ReportCaseReader(
         }
     }
 
+    /// <summary>
+    /// The same rule for the subject of a sanction, which can also be an owner: that is the moderator's own case when it is
+    /// their account. <paramref name="judged"/> is the version the sanction is about.
+    /// </summary>
+    /// <returns>What the moderator may do and, for <see cref="CaseAccess.Unreadable"/>, what failed.</returns>
+    public async Task<(CaseAccess Access, string? Failure)> AccessAsync(QxId moderatorId, NodeRef subject, int? judged, CancellationToken cancellationToken)
+    {
+        if (subject.Type == NodeType.Owner)
+        {
+            return (subject.Id == moderatorId ? CaseAccess.Own : CaseAccess.Readable, null);
+        }
+
+        CaseReading read = await ReadAsync(moderatorId, subject, open: null, judged, cancellationToken);
+        return (read.Access, read.Failure);
+    }
+
     /// <summary>The version of a thesis or strategy; null for a node that has none.</summary>
     public static int? VersionOf(object node) => node switch
     {

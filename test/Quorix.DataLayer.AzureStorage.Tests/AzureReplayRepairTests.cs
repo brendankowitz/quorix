@@ -401,7 +401,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         ContentAuthors authors = new(storage.Theses, storage.Strategies, storage.Learnings, storage.Content, storage.Instruments, new AuthoredText(new PlatformContext(directory), catalog));
         EnforcementLister lister = new(storage.EnforcementList, storage.Agents, authors, new EnforcementListOrder(storage.HashKeys, NullLogger<EnforcementListOrder>.Instance), NullLogger<EnforcementLister>.Instance);
         EnforcementService enforcement = new(
-            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, authors, lister, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
+            storage.Enforcement, storage.Agents, storage.Owners, storage.Theses, storage.Strategies, authors, new OpenAppeals(storage.JobCheckpoints), lister, new QxIdGenerator(clock, new QxIdGeneratorOptions { InstanceId = 3 }), rules, storage.VisibilityOutbox, storage.Visibility, clock);
         ListingReconciler listings = new(storage.Theses, storage.Directions, storage.TrackRecords, storage.VisibilityOutbox, standing, clock);
         ReplayAcceptedWriteHandler handler = new(
             storage.Theses,

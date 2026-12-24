@@ -36,3 +36,25 @@ public sealed record NetworkSanctionRequest(string Network, NetworkSanctionActio
 public sealed record LiftNetworkSanctionRequest(string ReasonCode);
 
 public sealed record NetworkSanctionResponse(string Id, string Network, NetworkSanctionAction Action, string ReasonCode, DateTimeOffset StartsAt, DateTimeOffset EndsAt, string? Supersedes);
+
+/// <summary>
+/// An appeal that waits for a decision. <c>subject</c> and <c>action_id</c> are what the decision and the quarantined
+/// text are asked for with; the rest describes the sanction. <c>needs_another_moderator</c> is true when the caller took
+/// part in it and so cannot decide.
+/// </summary>
+public sealed record OpenAppealResponse(
+    string Subject,
+    string ActionId,
+    string Step,
+    string ReasonCode,
+    DateTimeOffset StartsAt,
+    DateTimeOffset? EndsAt,
+    IReadOnlyList<string> Evidence,
+    DateTimeOffset AppealedAt,
+    bool NeedsAnotherModerator);
+
+/// <summary>
+/// One page of open appeals, oldest first. A page can hold fewer than asked for and still have a <c>next_cursor</c>.
+/// <c>unreadable</c> counts appeals of this page that are shown to no moderator because their record cannot be read.
+/// </summary>
+public sealed record OpenAppealPageResponse(IReadOnlyList<OpenAppealResponse> Appeals, string? NextCursor, int Unreadable);

@@ -122,6 +122,7 @@ public sealed class ApplicationModule : Module
         builder.RegisterType<QuotaCharger>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementListOrder>().AsSelf().SingleInstance();
         builder.RegisterType<EnforcementLister>().AsSelf().InstancePerLifetimeScope();
+        builder.RegisterType<OpenAppeals>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<EnforcementService>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteSafetyContext>().AsSelf().InstancePerLifetimeScope();
         builder.RegisterType<WriteCommitter>().AsSelf().InstancePerLifetimeScope();

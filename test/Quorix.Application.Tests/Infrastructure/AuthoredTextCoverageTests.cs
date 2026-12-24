@@ -56,6 +56,7 @@ public sealed class AuthoredTextCoverageTests
         ["DecideReportCase.ReasonCode"] = "Moderator-only and checked by SanctionPolicy against a closed pattern (lower-case letters, digits and underscores, bounded) before anything is recorded, so no credential shape fits.",
         ["SanctionAgent.ReasonCode"] = "Moderator-only and checked by SanctionPolicy against a closed pattern (lower-case letters, digits and underscores, bounded) before anything is recorded; no agent can send it.",
         ["ListReportCases.Cursor"] = "Moderator-only paging token of the open-case list: bound to that list by the store, refused otherwise, never stored and never echoed.",
+        ["ListOpenAppeals.Cursor"] = "A sealed paging cursor for the moderators' list of open appeals: opened only with this server's key and for the same moderator, never stored, and never echoed.",
         ["LiftNetworkSanction.ReasonCode"] = "Moderator-only and matched against a closed pattern (no upper case or underscore), so no credential shape fits.",
         ["GetMarketMapView.Market"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",
         ["GetInstrumentView.Symbol"] = "A read-only lookup key for a public view: matched against stored identifiers, never stored, never echoed in an error, and an unmatched value is not found.",

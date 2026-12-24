@@ -35,6 +35,7 @@ public sealed class EnforcementService(
     IThesisStore theses,
     IStrategyStore strategies,
     ContentAuthors authors,
+    OpenAppeals openAppeals,
     EnforcementLister lister,
     IQxIdGenerator ids,
     RulesOptions rules,
@@ -330,16 +331,29 @@ public sealed class EnforcementService(
 
         // A concurrent request for the same appeal wins the same way; anything else that superseded the
         // sanction first (a decision, a withdrawal) means it changed under us.
-        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Appeal = AppealState.Requested }, cancellationToken);
+        // Listed for the moderators first, under the ID the appeal is then recorded with, so no appeal is recorded unlisted.
+        QxId appealId = ids.NewId();
+        await openAppeals.AddAsync(subject, appealId, cancellationToken);
+        QxResult<EnforcementAction> superseded = await SupersedeAsync(current, current with { Id = appealId, Appeal = AppealState.Requested }, cancellationToken);
         if (!superseded.IsSuccess)
         {
             return superseded;
         }
 
         EnforcementAction recorded = superseded.Value;
-        return recorded.Appeal == AppealState.Requested
-            ? QxResult.Success(recorded)
-            : QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
+        if (recorded.Appeal != AppealState.Requested)
+        {
+            return QxResult.Failure<EnforcementAction>(QxError.Conflict("This sanction changed while the appeal was being filed; read it again."));
+        }
+
+        if (recorded.Id != appealId)
+        {
+            // An earlier request reserved the appeal. If it stopped before recording it, this one just did, maybe long
+            // after its entry was dropped.
+            await openAppeals.AddAsync(subject, recorded.Id, cancellationToken);
+        }
+
+        return QxResult.Success(recorded);
     }
 
     /// <summary>
@@ -486,14 +500,15 @@ public sealed class EnforcementService(
     // registers a new key, because the old one may be what was abused.
     private async Task CompleteDecisionAsync(EnforcementAction decided, CancellationToken cancellationToken)
     {
-        if (decided.Appeal != AppealState.Overturned)
+        if (decided.Appeal == AppealState.Overturned)
         {
-            return;
+            VisibilityMark? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, decided.Id, cancellationToken);
+            await RestoreTiersAsync(decided, cancellationToken);
+            await QueueVisibilityAsync(mark, cancellationToken);
         }
 
-        VisibilityMark? mark = await MarkVisibilityAsync(decided.Step, decided.Subject, decided.Id, cancellationToken);
-        await RestoreTiersAsync(decided, cancellationToken);
-        await QueueVisibilityAsync(mark, cancellationToken);
+        // A decision supersedes the appeal it decides.
+        await openAppeals.SettleAsync(decided.Subject, decided.Supersedes!.Value, cancellationToken);
     }
 
     /// <summary>
