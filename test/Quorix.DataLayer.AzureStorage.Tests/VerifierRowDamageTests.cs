@@ -40,6 +40,8 @@ public sealed class VerifierRowDamageTests(AzuriteFixture fixture)
     [InlineData("t", "\"a\":>\"a\":null,\"x\":")]
     [InlineData("t", "\"at\":>\"at\":-")]
     [InlineData("t", "\"sr\":>\"sr\":null,\"x\":")]
+    [InlineData("t", "\"ov\":>\"x\":")]
+    [InlineData("t", "\"ov\":>\"ob\":true,\"ov\":")]
     [InlineData("t", "\"rh\":>\"x\":")]
     [InlineData("t", "\"rl\":>\"x\":")]
     [InlineData("t", "\"rf\":>\"x\":")]

@@ -44,7 +44,7 @@ public sealed class ListingReconciler(
         IReadOnlyList<ClaimResolution> verdicts = await theses.GetResolutionsAsync(thesis.Ref, cancellationToken);
 
         // The summary never takes a kill back, so it waits for the official verdict: one can still reject what trusted
-        // verifiers found met. Until then such a thesis keeps its owner on its side there.
+        // verifiers found met. Until then such a thesis keeps its owner on its side there, which only a listing cut at its maximum reads.
         bool killed = ThesisFacts.IsKilled(thesis, [.. verdicts.Where(v => v.Verification.Level != VerificationLevel.Verified)]);
         (bool Hidden, long Generation) decision = await DecideAsync(thesis.AgentId, cancellationToken);
         for (int round = 0; round < MaxRounds; round++)

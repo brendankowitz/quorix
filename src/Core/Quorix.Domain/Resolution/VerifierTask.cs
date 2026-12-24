@@ -27,14 +27,14 @@ public sealed record VerifierTask(
     string? Salt)
 {
     /// <summary>
-    /// True when the place exists, the report, its time and its salt are all there or all absent, and the state agrees: a
+    /// True when the place exists, the report, its time and its salt are all there or all absent, the report is consistent, and the state agrees: a
     /// reported task has them, a cancelled one may, an open or missed one does not. Stores refuse to write or read any other task.
     /// </summary>
     public bool IsConsistent =>
         Slot is >= 1 and <= VerifierCase.Places && (Report, ReportedAt, Salt) switch
         {
             (null, null, null) => State is VerifierTaskState.Open or VerifierTaskState.Missed or VerifierTaskState.Cancelled,
-            (not null, not null, not null) => State is VerifierTaskState.Reported or VerifierTaskState.Cancelled,
+            ({ IsConsistent: true }, not null, not null) => State is VerifierTaskState.Reported or VerifierTaskState.Cancelled,
             _ => false,
         };
 }

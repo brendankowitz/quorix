@@ -144,6 +144,23 @@ public abstract class VerifierStoreContract(IStorageFactory factory) : StorageCo
     }
 
     [Theory]
+    [InlineData(99, false, (int)AttestationSourceKind.Filing, "8-K", null)]
+    [InlineData((int)AttestationStance.Dispute, false, 99, "8-K", null)]
+    [InlineData((int)AttestationStance.Dispute, false, (int)AttestationSourceKind.Filing, null, null)]
+    [InlineData((int)AttestationStance.Dispute, null, (int)AttestationSourceKind.Filing, "8-K", null)]
+    [InlineData((int)AttestationStance.Dispute, false, (int)AttestationSourceKind.Filing, "8-K", 5L)]
+    public async Task GivenAReportThatContradictsItself_WhenSaved_ThenItIsRefusedAndNothingIsStored(int stance, bool? occurred, int kind, string? source, long? value)
+    {
+        // Arrange
+        AttestedReport report = new((AttestationStance)stance, value is { } micros ? new MetricValue(micros) : null, occurred, At, null, null, (AttestationSourceKind)kind, source!, At);
+        VerifierCase stored = VerifierCase.Request(Samples.NewId(), new VersionRef(Samples.NewId(), 1), At) with { Tasks = [Task(1, VerifierTaskState.Reported, report)] };
+
+        // Act and assert
+        await Should.ThrowAsync<ArgumentException>(async () => await Storage.Verifiers.SaveCaseAsync(stored, null, Ct));
+        (await Storage.Verifiers.GetCaseAsync(stored.ClaimId, Ct)).ShouldBeNull();
+    }
+
+    [Theory]
     [InlineData(0, 1, (int)VerifierTaskState.Open, null)]
     [InlineData(99, 1, (int)VerifierTaskState.Open, null)]
     [InlineData(1, 0, (int)VerifierTaskState.Open, null)]

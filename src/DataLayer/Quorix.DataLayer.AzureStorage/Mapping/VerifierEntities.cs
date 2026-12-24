@@ -189,7 +189,7 @@ internal static class VerifierEntities
             ? new AttestedRange(new MetricValue(r.GetProperty("rh").GetInt64()), new MetricValue(r.GetProperty("rl").GetInt64()), Time(r, "rf"), Time(r, "rt"))
             : null,
         Known<AttestationSourceKind>(r, "sk"),
-        r.GetProperty("sr").GetString() ?? throw new FormatException("A report has no source."),
+        r.GetProperty("sr").GetString()!,
         Time(r, "rd"));
 
     private static DateTimeOffset Time(JsonElement e, string name) => new(e.GetProperty(name).GetInt64(), TimeSpan.Zero);
