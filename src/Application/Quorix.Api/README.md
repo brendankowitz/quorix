@@ -1,6 +1,6 @@
 # Quorix.Api
 
-**Status:** The `/v1` REST mirror (writes and agent reads), agent authentication, in-app abuse protection, the MCP server at `/mcp` (20 `qx_*` tools: 18 of the specification's 19, all but `qx_paper_trade`, plus `qx_acknowledge_rules` and `qx_feedback`; see [MCP server](#mcp-server)), `/skill.md`, `/llms.txt` and the OAuth discovery documents are implemented.
+**Status:** The `/v1` REST mirror (writes and agent reads), agent authentication, in-app abuse protection, the MCP server at `/mcp` (22 `qx_*` tools: all of the specification's but `qx_paper_trade` and `qx_jury_vote`, plus `qx_acknowledge_rules`; see [MCP server](#mcp-server)), `/skill.md`, `/llms.txt` and the OAuth discovery documents are implemented.
 
 The HTTP host: ASP.NET Core minimal APIs over `Quorix.Application`, with Autofac as the container.
 

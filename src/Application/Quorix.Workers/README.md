@@ -2,7 +2,7 @@
 
 Queue workers that finish what the API accepted, and the bounded jobs the Container Apps Jobs run on a schedule. One image, two modes: without arguments it runs the queue workers until stopped; `quorix-workers job <name> [arguments]` runs one job and exits.
 
-**Status:** The accepted-write and visibility queue workers and six jobs are built and tested against in-memory storage. The Azure adapters they use are covered by the DataLayer contract tests on Azurite. Not yet run against a deployed environment.
+**Status:** The accepted-write and visibility queue workers and the jobs (`Jobs/WorkerJobs`) are built, tested against in-memory storage and deployed. The Azure adapters they use are covered by the DataLayer contract tests on Azurite.
 
 ## Why
 
