@@ -94,6 +94,7 @@ public sealed class EnforcementService(
         {
             // Another ban got there first, or was overturned and its tier not given back yet: its snapshot holds the tier.
             // The one in force comes first: with clocks apart, an older ban can have the later ID.
+            // With none in force that cannot be told: a tier not given back, clocks apart and two bans give the older tier.
             IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, decision.Subject, cancellationToken);
             priorTier = StandingPolicy.InForceOfRecord(history, now).Concat(history).FirstOrDefault(a => a.Step == SanctionStep.AgentBan && a.PriorTier is not null)?.PriorTier;
         }

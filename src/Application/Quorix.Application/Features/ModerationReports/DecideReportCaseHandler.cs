@@ -150,7 +150,7 @@ public sealed class DecideReportCaseHandler(
         try
         {
             IReadOnlyList<EnforcementAction> history = await histories.ReadAllAsync(agent, cancellationToken);
-            return history.Count >= MaxHistoryToFinishNotice && history.All(a => a.Id != noticeId);
+            return (history.Count >= MaxHistoryToFinishNotice || !AppealRoom.Fits(history, 1, timeProvider.GetUtcNow())) && history.All(a => a.Id != noticeId);
         }
         catch (EnforcementHistoryTooLongException)
         {
@@ -211,7 +211,9 @@ public sealed class DecideReportCaseHandler(
         // limit. The room that is left is for bans, appeals and automation, so a nearly full history takes no more notices.
         bool notice = acts;
         NodeRef agent = new(NodeType.Agent, file.Snapshot.AuthorAgentId);
-        if (acts && (await histories.ReadAllAsync(agent, cancellationToken)).Count >= MaxHistoryForNotice)
+        if (acts
+            && await histories.ReadAllAsync(agent, cancellationToken) is var history
+            && (history.Count >= MaxHistoryForNotice || !AppealRoom.Fits(history, 1, timeProvider.GetUtcNow())))
         {
             if (request.Action == ReportOutcome.Warned)
             {

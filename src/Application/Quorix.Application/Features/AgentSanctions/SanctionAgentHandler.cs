@@ -9,7 +9,6 @@ using Quorix.Application.Results;
 using Quorix.Application.Standing;
 using Quorix.Application.Writes;
 using Quorix.Domain.Content;
-using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
 
@@ -53,8 +52,9 @@ public sealed class SanctionAgentHandler(
             return await RepeatAsync(decision, history, inForce, cancellationToken);
         }
 
-        // The room left in a nearly full history is for bans, appeals and automation, as for a report's notice.
-        if (history.Count + RowsOwed(history) + 3 > EnforcementHistory.MaxActions
+        // The sanction, its appeal and its decision must fit. The room left in a nearly full history is for bans, appeals
+        // and automation, as for a report's notice.
+        if (!AppealRoom.Fits(history, 3, timeProvider.GetUtcNow())
             || (request.Step != SanctionStep.AgentBan && history.Count >= DecideReportCaseHandler.MaxHistoryForNotice))
         {
             return QxResult.Failure<EnforcementAction>(QxError.Conflict(request.Step == SanctionStep.AgentBan
@@ -74,20 +74,6 @@ public sealed class SanctionAgentHandler(
         return missing.Count > 0
             ? QxResult.Failure<EnforcementAction>(QxError.Invalid(missing))
             : await enforcement.ApplyAsync(decision, cancellationToken);
-    }
-
-    // The rows that the appeals of earlier sanctions can still add: a decision, and before it the appeal if none was filed.
-    // They, the new sanction, its appeal and its decision must fit in a history that can be read.
-    private int RowsOwed(IReadOnlyList<EnforcementAction> history)
-    {
-        HashSet<QxId> superseded = [.. history.Where(a => a.Supersedes is not null).Select(a => a.Supersedes!.Value)];
-        DateTimeOffset appealable = timeProvider.GetUtcNow() - SanctionPolicy.AppealWindow;
-        return history.Where(a => a.Step != SanctionStep.Notice && !superseded.Contains(a.Id)).Sum(a => a.Appeal switch
-        {
-            AppealState.Requested => 1,
-            AppealState.None when a.StartsAt >= appealable => 2,
-            _ => 0,
-        });
     }
 
     private async Task<QxResult<EnforcementAction>> RepeatAsync(SanctionDecision decision, IReadOnlyList<EnforcementAction> history, EnforcementAction[] inForce, CancellationToken cancellationToken)

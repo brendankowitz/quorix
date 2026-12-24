@@ -594,6 +594,45 @@ public sealed class ModerationCaseTests
         (await host.ReportCases.GetOpenAsync(world.Thesis, Ct)).ShouldBeNull();
     }
 
+    [Theory]
+    [InlineData(false, 0, true)]
+    [InlineData(false, 1, false)]
+    [InlineData(true, 0, true)]
+    [InlineData(true, 1, false)]
+    public async Task GivenManyOpenAppeals_WhenTheAgentIsWarned_ThenTheNoticeIsAddedOnlyIfTheirDecisionsStillFit(bool earlier, int over, bool added)
+    {
+        // Arrange: a sanction and its open appeal take two actions and owe one.
+        const int Appeals = 200;
+        using TestHost host = Host();
+        World world = await World.CreateAsync(host);
+        QxId caseId = await world.OpenCaseAsync();
+        NodeRef agent = new(NodeType.Agent, world.Author);
+        DateTimeOffset start = host.Time.GetUtcNow().AddDays(-2);
+        for (int i = 0; i < Appeals; i++)
+        {
+            EnforcementAction suspension = new(TestHost.NewId(), agent, SanctionStep.Suspension, "spam", [agent], DecisionMaker.Human, [TestHost.NewId()], start, start.AddDays(1), AppealState.None, null);
+            await host.Enforcement.AppendAsync(suspension, Ct);
+            await host.Enforcement.AppendAsync(suspension with { Id = TestHost.NewId(), Appeal = AppealState.Requested, Supersedes = suspension.Id }, Ct);
+        }
+
+        await OverfillAsync(host, agent, EnforcementHistory.MaxActions - (3 * Appeals) - 1 + over);
+        if (earlier)
+        {
+            await host.ReportCases.DecideAsync(
+                new ReportDecision(caseId, world.Thesis, ReportOutcome.Warned, "spam", world.Moderator, host.Time.GetUtcNow(), "1", world.Author, TestHost.NewId(), null) { Revision = 1, Version = 1 },
+                Ct);
+        }
+
+        int before = host.Enforcement.All.Count(a => a.Subject == agent);
+
+        // Act
+        QxResult<ReportDecision> warned = await host.SendAsync(Decide(world, caseId, ReportOutcome.Warned, 1, "spam"));
+
+        // Assert
+        (warned.IsSuccess, warned.Error?.Code).ShouldBe((added, added ? null : QxErrorCodes.Conflict));
+        host.Enforcement.All.Count(a => a.Subject == agent).ShouldBe(before + (added ? 1 : 0));
+    }
+
     [Fact]
     public async Task GivenAnAgentJustUnderTheNoticeLimit_WhenItIsWarned_ThenTheNoticeIsRecorded()
     {
