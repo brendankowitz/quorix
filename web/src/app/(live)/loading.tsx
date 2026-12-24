@@ -15,10 +15,11 @@ export default function Loading() {
   return (
     <div data-loading>
       <PageShell>
-        <p className={styles.wait} role="status">
-          Loading…
-        </p>
-        <p className={styles.reason}>After a quiet spell the service takes up to a minute to start. The page will appear here by itself.</p>
+        {/* One live region for both, so that a screen reader says the reason too when it appears. */}
+        <div className={styles.wait} role="status">
+          <p>Loading…</p>
+          <p className={styles.reason}>After a quiet spell the service takes up to a minute to start. The page will appear here by itself.</p>
+        </div>
       </PageShell>
       <noscript>
         <style>{`[data-loading] { display: none } div[hidden][id^="S:"] { display: block !important }`}</style>

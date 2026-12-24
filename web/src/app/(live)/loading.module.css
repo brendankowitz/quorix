@@ -1,13 +1,14 @@
 .wait {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 680px;
   color: var(--qx-text-muted);
   font-size: 16px;
 }
 
 /* Most pages arrive within a second or two; only a longer wait needs a reason. */
 .reason {
-  color: var(--qx-text-muted);
-  font-size: 16px;
-  max-width: 680px;
   visibility: hidden;
   animation: appear 0s 4s forwards;
 }

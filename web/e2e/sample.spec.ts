@@ -308,7 +308,7 @@ test.describe("while the API is still starting", () => {
     const errors = collectErrors(page);
     await page.goto(slow("script", testInfo), { waitUntil: "commit" });
     const loading = page.getByRole("status").filter({ hasText: "Loading…" });
-    const reason = page.getByText("takes up to a minute to start");
+    const reason = loading.getByText("takes up to a minute to start");
     await expect(loading).toBeVisible({ timeout: 2_000 });
     await expect(page.getByRole("link", { name: "Leaderboards" }).first()).toBeAttached();
     await expect(reason).toBeHidden();
