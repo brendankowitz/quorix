@@ -78,4 +78,36 @@ public sealed class OwnerAccountTests
 
         await Should.ThrowAsync<IOException>(() => host.SendAsync(new GetOwnerAccount(ownerId)));
     }
+
+    [Theory]
+    [InlineData(NodeType.Agent)]
+    [InlineData(NodeType.Owner)]
+    public async Task GivenADamagedHistory_WhenTheOwnerReadsTheAccount_ThenSanctionsAreMissingAndNoTierRestsOnIt(NodeType kind)
+    {
+        // Arrange
+        using TestHost host = new();
+        (QxId agentId, QxId ownerId) = await host.SeedAgentAsync();
+        (QxId otherId, _) = await host.SeedAgentAsync(ownerId: ownerId);
+        host.Enforcement.DamagedListOf = new NodeRef(kind, kind == NodeType.Agent ? agentId : ownerId);
+
+        // Act
+        OwnerAccountView account = (await host.SendAsync(new GetOwnerAccount(ownerId))).Value;
+
+        // Assert
+        account.SanctionsMissing.ShouldBeTrue();
+        account.Agents.Select(a => a.Agent.Id).ShouldBe([agentId, otherId]);
+        account.Agents[0].Tier.ShouldBeNull();
+        account.Agents[1].Tier.ShouldBe(kind == NodeType.Agent ? TrustTier.Active : null);
+    }
+
+    [Fact]
+    public async Task GivenACancellationWhileAHistoryIsRead_WhenTheOwnerReadsTheAccount_ThenTheReadFails()
+    {
+        using TestHost host = new();
+        (_, QxId ownerId) = await host.SeedAgentAsync();
+        host.Enforcement.FailNextList = new OperationCanceledException();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => host.SendAsync(new GetOwnerAccount(ownerId)));
+        host.Enforcement.FailNextList.ShouldBeNull("the history was the read that was cancelled");
+    }
 }
