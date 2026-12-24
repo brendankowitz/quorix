@@ -10,6 +10,7 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Reads;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Verifiers;
 using Quorix.Application.Views;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
@@ -32,6 +33,8 @@ namespace Quorix.Application.Features.Views;
 /// and counts toward no minimum and no tally: a reader who saw the week before knows which row is new.</item>
 /// <item>No row says how its appeal went. What an appeal restores is public again at once, so the one row that changed
 /// would be known to be its author's. The appeals of a week and step are counted together instead.</item>
+/// <item>A change of the trusted verifier role is no sanction, and the agent's profile lists it with its date. So its row always
+/// shows its details, under a step of its own (<see cref="RoleChangeStep"/>), and counts toward no minimum and no tally.</item>
 /// <item>A row that is not shown leaves no trace: the page's length, its cursor and its validator depend only on the
 /// items shown. So the cursor names the last of those, not a storage position, which a hidden row would shift. Only a page
 /// that shows nothing goes on from a row it read or, when it read none, from a storage position.</item>
@@ -46,6 +49,9 @@ public sealed partial class GetEnforcementViewHandler(
     TimeProvider timeProvider,
     ILogger<GetEnforcementViewHandler> logger) : IRequestHandler<GetEnforcementView, QxResult<EnforcementView>>
 {
+    /// <summary>The step shown for a change of the trusted verifier role; it is recorded as a notice.</summary>
+    public const string RoleChangeStep = "verifier_role";
+
     /// <summary>The most items one page returns.</summary>
     public const int PageLimit = 20;
 
@@ -188,7 +194,7 @@ public sealed partial class GetEnforcementViewHandler(
                         }
 
                         items.Add(item);
-                        if (!item.Withheld)
+                        if (item is { Withheld: false, Step: not RoleChangeStep })
                         {
                             read.CountAppealsOf(row.Entry);
                         }
@@ -254,6 +260,11 @@ public sealed partial class GetEnforcementViewHandler(
 
             DateTimeOffset week = EnforcementListOrder.WeekOf(entry.ListingId.Timestamp);
             string weekOf = Day(week);
+            if (VerifierReasonCodes.IsRoleChange(original))
+            {
+                return new EnforcementListItem(weekOf, Withheld: false, RoleChangeStep, original.ReasonCode, "none", original.DecidedBy == DecisionMaker.Operator ? "operator" : "automated");
+            }
+
             if (IsLate(entry, recorded) || !await EnoughOwnersAsync(week, original.Step))
             {
                 return new EnforcementListItem(weekOf, Withheld: true, null, null, null, null);
@@ -305,7 +316,7 @@ public sealed partial class GetEnforcementViewHandler(
                         return null;
                     }
 
-                    if (known is null || IsLate(entry, known))
+                    if (known is null || IsLate(entry, known) || VerifierReasonCodes.IsRoleChange(known.Action))
                     {
                         continue;
                     }
@@ -317,7 +328,7 @@ public sealed partial class GetEnforcementViewHandler(
                 }
 
                 // A readable history without the action means that it was never recorded, so the ledger does not list it.
-                if (history.FirstOrDefault(r => r.Action.Id == entry.ActionId) is { Action: { } original } recorded && OriginalOf(entry, recorded) is not null && !IsLate(entry, recorded))
+                if (history.FirstOrDefault(r => r.Action.Id == entry.ActionId) is { Action: { } original } recorded && OriginalOf(entry, recorded) is not null && !IsLate(entry, recorded) && !VerifierReasonCodes.IsRoleChange(original))
                 {
                     if (WithAppealOf(counts, original, Settled(history, original)) is not { } more)
                     {
@@ -513,8 +524,8 @@ public sealed partial class GetEnforcementViewHandler(
                     return false;
                 }
 
-                // A sanction that failed half way leaves a row without an action. It must not vouch for others, nor may a late one.
-                if (await OriginalAsync(entry) is { } recorded && !IsLate(entry, recorded) && owners.Add(owner) && owners.Count == MinOwners)
+                // A sanction that failed half way leaves a row without an action. It must not vouch for others, nor may a late one or a role change.
+                if (await OriginalAsync(entry) is { } recorded && !IsLate(entry, recorded) && !VerifierReasonCodes.IsRoleChange(recorded.Action) && owners.Add(owner) && owners.Count == MinOwners)
                 {
                     return true;
                 }

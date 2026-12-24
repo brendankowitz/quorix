@@ -9,6 +9,7 @@ using Quorix.Application.Attestations;
 using Quorix.Application.Learnings;
 using Quorix.Application.Resolutions;
 using Quorix.Application.Results;
+using Quorix.Application.Verifiers;
 using Quorix.Application.Visibility;
 using Quorix.Domain.Contexts;
 using Quorix.Domain.Identifiers;
@@ -36,6 +37,7 @@ public sealed partial class RebuildAggregatesHandler(
     ILearningEvidenceStore evidence,
     ResolutionRecorder recorder,
     AttestationLedger attestations,
+    VerifierLedger verifiers,
     ListingReconciler listings,
     LearningStateService states,
     IJobCheckpointStore checkpoints,
@@ -406,9 +408,29 @@ public sealed partial class RebuildAggregatesHandler(
             {
                 await WorkAsync(run, cancellationToken, read);
             }
+
+            if (at.InnerSkip == nextClaim.InnerSkip && !await RebuildVerifiersAsync(version!, claim, verdict, cancellationToken))
+            {
+                at = at with { Bad = true };
+            }
         }
 
         return nextVersion with { Bad = at.Bad };
+    }
+
+    // The records of the claim's trusted verifiers, as the claim is left: a run that stops before the next position is saved
+    // does it again. False, with the attestations and the other claims unaffected, when it did not settle.
+    private async Task<bool> RebuildVerifiersAsync(Thesis version, Claim claim, ClaimResolution? verdict, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await verifiers.RebuildAsync(version, claim, verdict, cancellationToken);
+        }
+        catch (Exception exception) when (JobFailures.IsItemFailure(exception, cancellationToken))
+        {
+            LogVerifiersFailed(logger, claim.Id, version.Id, exception.GetType().Name);
+            return false;
+        }
     }
 
     // The learning's linked retrospectives (those it was proposed from, then its supporting and contradicting edges, a
@@ -760,6 +782,9 @@ public sealed partial class RebuildAggregatesHandler(
 
     [LoggerMessage(EventId = 3034, Level = LogLevel.Warning, Message = "Aggregates rebuild: the standing of the author of thesis {ThesisId} kept changing while it was reconciled; a walk will settle it.")]
     private static partial void LogReconcileUnsettled(ILogger logger, QxId thesisId);
+
+    [LoggerMessage(EventId = 3150, Level = LogLevel.Error, Message = "Aggregates rebuild: the verification of claim {ClaimId} of thesis {ThesisId} by trusted verifiers cannot be read ({Error}), so their records lack it; the rebuild goes on. Correct its row by hand, then run the rebuild again.")]
+    private static partial void LogVerifiersFailed(ILogger logger, QxId claimId, QxId thesisId, string error);
 
     [LoggerMessage(EventId = 3089, Level = LogLevel.Error, Message = "Aggregates rebuild: the attestations of claim {ClaimId} of thesis {ThesisId} kept changing or failed on their own data ({Error}); skipped, the rebuild goes on.")]
     private static partial void LogAttestationsFailed(ILogger logger, QxId claimId, QxId thesisId, string error);

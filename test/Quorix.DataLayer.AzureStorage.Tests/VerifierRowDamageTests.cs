@@ -134,7 +134,7 @@ public sealed class VerifierRowDamageTests(AzuriteFixture fixture)
         QxId damaged = Samples.NewId(), sound = Samples.NewId();
         foreach (QxId agent in new[] { damaged, sound })
         {
-            await storage.Verifiers.SaveRoleAsync(new VerifierRole(agent, VerifierRoleState.Active, "verifier_role_granted", Samples.Now, "github:operator", 1, 1, Samples.Now, "2026-06"), null, Ct);
+            await storage.Verifiers.SaveRoleAsync(new VerifierRole(agent, VerifierRoleState.Active, "verifier_role_granted", Samples.Now, "github:operator", 1, 1, Samples.Now, Samples.Now, "2026-06"), null, Ct);
         }
 
         TableEntity row = await fixture.Tables.VerifierTasks.GetEntityAsync<TableEntity>("roles", damaged.ToString(), cancellationToken: Ct);

@@ -34,6 +34,7 @@ internal static class VerifierEntities
         ["sq"] = r.Sequence,
         ["o"] = r.Order,
         ["cf"] = Values.Ticks(r.CheckedFrom),
+        ["ga"] = Values.Ticks(r.GrantedAt),
         ["rv"] = r.RulesVersion,
     }.Pruned();
 
@@ -48,6 +49,7 @@ internal static class VerifierEntities
         Values.Int(e, "sq"),
         Values.Long(e, "o"),
         Values.Time(e, "cf"),
+        Values.Time(e, "ga"),
         Values.String(e, "rv"));
 
     public static TableEntity Case(VerifierCase c) => new TableEntity(StorageKeys.ObjectPartition(c.ClaimId), CaseRow)

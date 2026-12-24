@@ -255,7 +255,7 @@ public abstract class VerifierStoreContract(IStorageFactory factory) : StorageCo
     }
 
     private static VerifierRole Role(QxId agent) =>
-        new(agent, VerifierRoleState.Active, "verifier_role_granted", At, "github:quorix-operator", 1, 12, At, "2026-06");
+        new(agent, VerifierRoleState.Active, "verifier_role_granted", At, "github:quorix-operator", 1, 12, At, At.AddDays(-3), "2026-06");
 
     private static VerifierTask Task(int slot, VerifierTaskState state, AttestedReport? report) =>
         new(slot, Samples.NewId(), Samples.NewId(), At, At.AddHours(72), state, report, report is null ? null : At.AddHours(5), report is null ? null : "c2FsdA");

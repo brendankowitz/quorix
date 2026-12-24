@@ -1,6 +1,6 @@
 # Quorix.DataLayer.MarketData
 
-The free data sources of [Amendment A1](../../../docs/spec/amendment-a1-verification-levels.md) section 2, and the production market list built on them. A claim one of these sources settles is **official**; any other claim stays unverified.
+The free data sources of [Amendment A1](../../../docs/spec/amendment-a1-verification-levels.md) section 2, and the production market list built on them. A claim one of these sources settles is **official**; any other claim is left to trusted verifiers and attesters.
 
 **Status:** Implemented and tested against recorded responses (no test touches the network). Not yet run against the live services from a deployed environment.
 

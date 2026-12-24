@@ -9,7 +9,7 @@ using Quorix.Domain.Storage;
 namespace Quorix.Application.Attestations;
 
 /// <summary>
-/// The canonical hash of each record of an attestation's history, as accepted, logged and checked again by a replay. The
+/// The canonical hash of each record of an attestation's history, and of a trusted verifier's report, as accepted, logged and checked again by a replay. The
 /// salt is part of every hash, so a log leaf does not confirm a guess at a report that is still hidden.
 /// </summary>
 public static class AttestationEntries
@@ -36,5 +36,19 @@ public static class AttestationEntries
             : entry > 0 && entry <= history.Corrections.Length ? Hash(agentId, history.Corrections[entry - 1])
             : history.Withdrawal is { } withdrawal ? Hash(agentId, withdrawal)
             : null;
+    }
+
+    /// <summary>The hash of the report on a trusted verifier's task. It leaves out the task's state, which changes later.</summary>
+    public static ContentHash Hash(QxId claimId, VerifierTask reported)
+    {
+        ArgumentNullException.ThrowIfNull(reported);
+        return CanonicalJson.Hash(new { ClaimId = claimId, reported.AgentId, reported.OwnerId, reported.Slot, reported.Report, reported.ReportedAt, reported.Salt });
+    }
+
+    /// <summary>The hash of the report the agent has on its task in <paramref name="verification"/>; null while it has none.</summary>
+    public static ContentHash? StoredHash(VerifierCase verification, QxId agentId)
+    {
+        ArgumentNullException.ThrowIfNull(verification);
+        return verification.ReportedTaskOf(agentId) is { } reported ? Hash(verification.ClaimId, reported) : null;
     }
 }

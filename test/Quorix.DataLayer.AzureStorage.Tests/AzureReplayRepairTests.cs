@@ -26,7 +26,9 @@ using Quorix.DataLayer.AzureStorage.Tables;
 using Quorix.DataLayer.Testing;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
+using Quorix.Domain.Resolution;
 using Quorix.Domain.Storage;
+using Quorix.Domain.Units;
 using Quorix.Markets;
 
 namespace Quorix.DataLayer.AzureStorage.Tests;
@@ -82,6 +84,37 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
         result.IsSuccess.ShouldBeTrue(result.Error?.ToString());
         result.Value.ShouldBe(ReplayOutcome.Completed);
         (await storage.Theses.AllAwaitingAsync(thesis.AgentId, afterExpiry, Ct)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GivenAVerifiersReportStoredWithoutItsLeaf_WhenItsMessageIsReplayed_ThenTheStoredReportHasTheAcceptedHashAndIsLoggedOnce()
+    {
+        // Arrange: every field a report can have, read back from the row before it is hashed again.
+        await using StorageHarness storage = await fixture.CreateAsync();
+        DateTimeOffset at = Samples.Now.AddTicks(1234567);
+        AttestedReport report = new(
+            AttestationStance.Confirm, new MetricValue(71_250_000), null, at, "USD", new AttestedRange(new MetricValue(72_000_000), new MetricValue(-1), at.AddDays(-1), at),
+            AttestationSourceKind.ExchangeClose, "NYSE \"close\" caf\u00e9", at.AddTicks(1));
+        VerifierTask open = new(2, Samples.NewId(), Samples.NewId(), at, at.AddDays(3), VerifierTaskState.Open, null, null, null);
+        VerifierTask reported = open with { State = VerifierTaskState.Reported, Report = report, ReportedAt = at.AddTicks(3), Salt = "00FF" };
+        VerifierCase verification = VerifierCase.Request(Samples.NewId(), new VersionRef(Samples.NewId(), 1), at) with
+        {
+            Tasks = [open with { Slot = 1, AgentId = Samples.NewId(), State = VerifierTaskState.Missed }, reported],
+        };
+        NodeRef claim = new(NodeType.Claim, verification.ClaimId);
+        await storage.Verifiers.SaveCaseAsync(verification, null, Ct);
+        AcceptedWrite message = new(claim, null, AttestationEntries.Hash(claim.Id, reported), reported.ReportedAt.Value)
+        {
+            Attestation = new AcceptedAttestation(reported.AgentId, AcceptedAttestation.VerificationEntry),
+        };
+
+        // Act
+        QxResult<ReplayOutcome> first = await ReplayAsync(storage, message);
+        QxResult<ReplayOutcome> again = await ReplayAsync(storage, message);
+
+        // Assert
+        (first.Value, again.Value).ShouldBe((ReplayOutcome.Completed, ReplayOutcome.Completed));
+        (await storage.Log.FindAsync(claim, null, Ct)).ShouldHaveSingleItem().Hash.ShouldBe(message.Hash);
     }
 
     [Theory]
@@ -376,6 +409,7 @@ public sealed class AzureReplayRepairTests(AzuriteFixture fixture)
             storage.Content,
             storage.Learnings,
             storage.Attestations,
+            storage.Verifiers,
             new AttestationLedger(
                 storage.Attestations, storage.AttestationAccuracy, storage.Theses, storage.VisibilityOutbox, storage.Visibility, standing, directory, new AttestationOptions(), clock, NullLogger<AttestationLedger>.Instance),
             storage.Instruments,

@@ -58,6 +58,8 @@ internal sealed class TestHost : IDisposable
         LearningEvidence = new InMemoryLearningEvidenceStore(jobs);
         Attestations = new HookedAttestationStore(new InMemoryAttestationStore(jobs));
         AttestationAccuracy = new InMemoryAttestationAccuracyStore(jobs);
+        Verifiers = new HookedVerifierStore(new InMemoryVerifierStore(jobs));
+        VerifierRecords = new InMemoryVerifierRecordStore(jobs);
         ContentQuarantines = new InMemoryContentQuarantineStore(jobs);
         LearningList = new InMemoryLearningListStore(jobs);
         AgentList = new InMemoryAgentListStore(jobs);
@@ -127,6 +129,8 @@ internal sealed class TestHost : IDisposable
         builder.RegisterInstance(LearningEvidence).As<ILearningEvidenceStore>();
         builder.RegisterInstance(Attestations).As<IAttestationStore>();
         builder.RegisterInstance(AttestationAccuracy).As<IAttestationAccuracyStore>();
+        builder.RegisterInstance(Verifiers).As<IVerifierStore>();
+        builder.RegisterInstance(VerifierRecords).As<IVerifierRecordStore>();
         builder.RegisterInstance(Maintenance).As<IMaintenanceStore>();
         builder.RegisterInstance(Feedback).As<IFeedbackStore>();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
@@ -225,6 +229,10 @@ internal sealed class TestHost : IDisposable
     public HookedAttestationStore Attestations { get; }
 
     public InMemoryAttestationAccuracyStore AttestationAccuracy { get; }
+
+    public HookedVerifierStore Verifiers { get; }
+
+    public InMemoryVerifierRecordStore VerifierRecords { get; }
 
     /// <summary>The maintenance switch (publishing paused) and the aggregates clearing.</summary>
     public InMemoryMaintenanceStore Maintenance { get; }

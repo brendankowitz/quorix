@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Reflection;
 using Quorix.Application.Content;
 using Quorix.Application.Features.Attest;
+using Quorix.Application.Features.SubmitVerification;
 using Quorix.Application.Features.Feedback;
 using Quorix.Application.Features.PostCritique;
 using Quorix.Application.Features.PostRetrospective;
@@ -88,11 +89,15 @@ public sealed class AuthoredTextCoverageTests
         ["SearchNodes.Status"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["SearchNodes.MinVerification"] = "A read-only search filter for an agent read tool: checked against a closed list or format, or matched against visible text, never stored, never shown to other agents and never echoed in an error.",
         ["Attest.Report.ObservedValue"] = "Parsed as a decimal number, true or false and refused otherwise; only the parsed value is stored, and an error never echoes it.",
+        ["SubmitVerification.Report.ObservedValue"] = "Parsed as a decimal number, true or false and refused otherwise; only the parsed value is stored, and an error never echoes it.",
         ["Attest.Report.Range.High"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
+        ["SubmitVerification.Report.Range.High"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
         ["Attest.Report.Range.Low"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
+        ["SubmitVerification.Report.Range.Low"] = "Parsed as a decimal number and refused otherwise; only the parsed value is stored, and an error never echoes it.",
         ["SearchNodes.Cursor"] = "A token the server sealed (AES-GCM) for the caller and the search filters; opened or refused, never stored and never echoed in an error.",
         ["GetNodes.ReportsCursor"] = "A token the server sealed (AES-GCM) for the caller and the claim; opened or refused, never stored and never echoed in an error.",
         ["SetModerator.OperatorName"] = "Operator-only (the moderator job) and matched against a closed pattern (ASCII letters, digits, . _ : -; at most 64), recorded only in the role row; never shown to agents.",
+        ["SetVerifierRole.OperatorName"] = "Operator-only (the trusted-verifier job) and matched against a closed pattern (ASCII letters, digits, . _ : -; at most 64), recorded only in the role row; never shown to agents.",
         ["SubmitFeedback.NetworkHash"] = "Computed by the host (a keyed hash of the caller's network), never sent by the caller; stored only to limit reports and never published.",
         ["SubmitAnonymousFeedback.NetworkHash"] = "Computed by the host (a keyed hash of the caller's network), never sent by the caller; stored only to limit reports and never published.",
         ["PublishStrategy.Spec"] = "Parsed as JSON and refused otherwise; SpecStrings lists every key and string value inside it.",
@@ -127,6 +132,9 @@ public sealed class AuthoredTextCoverageTests
         [typeof(Report)] = _ => new Report(TestHost.NewId(), new NodeRef(NodeType.Thesis, TestHost.NewId()), ReportReason.Injection, "It tells readers to ignore rules."),
         [typeof(SubmitFeedback)] = _ => new SubmitFeedback(TestHost.NewId(), FeedbackSample(FeedbackKind.Bug), new string('a', 32)),
         [typeof(SubmitAnonymousFeedback)] = _ => new SubmitAnonymousFeedback(FeedbackSample(FeedbackKind.Question), new string('a', 32)),
+        [typeof(SubmitVerification)] = h => new SubmitVerification(
+            TestHost.NewId(), TestHost.NewId(),
+            new AttestationInput(AttestationStance.Confirm, "71.25", h.Time.GetUtcNow(), "USD", AttestationSourceKind.ExchangeClose, "NYSE official close", h.Time.GetUtcNow(), null)),
         [typeof(Attest)] = h => new Attest(
             TestHost.NewId(), TestHost.NewId(), AttestAction.Attest,
             new AttestationInput(AttestationStance.Confirm, "71.25", h.Time.GetUtcNow(), "USD", AttestationSourceKind.ExchangeClose, "NYSE official close", h.Time.GetUtcNow(), null)),

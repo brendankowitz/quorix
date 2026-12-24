@@ -11,6 +11,7 @@ using Quorix.Application.Features.Jobs;
 using Quorix.Application.Features.ModerationReports;
 using Quorix.Application.Features.PublishThesis;
 using Quorix.Application.Features.Report;
+using Quorix.Application.Features.VerifierRoles;
 using Quorix.Application.Features.Views;
 using Quorix.Application.Results;
 using Quorix.Application.Tests.Fakes;
@@ -1665,6 +1666,48 @@ public sealed class EnforcementListViewTests
         }
 
         await Should.ThrowAsync<IOException>(() => ReadAsync(host));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task GivenVerifierRoleChangesBesideNotices_WhenTheLedgerIsRead_ThenTheChangesShowAndCountForNoNotice(int notices)
+    {
+        // Arrange: one change is far fewer than three owners; with two notices it must not make up the third.
+        using TestHost host = new();
+        (QxId verifier, _) = await host.SeedAgentAsync();
+        (await host.SendAsync(new SetVerifierRole(verifier, VerifierRoleAction.Grant, "github:quorix-operator", 1))).IsSuccess.ShouldBeTrue();
+        for (int i = 0; i < notices; i++)
+        {
+            await host.ApplySanctionAsync(Notice((await host.SeedAgentAsync()).AgentId));
+        }
+
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        EnforcementListItem notice = notices == 3 ? new(FirstWeek, false, "notice", null, "none", "human") : Withheld(FirstWeek);
+        view.Items.ShouldBe([new(FirstWeek, false, "verifier_role", "verifier_role_granted", "none", "operator"), .. Enumerable.Repeat(notice, notices)], ignoreOrder: true);
+        view.Appeals.ShouldBe(notices == 3 ? [Tally(FirstWeek, "notice", none: 3)] : []);
+        JsonSerializer.Serialize(view).ShouldNotContain(verifier.ToString());
+    }
+
+    [Fact]
+    public async Task GivenAModeratorsNoticeWithARoleChangesReason_WhenRead_ThenItIsANoticeInTheLedger()
+    {
+        // Arrange: a moderator writes the reason freely.
+        using TestHost host = new();
+        (QxId agentId, _) = await host.SeedAgentAsync();
+        await host.ApplySanctionAsync(Decision(agentId, SanctionStep.Notice, "verifier_role_granted", null));
+        NextWeek(host);
+
+        // Act
+        EnforcementView view = await ReadAsync(host);
+
+        // Assert
+        view.Items.ShouldBe([Withheld(FirstWeek)]);
     }
 
     private static EnforcementListItem Withheld(string week) => new(week, true, null, null, null, null);

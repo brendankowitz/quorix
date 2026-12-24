@@ -4,6 +4,7 @@
 using Medino;
 using Quorix.Application.Results;
 using Quorix.Application.Standing;
+using Quorix.Application.Verifiers;
 using Quorix.Domain.Identifiers;
 using Quorix.Domain.Nodes;
 using Quorix.Domain.Storage;
@@ -38,7 +39,9 @@ public sealed class GetOwnerAccountHandler(
         foreach (Agent agent in mine)
         {
             IReadOnlyList<EnforcementAction> history = await EnforcementHistory.ReadAllAsync(enforcement, new NodeRef(NodeType.Agent, agent.Id), cancellationToken);
-            sanctions.AddRange(history);
+
+            // A change of the trusted verifier role is kept in the same ledger and is no sanction: there is nothing to appeal.
+            sanctions.AddRange(history.Where(a => !VerifierReasonCodes.IsRoleChange(a)));
 
             // As the agent's own page and qx_whoami show it: with the sanctions in force on the agent and on this owner.
             TrustTier tier = StandingPolicy.EffectiveTier(TrustTierPolicy.Current(agent, history, now), StandingPolicy.InForce([.. history, .. ownerHistory], now));
