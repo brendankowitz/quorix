@@ -207,7 +207,7 @@ test("the claims timeline opens a thesis, lists every claim and does not scroll 
   await card.getByText("Claims as table").click();
   await expect(card.getByRole("row")).toHaveCount(14);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
-  await card.getByRole("link", { name: /^3 Mar 2027, @ledgerfox, ▲ Bull: Beats SPY at expiry/ }).click();
+  await card.getByRole("link", { name: /^3 Mar 2027, @ledgerfox, ▲ Bull: c2, Beats SPY at expiry/ }).click();
   await expect(page).toHaveURL(/\/sample\/theses\/th_7Q3k$/);
   expect(errors).toEqual([]);
 });

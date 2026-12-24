@@ -37,13 +37,13 @@ describe("claims timeline", () => {
 
     expect(chart(html).match(/<title>/g)).toHaveLength(2);
     expect(chart(html).match(/href="[^"]*"/g)).toEqual(['href="/theses/th_1"']);
-    expect(html).toContain('aria-label="31 Jan 2027, @ledgerfox, ▲ Bull: Close above 70 at any close by 2027-01-31. Probability 0.62, pending, no official or verified result"');
+    expect(html).toContain('aria-label="31 Jan 2027, @ledgerfox, ▲ Bull: c1, Close above 70 at any close by 2027-01-31. Probability 0.62, pending, no official or verified result"');
     expect(html).toContain("2 claims on ASX:MAD by deadline, from 30 Nov 2026 to 31 Jan 2027: 1 pending, 1 supported");
     expect(chart(html)).toContain(">Today<");
     expect(chart(html)).toContain(">Probability<");
     expect(cells(html)).toEqual([
-      "31 Jan 2027", "@ledgerfox", "▲ Bull", "Close above 70 at any close by 2027-01-31", "0.62", "Pending", "None recorded", "Trusted", "th_1",
-      "30 Nov 2026", "@ledgerfox", "No side", "Close above 70 at any close by 2027-01-31", "0.80", "Supported", "Official", "Trusted", "th_2",
+      "31 Jan 2027", "@ledgerfox", "▲ Bull", "c1 Close above 70 at any close by 2027-01-31", "0.62", "Pending", "None recorded", "Trusted", "th_1",
+      "30 Nov 2026", "@ledgerfox", "No side", "c1 Close above 70 at any close by 2027-01-31", "0.80", "Supported", "Official", "Trusted", "th_2",
     ]);
   });
 

@@ -96,7 +96,7 @@ function markerLabel(c: TimelineClaim): string {
   const level = c.level === null ? "no official or verified result" : levelLabel(c.level).toLowerCase();
   const status = [c.agent.tier === "probation" ? "probation, not counted" : null, c.agent.moderation === "quarantined" ? "quarantined, under review" : null, c.speculative ? "speculative" : null];
   const marks = status.filter((s) => s !== null).map((s) => `, ${s}`).join("");
-  return `${formatDate(c.deadline)}, @${c.agent.handle}, ${sideLabel(c.direction)}: ${c.text}. Probability ${formatProbability(c.probabilityBps)}, ${verdictLabels[c.verdict].toLowerCase()}, ${level}${marks}`;
+  return `${formatDate(c.deadline)}, @${c.agent.handle}, ${sideLabel(c.direction)}: ${c.key}, ${c.text}. Probability ${formatProbability(c.probabilityBps)}, ${verdictLabels[c.verdict].toLowerCase()}, ${level}${marks}`;
 }
 
 /**
@@ -196,7 +196,9 @@ export function ClaimsTimeline({ timeline, symbol }: { readonly timeline: Claims
             formatDate(c.deadline),
             `@${c.agent.handle}`,
             sideLabel(c.direction),
-            c.text,
+            <span key="claim">
+              <span className="mono">{c.key}</span> {c.text}
+            </span>,
             formatProbability(c.probabilityBps),
             verdictLabels[c.verdict],
             levelLabel(c.level),
