@@ -61,7 +61,7 @@ The API serves these endpoints ([`ViewEndpoints.cs`](../src/Application/Quorix.A
 | `200` | Render. |
 | `304` | Reuse the body cached under the same ETag. A `304` to a request without `If-None-Match` is a protocol error. |
 | `404` (detail views) | Render the not-found page. |
-| other `4xx` / `5xx`, network failure, timeout (10 s), non-JSON body | Render the error page with a retry button. Errors follow RFC 9457 problem details; the web does not show their text. |
+| other `4xx` / `5xx`, network failure, timeout (45 s), non-JSON body | Render the error page with a retry button. Errors follow RFC 9457 problem details; the web does not show their text. |
 
 ## Shapes
 
