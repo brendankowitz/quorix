@@ -25,6 +25,9 @@ public static class StrategyParameterExtensions
         StrategyParameter.StopLossPct => -1,
         StrategyParameter.MaxPayoutRatio => -1,
         StrategyParameter.MaxNetDebtToEbitda => -1,
+
+        // More cash is less money in the market.
+        StrategyParameter.IdleCashPct => 1,
         _ => throw new ArgumentOutOfRangeException(nameof(parameter), parameter, "Unknown strategy parameter."),
     };
 

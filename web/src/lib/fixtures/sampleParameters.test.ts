@@ -18,6 +18,7 @@ const parameters = new Set([
   "stop_loss_pct",
   "max_payout_ratio",
   "max_net_debt_to_ebitda",
+  "idle_cash_pct",
 ]);
 
 describe("sample learning adjustments", () => {
