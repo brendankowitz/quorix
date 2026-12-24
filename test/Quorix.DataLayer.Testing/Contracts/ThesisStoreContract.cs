@@ -791,7 +791,7 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
     }
 
     [Fact]
-    public async Task GivenOpenThesis_WhenItsPositionIsExited_ThenItOwesARetrospectiveFromTheEarliestExit()
+    public async Task GivenOpenThesis_WhenItsPositionIsExited_ThenItOwesARetrospectiveFromTheFirstExitRecorded()
     {
         // Arrange
         Thesis thesis = Samples.Thesis();
@@ -804,12 +804,13 @@ public abstract class ThesisStoreContract(IStorageFactory factory) : StorageCont
         IReadOnlyList<RetrospectiveDue> before = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddTicks(-1), Ct);
         IReadOnlyList<RetrospectiveDue> after = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
         await Store.RecordExitAsync(thesis.Ref, exitedAt.AddDays(-1), Ct);
-        IReadOnlyList<RetrospectiveDue> earlier = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
+        IReadOnlyList<RetrospectiveDue> again = await Store.AllAwaitingAsync(thesis.AgentId, exitedAt.AddDays(3), Ct);
 
         // Assert
         before.ShouldBeEmpty();
         after.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt)]);
-        earlier.ShouldBe([new RetrospectiveDue(thesis.Ref, RetroTrigger.Exit, exitedAt.AddDays(-1))]);
+        again.ShouldBe(after, "an exit stamped earlier but recorded later moves nothing");
+        (await Store.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBe(exitedAt);
     }
 
     [Fact]

@@ -22,8 +22,8 @@ public interface IThesisStore
     /// <summary>
     /// Reads one version, or the latest when <paramref name="version"/> is null. Returns null when absent. Like every read
     /// that returns a thesis, it sets <see cref="Thesis.ClosedAt"/> to the first exit recorded for the version, also after its
-    /// retrospective is published. Storage contract: the exit's history row is in the range that holds the version's claims,
-    /// so it costs no further call.
+    /// retrospective is published. Storage contract: the exit's marker is in the range that holds the version's claims, so it
+    /// costs no further call.
     /// </summary>
     Task<Thesis?> GetAsync(QxId thesisId, int? version, CancellationToken cancellationToken);
 
@@ -186,9 +186,9 @@ public interface IThesisStore
 
     /// <summary>
     /// Records that the author closed a thesis version at <paramref name="at"/>, which makes a retrospective owed
-    /// (<see cref="RetroTrigger.Exit"/>) and is read back as <see cref="Thesis.ClosedAt"/>. Idempotent: the obligation keeps the
-    /// earliest exit time, <see cref="Thesis.ClosedAt"/> the first one recorded; a call repeated after a crash finishes the
-    /// first one with its time. Does nothing for a version whose retrospective is published.
+    /// (<see cref="RetroTrigger.Exit"/>) and is read back as <see cref="Thesis.ClosedAt"/>. Idempotent: the first time recorded is
+    /// kept for good and is the obligation's too; the version reads as closed from the first write on, and a call repeated
+    /// after a crash finishes the first one with its time. Does nothing for a version whose retrospective is published.
     /// </summary>
     /// <exception cref="ArgumentException">No such thesis version is stored.</exception>
     Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken);

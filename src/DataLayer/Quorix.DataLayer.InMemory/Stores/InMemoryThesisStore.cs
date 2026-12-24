@@ -220,10 +220,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
 
             DateTimeOffset? before = Earliest(thesis);
             DateTimeOffset exitedAt = new(at.UtcTicks, TimeSpan.Zero);
-            if (!_db.Exits.TryGetValue(thesis, out DateTimeOffset existing) || exitedAt < existing)
-            {
-                _db.Exits[thesis] = exitedAt;
-            }
+            _db.Exits.TryAdd(thesis, exitedAt);
 
             RecordTrigger(thesis, RetroTrigger.Exit, exitedAt);
             KeepPointer(thesis, before);
@@ -407,7 +404,7 @@ public sealed class InMemoryThesisStore(InMemoryDatabase database) : IThesisStor
         return versions.TryGetValue(version.Value, out (Thesis Thesis, ContentHash Hash) stored) ? WithExit(stored.Thesis) : null;
     }
 
-    // As the Azure store, from the exit's history row, which stays after the retrospective is published. Under the gate.
+    // As the Azure store, the first exit recorded, which stays after the retrospective is published. Under the gate.
     private Thesis WithExit(Thesis thesis) =>
         thesis with { ClosedAt = _db.Triggers.TryGetValue((thesis.Ref, RetroTrigger.Exit), out (DateTimeOffset At, DateTimeOffset VisibleAt) exit) ? exit.At : null };
 

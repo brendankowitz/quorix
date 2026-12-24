@@ -13,7 +13,7 @@ namespace Quorix.Application.Features.UpdateThesis;
 
 /// <summary>
 /// Closes the latest version of the agent's own thesis while it is open. Repeating it returns the first close's time, and
-/// finishes a close that stopped part way: the exit first, then the owner's direction summary.
+/// finishes a close that stopped part way: the exit and its obligation first, then the owner's direction summary.
 /// </summary>
 public sealed class CloseThesisHandler(IThesisStore theses, ListingReconciler listings, TimeProvider timeProvider) : IRequestHandler<CloseThesis, QxResult<ThesisClosed>>
 {
@@ -29,22 +29,27 @@ public sealed class CloseThesisHandler(IThesisStore theses, ListingReconciler li
             return Fail(QxError.NotFound("You have no thesis with that ID."));
         }
 
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (thesis.ClosedAt is null && await RefusalAsync(thesis, now, cancellationToken) is { } refusal)
+        {
+            return Fail(refusal);
+        }
+
+        // Also when it is closed already: the store keeps the first time and writes what a crash left out.
+        await theses.RecordExitAsync(thesis.Ref, now, cancellationToken);
         if (thesis.ClosedAt is null)
         {
-            DateTimeOffset now = timeProvider.GetUtcNow();
-            if (await RefusalAsync(thesis, now, cancellationToken) is { } refusal)
-            {
-                return Fail(refusal);
-            }
-
-            await theses.RecordExitAsync(thesis.Ref, now, cancellationToken);
-
             // Read back for the time kept, which a close at the same moment may have set.
             VersionRef closing = thesis.Ref;
             thesis = await theses.GetAsync(request.ThesisId, null, cancellationToken);
-            if (thesis?.Ref != closing || thesis.ClosedAt is null)
+            if (thesis?.Ref != closing)
             {
-                return Fail(QxError.Conflict("This thesis changed at the same time; read its latest version and try again."));
+                return Fail(QxError.Conflict($"Version {closing.Version} is closed and owes its retrospective, but a newer version was published at the same moment. Read the thesis, and close the newer version too if it is still open and you want to end it."));
+            }
+
+            if (thesis.ClosedAt is null)
+            {
+                return Fail(QxError.Conflict("The retrospective of this version was filed at the same moment, so there is nothing left to close."));
             }
         }
 

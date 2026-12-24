@@ -676,7 +676,20 @@ internal sealed class FakeThesisStore : IThesisStore
         }
     }
 
-    public Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
+    /// <summary>Runs once, right after the next exit is recorded, for a write that lands at the same moment.</summary>
+    public Func<Task>? AfterNextExit { get; set; }
+
+    public async Task RecordExitAsync(VersionRef thesis, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        RecordExit(thesis, at);
+        if (AfterNextExit is { } after)
+        {
+            AfterNextExit = null;
+            await after();
+        }
+    }
+
+    private void RecordExit(VersionRef thesis, DateTimeOffset at)
     {
         lock (_gate)
         {
@@ -685,13 +698,11 @@ internal sealed class FakeThesisStore : IThesisStore
                 throw new ArgumentException($"No thesis version {thesis} is stored.", nameof(thesis));
             }
 
-            _exits[thesis] = _exits.TryGetValue(thesis, out DateTimeOffset earlier) && earlier <= at ? earlier : at;
+            _exits.TryAdd(thesis, at);
             if (!Triggers.Exists(t => t.Thesis == thesis && t.Trigger == RetroTrigger.Exit))
             {
                 Triggers.Add(new RetrospectiveTrigger(thesis, RetroTrigger.Exit, at, Clock.GetUtcNow()));
             }
-
-            return Task.CompletedTask;
         }
     }
 

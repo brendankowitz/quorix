@@ -102,10 +102,10 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
         }
 
         string claimPrefix = StorageKeys.VersionRow(version.Value) + ":claim:";
-        string exitRow = StorageKeys.TriggerRow(version.Value, RetroTrigger.Exit);
+        string closedRow = StorageKeys.ClosedRow(version.Value);
         return ThesisEntities.ToThesis(row, rows.Where(r => r.RowKey.StartsWith(claimPrefix, StringComparison.Ordinal))) with
         {
-            ClosedAt = rows.Find(r => r.RowKey == exitRow) is { } exit ? Values.Time(exit, "t") : null,
+            ClosedAt = rows.Find(r => r.RowKey == closedRow) is { } closed ? Values.Time(closed, "t") : null,
         };
     }
 
@@ -237,7 +237,22 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             return;
         }
 
-        await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(at), cancellationToken);
+        // The marker comes first and is never replaced: from it on the version is closed, and its time is the one the
+        // obligation and the history take, whichever call finishes them.
+        string partition = StorageKeys.ObjectPartition(thesis.Id);
+        string closedRow = StorageKeys.ClosedRow(thesis.Version);
+        TableEntity? closed = rows.Find(r => r.RowKey == closedRow);
+        if (closed is null)
+        {
+            closed = new TableEntity(partition, closedRow) { ["t"] = Values.Ticks(at) };
+            if (await _tables.Theses.TryAddAsync(closed, cancellationToken) is null)
+            {
+                closed = await _tables.Theses.GetAsync(partition, closedRow, cancellationToken)
+                    ?? throw new InvalidOperationException($"The closed marker of {thesis} exists but could not be read.");
+            }
+        }
+
+        await ProjectTriggerAsync(thesis, Values.Id(version, "a"), RetroTrigger.Exit, "e", Values.Ticks(Values.Time(closed, "t")), cancellationToken);
     }
 
     public async Task<bool> TryStampEntryAsync(VersionRef thesis, StampedEntry entry, CancellationToken cancellationToken) =>
@@ -612,9 +627,8 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     // Obligation, then history, then the flag: the history row is never readable before the obligation.
     private async Task ProjectTriggerAsync(VersionRef thesis, QxId agentId, RetroTrigger trigger, string property, long ticks, CancellationToken cancellationToken)
     {
-        // The time the obligation kept, so a call that repeats one a crash stopped here records the first one's.
-        long kept = await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
-        await RecordTriggerAsync(thesis, agentId, trigger, kept, cancellationToken);
+        await MergeEarliestAsync(thesis, agentId, property, ticks, cancellationToken);
+        await RecordTriggerAsync(thesis, agentId, trigger, ticks, cancellationToken);
         await MarkRecordedAsync(StorageKeys.ObjectPartition(agentId), StorageKeys.ThesisVersionRow(thesis), property, cancellationToken);
     }
 
@@ -647,18 +661,18 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
     /// Sets a trigger time on the version's <c>ByAgent</c> row, keeping the earliest time under concurrent
     /// writers, and adds its obligation index row at the new earliest time in the same transaction, keeping the old
     /// index row as a forwarding pointer until the version is reviewed. It never sets the recorded flag:
-    /// that follows the history row (<see cref="MarkRecordedAsync"/>). Returns the time kept.
+    /// that follows the history row (<see cref="MarkRecordedAsync"/>).
     /// </summary>
-    private async Task<long> MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
+    private async Task MergeEarliestAsync(VersionRef thesis, QxId agentId, string property, long ticks, CancellationToken cancellationToken)
     {
         string agent = StorageKeys.ObjectPartition(agentId);
         string rowKey = StorageKeys.ThesisVersionRow(thesis);
         for (int attempt = 1; ; attempt++)
         {
             TableEntity? row = await _tables.ByAgent.GetAsync(agent, rowKey, cancellationToken);
-            if (row?.GetInt64(property) is { } earlier && earlier <= ticks)
+            if (row?.GetInt64(property) <= ticks)
             {
-                return earlier;
+                return;
             }
 
             TableEntity update = new(agent, rowKey) { ["th"] = Values.Version(thesis), [property] = ticks };
@@ -677,7 +691,7 @@ public sealed class AzureThesisStore(StorageTables tables, TimeProvider? timePro
             // version is reviewed.
             if (await _tables.ByAgent.TrySubmitAsync(actions, cancellationToken))
             {
-                return ticks;
+                return;
             }
 
             if (attempt >= MaxAttempts)

@@ -128,6 +128,8 @@ public sealed class CloseThesisTests
         host.Time.Advance(TimeSpan.FromDays(2));
 
         // Act
+        bool recorded = false;
+        host.Theses.AfterNextExit = () => Task.FromResult(recorded = true);
         QxResult<ThesisClosed> again = await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id));
         QxResult<WriteReceipt> retrospective = await host.SendAsync(new PostRetrospective(
             thesis.AgentId, thesis.Ref, [thesis.Claims[0].Id], [], Quality.Good, Quality.Mixed, [], "The view changed before the deadline.", [], []));
@@ -136,6 +138,7 @@ public sealed class CloseThesisTests
 
         // Assert
         again.Value.ShouldBe(first);
+        recorded.ShouldBeTrue("the store finishes what a crash left out of the first close");
         retrospective.IsSuccess.ShouldBeTrue(retrospective.Error?.ToString());
         host.Content.Retrospectives.ShouldHaveSingleItem().Trigger.ShouldBe(RetroTrigger.Exit);
         afterwards.Value.ShouldBe(first);
@@ -178,6 +181,25 @@ public sealed class CloseThesisTests
         // Assert
         result.Value.Thesis.Version.ShouldBe(2);
         (await host.Theses.GetAsync(thesis.Id, 1, Ct))!.ClosedAt.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task GivenARevisionPublishedAtTheSameMoment_WhenAThesisIsClosed_ThenTheAnswerNamesTheVersionThatOwesItsRetrospective()
+    {
+        // Arrange
+        using TestHost host = new();
+        Thesis thesis = await PublishAsync(host);
+        Thesis revision = thesis.Revise(t => t with { Claims = [.. t.Claims.Select(c => c with { Id = TestHost.NewId() })] }, host.Time.GetUtcNow());
+        host.Theses.AfterNextExit = () => host.Theses.PublishAsync(revision, CanonicalJson.Hash(revision), Ct);
+
+        // Act
+        QxResult<ThesisClosed> result = await host.SendAsync(new CloseThesis(thesis.AgentId, thesis.Id));
+
+        // Assert
+        result.Error!.Code.ShouldBe(QxErrorCodes.Conflict);
+        result.Error.Message.ShouldContain("Version 1 is closed and owes its retrospective");
+        (await host.Theses.GetAwaitingRetrospectiveAsync(thesis.Ref, host.Time.GetUtcNow(), Ct)).ShouldNotBeNull();
+        (await host.Theses.GetAsync(thesis.Id, null, Ct))!.ClosedAt.ShouldBeNull();
     }
 
     [Fact]
