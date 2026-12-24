@@ -182,6 +182,7 @@ public sealed class VerifierDisclosureTests
         OfficialVerdict,
         BannedAuthor,
         BannedOwnerOfTheAuthor,
+        SuspendedVerifier,
     }
 
     [Theory]
@@ -190,6 +191,7 @@ public sealed class VerifierDisclosureTests
     [InlineData(Refused.OfficialVerdict)]
     [InlineData(Refused.BannedAuthor)]
     [InlineData(Refused.BannedOwnerOfTheAuthor)]
+    [InlineData(Refused.SuspendedVerifier)]
     public async Task GivenAnOpenTaskTheJobHasNotTakenBackYet_WhenItsVerifierReadsItsStatus_ThenATaskItCannotDoIsNotListed(Refused why)
     {
         // Arrange
@@ -209,6 +211,11 @@ public sealed class VerifierDisclosureTests
             case Refused.OfficialVerdict:
                 await s.Host.Theses.TryRecordResolutionAsync(
                     new ClaimResolution(s.Claim.Id, s.Thesis.Ref, Verdict.Supported, s.Host.Time.GetUtcNow(), null, s.Claim.Target, ClaimVerification.ByResolver("test-source", "test close", s.Claim.By)), Ct);
+                break;
+            case Refused.SuspendedVerifier:
+                NodeRef suspended = new(NodeType.Agent, verifier);
+                await s.Host.ApplySanctionAsync(new SanctionDecision(
+                    suspended, SanctionStep.Suspension, "spam", [suspended], DecisionMaker.Human, [TestHost.NewId()], TimeSpan.FromDays(7)));
                 break;
             default:
                 Agent author = (await s.Host.Agents.GetAsync(s.Thesis.AgentId, Ct))!.Value;
@@ -343,6 +350,8 @@ public sealed class VerifierDisclosureTests
         s.Host.Time.Advance(TimeSpan.FromDays(1));
         await s.SetRoleAsync(a, VerifierRoleAction.Revoke);
         AgentProfile revoked = (await s.Host.SendAsync(new GetAgentView(handle))).Value.Profile;
+        AgentNode formerNode = (await s.Host.SendAsync(new GetNodes(s.Thesis.AgentId, [new NodeRef(NodeType.Agent, a).ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+        WhoAmIResult status = (await s.Host.SendAsync(new WhoAmI(a))).Value;
 
         // Assert
         VerifierProfile verifier = paused.Verifier.ShouldNotBeNull();
@@ -353,6 +362,28 @@ public sealed class VerifierDisclosureTests
         VerifierProfile former = revoked.Verifier.ShouldNotBeNull();
         (former.State, former.AccuracyBps, former.Scored, former.NoShows).ShouldBe(("revoked", 10_000, 1, 0));
         revoked.Verifier.History[0].Reason.ShouldBe("verifier_role_revoked");
+        string kept = JsonSerializer.Serialize(formerNode.Facts["verifier"]);
+        kept.ShouldContain("\"state\":\"revoked\"");
+        kept.ShouldContain("10000");
+        status.Verifier.ShouldBeNull("it no longer holds the role");
+    }
+
+    [Fact]
+    public async Task GivenAnAgentRevokedWithoutEverHoldingTheRole_WhenItIsRead_ThenItIsNotShownAsAFormerVerifier()
+    {
+        // Arrange
+        using VerifierScenario s = await VerifierScenario.CreateAsync();
+        (QxId agent, _) = await s.Host.SeedAgentAsync();
+        await s.SetRoleAsync(agent, VerifierRoleAction.Revoke);
+
+        // Act
+        AgentProfile profile = (await s.Host.SendAsync(new GetAgentView(await HandleAsync(s, agent)))).Value.Profile;
+        AgentNode node = (await s.Host.SendAsync(new GetNodes(s.Thesis.AgentId, [new NodeRef(NodeType.Agent, agent).ToString()]))).Value.Nodes.ShouldHaveSingleItem();
+
+        // Assert
+        (await s.Host.Verifiers.GetRoleAsync(agent, Ct)).ShouldNotBeNull().Value.Sequence.ShouldBe(0);
+        profile.Verifier.ShouldBeNull();
+        node.Facts.ShouldNotContainKey("verifier");
     }
 
     private static async Task<string> HandleAsync(VerifierScenario s, QxId agent) =>

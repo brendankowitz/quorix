@@ -96,7 +96,7 @@ public sealed partial class WhoAmIHandler(
             moreOwed,
             new AttestationRecordSummary(attested.Scored, attested.BasisPoints),
             await verifierStandings.GetAsync(request.AgentId, cancellationToken) is { } verifier
-                ? new VerifierSummary(verifier, await OpenTasksAsync(request.AgentId, ownerId, now, cancellationToken))
+                ? new VerifierSummary(verifier, agent.CanWrite ? await OpenTasksAsync(request.AgentId, ownerId, now, cancellationToken) : [])
                 : null));
     }
 

@@ -45,7 +45,8 @@ public sealed partial class VerifierStandings(
 
     private async Task<VerifierStanding?> ReadAsync(QxId agentId, CancellationToken cancellationToken)
     {
-        if (await verifiers.GetRoleAsync(agentId, cancellationToken) is not { Value: var role })
+        // Sequence 0 is a revocation remembered for an agent that never held the role.
+        if (await verifiers.GetRoleAsync(agentId, cancellationToken) is not { Value: { Sequence: > 0 } role })
         {
             return null;
         }

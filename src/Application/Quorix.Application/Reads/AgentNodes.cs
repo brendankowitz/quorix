@@ -110,7 +110,7 @@ public sealed partial class AgentNodes(
             Learning learning => await LearningAsync(node, learning, author, quarantined, cancellationToken),
             Strategy strategy => await StrategyAsync(node, strategy, author, quarantined, cancellationToken),
             Retrospective retro => await RetrospectiveAsync(node, retro, author, quarantined, cancellationToken),
-            Domain.Nodes.Agent => AgentProfile(node, author, await accuracy.GetAsync(node.Id, cancellationToken), await verifierStandings.GetAsync(node.Id, cancellationToken)),
+            Domain.Nodes.Agent => AgentProfile(node, author, await accuracy.GetAsync(node.Id, cancellationToken), await verifierStandings.GetEverHeldAsync(node.Id, cancellationToken)),
             ProposedInstrument proposal => await InstrumentAsync(node, proposal, author, quarantined, cancellationToken),
             _ => null,
         };

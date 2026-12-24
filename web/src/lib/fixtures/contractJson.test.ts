@@ -11,6 +11,7 @@ import type { InstrumentView } from "@/lib/api/models";
 import { sampleGraph } from "./graph";
 import { reportedPrice } from "./reportedPrice";
 import { searchExample } from "./search";
+import { claimVerificationExample, verifierProfileExample } from "./verifiers";
 
 const directory = join(__dirname, "contract");
 
@@ -54,6 +55,8 @@ async function views(): Promise<Record<string, unknown>> {
     leaderboards: await api.getLeaderboards(),
     strategies: await api.getStrategies(),
     strategy: await api.getStrategy(fixtureIds.strategy),
+    "claim-verification": claimVerificationExample,
+    "verifier-profile": verifierProfileExample,
   };
 }
 
