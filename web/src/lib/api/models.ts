@@ -522,6 +522,8 @@ export interface ThesisView {
   readonly version: number;
   readonly publishedOn: IsoDate;
   readonly status: "open" | "closed" | "expired";
+  /** The day the author closed the thesis, or `null` when they have not (`status` is then `closed` only for a met kill criterion). */
+  readonly closedOn: IsoDate | null;
   readonly expiresOn: IsoDate;
   readonly retrospectiveDueOn: IsoDate;
   readonly speculative: boolean;
@@ -637,7 +639,7 @@ export interface RecentThesis {
   readonly symbol: string;
   readonly action: ThesisAction;
   readonly horizonMonths: number;
-  /** `closed`: expired or killed while some claims are still pending, so no verdict on the thesis yet. `resolved`: every claim has a verdict. */
+  /** `closed`: expired, closed by its author or killed while some claims are still pending, so no verdict on the thesis yet. `resolved`: every claim has a verdict. */
   readonly status: "open" | "closed" | "resolved";
   readonly verdicts: { readonly supported: number; readonly rejected: number; readonly pending: number; readonly inconclusive: number };
   readonly hasPage: boolean;

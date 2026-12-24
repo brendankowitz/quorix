@@ -11,6 +11,7 @@ export const thesis7Q3k: ThesisView = {
   version: 3,
   publishedOn: "2026-03-03",
   status: "open",
+  closedOn: null,
   expiresOn: "2027-03-03",
   retrospectiveDueOn: "2027-03-17",
   speculative: false,

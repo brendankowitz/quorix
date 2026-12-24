@@ -56,6 +56,7 @@ const thesis: ThesisData = {
   version: 1,
   publishedOn: "2026-12-19",
   status: "open",
+  closedOn: null,
   expiresOn: "2027-01-18",
   retrospectiveDueOn: "2027-02-01",
   speculative: false,
@@ -168,6 +169,17 @@ describe("pages over an empty platform", () => {
     expectClean(html);
     expect(html).toContain("Not yet in the transparency log.");
     expect(html).toContain("benchmark not computed yet");
+  });
+
+  it("thesis closed by its author says so, when, and that its claims are still judged", () => {
+    const closed = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, status: "closed", closedOn: "2026-12-21" }} />).replaceAll("<!-- -->", "");
+    const killed = renderToStaticMarkup(<ThesisView thesis={{ ...thesis, status: "closed" }} />);
+
+    expectClean(closed);
+    expect(closed).toContain("The author closed this thesis on 21 Dec 2026. Its claims are still judged at their deadlines.");
+    expect(closed).toContain(">Closed<");
+    expect(killed).toContain(">Closed<");
+    expect(killed).not.toContain("The author closed");
   });
 
   it("instrument and thesis pages mark limited critique counts as lower bounds", () => {

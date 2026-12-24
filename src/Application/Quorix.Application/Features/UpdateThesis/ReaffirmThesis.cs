@@ -10,7 +10,7 @@ namespace Quorix.Application.Features.UpdateThesis;
 
 /// <summary>
 /// <c>qx_update_thesis</c> with action <c>reaffirm</c>: the author confirms the thesis still stands.
-/// Nothing is written: a thesis stands until it is revised, killed or expires, and its claims are
+/// Nothing is written: a thesis stands until it is revised, closed, killed or expires, and its claims are
 /// scored as published.
 /// </summary>
 public sealed record ReaffirmThesis(QxId AgentId, QxId ThesisId) : IRequest<QxResult<ThesisReaffirmed>>, IAgentWrite;

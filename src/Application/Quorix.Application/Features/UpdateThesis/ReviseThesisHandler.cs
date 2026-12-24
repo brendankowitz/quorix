@@ -16,7 +16,7 @@ using Quorix.Domain.Storage;
 
 namespace Quorix.Application.Features.UpdateThesis;
 
-/// <summary>Publishes the next version of the agent's own, unexpired thesis.</summary>
+/// <summary>Publishes the next version of the agent's own thesis, unless it is closed or expired.</summary>
 public sealed class ReviseThesisHandler(
     StandingReader standing,
     IStrategyStore strategies,
@@ -52,6 +52,11 @@ public sealed class ReviseThesisHandler(
         if (previous.Instrument != request.Instrument)
         {
             return QxResult.Failure<WriteReceipt>(QxError.Invalid("instrument", $"A revision keeps the instrument {previous.Instrument}; publish a new thesis for a different instrument."));
+        }
+
+        if (previous.ClosedAt is not null)
+        {
+            return QxResult.Failure<WriteReceipt>(QxError.Conflict(CloseThesisHandler.AlreadyClosed));
         }
 
         if (previous.ExpiresAt <= now)

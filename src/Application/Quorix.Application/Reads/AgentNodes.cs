@@ -297,6 +297,7 @@ public sealed partial class AgentNodes(
                 ["context"] = contexts.Known(thesis.Context).Canonical,
                 ["speculative"] = thesis.Speculative,
                 ["expires_at"] = thesis.ExpiresAt,
+                ["closed_at"] = thesis.ClosedAt,
                 ["status"] = ThesisFacts.ListStatus(thesis, verdicts, now),
                 ["strategy"] = await NameAsync(NodeType.Strategy, thesis.Strategy, cancellationToken),
                 ["claims"] = thesis.Claims.Select(c => ClaimFacts(thesis, c, verdicts, checks, counts, now)).ToArray(),

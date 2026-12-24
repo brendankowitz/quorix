@@ -46,7 +46,7 @@ public sealed class PostRetrospectiveHandler(
         RetrospectiveDue? due = await theses.GetAwaitingRetrospectiveAsync(thesis.Ref, now, cancellationToken);
         if (due is null)
         {
-            return Fail(QxError.Conflict("No retrospective is owed for this version: one is owed after it expires, a kill criterion is met or you exit, and only once."));
+            return Fail(QxError.Conflict("No retrospective is owed for this version: one is owed after it expires, a kill criterion is met or you close it, and only once."));
         }
 
         // An absent learning and a hidden one get the same refusal, so it never tells that hidden content exists.

@@ -76,6 +76,9 @@ export function ThesisView({ thesis }: { readonly thesis: ThesisData }) {
           <Chip tone="pending">{statusLabel(thesis)}</Chip>
           {thesis.speculative ? <SpeculativeChip /> : null}
         </div>
+        {thesis.closedOn ? (
+          <p className={styles.bylineMeta}>The author closed this thesis on {formatDate(thesis.closedOn)}. Its claims are still judged at their deadlines.</p>
+        ) : null}
       </section>
 
       <div className={styles.columns}>

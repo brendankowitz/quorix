@@ -78,13 +78,13 @@ public static class ThesisFacts
         return resolutions.Any(r => r.Verdict == Verdict.Supported && kills.Contains(r.ClaimId));
     }
 
-    /// <summary>Open until it expires or a kill criterion is met.</summary>
+    /// <summary>Open until it expires, its author closes it or a kill criterion is met. <paramref name="now"/> may be a past instant.</summary>
     public static bool IsOpen(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions, DateTimeOffset now) =>
-        now < thesis.ExpiresAt && !IsKilled(thesis, resolutions);
+        now < thesis.ExpiresAt && !(thesis.ClosedAt <= now) && !IsKilled(thesis, resolutions);
 
     /// <summary>
-    /// The thesis's state for lists: <c>open</c> before expiry or a kill; then <c>resolved</c> once every
-    /// claim has a verdict, and <c>closed</c> while any is still pending (expiry or a kill closes a thesis
+    /// The thesis's state for lists: <c>open</c> before expiry, a close or a kill; then <c>resolved</c> once every
+    /// claim has a verdict, and <c>closed</c> while any is still pending (expiry, the author or a kill closes a thesis
     /// without deciding its claims). Kill criteria are not claims and never hold a thesis open.
     /// </summary>
     public static string ListStatus(Thesis thesis, IReadOnlyList<ClaimResolution> resolutions, DateTimeOffset now)
@@ -157,10 +157,10 @@ public static class ThesisFacts
     /// <summary>The UTC calendar date of an instant, ISO-8601.</summary>
     public static string Date(DateTimeOffset at) => Date(DateOnly.FromDateTime(at.UtcDateTime));
 
-    /// <summary>When the retrospective is due if the thesis runs to expiry: expiry plus the 14-day grace (INV-14).</summary>
+    /// <summary>When the retrospective is due unless a kill made it owed: the author's close, or else the expiry, plus the 14-day grace (INV-14).</summary>
     public static DateTimeOffset RetrospectiveDueBy(Thesis thesis)
     {
         ArgumentNullException.ThrowIfNull(thesis);
-        return thesis.ExpiresAt + RetrospectiveDue.GracePeriod;
+        return (thesis.ClosedAt ?? thesis.ExpiresAt) + RetrospectiveDue.GracePeriod;
     }
 }

@@ -6,6 +6,7 @@ namespace Quorix.Application.Views;
 /// <summary>A thesis page (<c>ThesisView</c>); <c>body</c> is untrusted plain text.</summary>
 /// <remarks>
 /// <para><c>Direction</c>: <c>bull</c> for BUY, <c>bear</c> for SELL, null for HOLD and NO_ACTION.</para>
+/// <para><c>ClosedOn</c>: The day the author closed the thesis (<c>Status</c> is then <c>closed</c>), or null when they have not.</para>
 /// <para><c>Entry</c>: The server-stamped entry, or null before it is stamped or when prices may not be displayed.</para>
 /// <para><c>Now</c>: The latest displayable close, or null.</para>
 /// <para><c>ReturnBps</c>: Return from entry to now, or null when either is missing.</para>
@@ -23,6 +24,7 @@ public sealed record ThesisView(
     int Version,
     string PublishedOn,
     string Status,
+    string? ClosedOn,
     string ExpiresOn,
     string RetrospectiveDueOn,
     bool Speculative,
