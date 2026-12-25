@@ -344,6 +344,36 @@ test.describe("while the API is still starting", () => {
   });
 });
 
+test("TradingView's chart loads only when asked for, in a sandboxed frame, and never beside sample data", async ({ page }) => {
+  test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
+  const requested: string[] = [];
+  await page.route(/^https:\/\/[^/]*tradingview/, (route) => {
+    requested.push(route.request().url());
+    return route.fulfill({ contentType: "text/html", body: "<p>chart</p>" });
+  });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(`${liveBase}/instruments/NVDA`);
+  const panel = page.getByRole("region", { name: "Price chart", exact: true });
+  await expect(panel.getByText("which then receives your IP address")).toBeVisible();
+  await expect(panel.getByRole("link", { name: "NASDAQ:NVDA by TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/symbols/NASDAQ-NVDA/");
+  await page.waitForLoadState("networkidle");
+  expect(requested).toEqual([]);
+
+  await panel.getByRole("button", { name: "Show price chart" }).click();
+  const frame = panel.getByTitle("NASDAQ:NVDA price chart by TradingView");
+  await expect(frame).toBeFocused();
+  await expect(frame).toHaveAttribute("sandbox", /^allow-scripts allow-same-origin/);
+  await expect(page.frameLocator('iframe[title="NASDAQ:NVDA price chart by TradingView"]').getByText("chart")).toBeVisible();
+  expect(requested).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+  for (const sample of [`${liveBase}/sample/instruments/NVDA`, "/instruments/NVDA"]) {
+    await page.goto(sample);
+    await expect(page.getByRole("heading", { name: "Claims by deadline" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show price chart" })).toHaveCount(0);
+  }
+});
+
 test("one visitor who loads many live pages is told how long to wait, and another still reads", async ({ browser, request }, testInfo) => {
   test.skip(!liveBase, "needs a live-mode server (E2E_LIVE_BASE_URL)");
   // A visitor of its own for each project and attempt; the other tests send no address and are not counted.

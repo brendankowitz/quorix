@@ -1,8 +1,6 @@
 "use client";
 
-import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { siteBaseFor } from "@/lib/sitePaths";
 import { tradingViewChartUrl, tradingViewSymbol, tradingViewSymbolUrl } from "@/lib/tradingView";
 import card from "@/components/ui/Card.module.css";
 import styles from "./TradingViewChart.module.css";
@@ -10,12 +8,11 @@ import styles from "./TradingViewChart.module.css";
 /**
  * TradingView's price chart for a listing, in a sandboxed frame from TradingView's own origin. Nothing is requested
  * from TradingView until the reader asks for the chart, because it then receives their IP address. Shows nothing for
- * a listing TradingView has no known code for, and nothing on sample pages, whose prices are made up.
+ * a listing TradingView has no known code for. Not for sample data, whose prices are made up.
  */
 export function TradingViewChart({ listing }: { readonly listing: string }) {
   const [shown, setShown] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
-  const base = siteBaseFor(usePathname());
   const symbol = tradingViewSymbol(listing);
 
   // The button the reader pressed is gone, so focus goes to what replaced it.
@@ -25,7 +22,7 @@ export function TradingViewChart({ listing }: { readonly listing: string }) {
     }
   }, [shown]);
 
-  if (symbol === null || base !== "") {
+  if (symbol === null) {
     return null;
   }
   return (

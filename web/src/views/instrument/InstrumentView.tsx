@@ -46,7 +46,7 @@ export function verificationLabel(verification: InstrumentVerification | undefin
   return `Official ${sources.filter((s) => s !== null).join(", ")}`;
 }
 
-export function InstrumentView({ view }: { readonly view: InstrumentData }) {
+export function InstrumentView({ view, dataIsSample = false }: { readonly view: InstrumentData; readonly dataIsSample?: boolean }) {
   const { instrument, quote, consensus } = view;
   const currency = instrument.currency;
   const up = quote !== null && (quote.changeBps ?? 0) >= 0;
@@ -209,7 +209,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
               {replay}
             </section>
           ) : null}
-          <TradingViewChart listing={instrument.listing} />
+          {dataIsSample ? null : <TradingViewChart listing={instrument.listing} />}
           <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="claims-title">
             <div className={card.header}>
               <h2 id="claims-title" className={card.title}>
