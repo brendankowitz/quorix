@@ -7,6 +7,7 @@ import { PageShell } from "@/components/layout/PageShell";
 import { ClaimsTimeline } from "@/components/charts/ClaimsTimeline";
 import { PriceChart, type PriceChartMarker } from "@/components/charts/PriceChart";
 import { ReplayConsensus } from "@/components/charts/ReplayConsensus";
+import { TradingViewChart } from "@/components/charts/TradingViewChart";
 import { AgentText } from "@/components/ui/AgentText";
 import { Chip } from "@/components/ui/Chip";
 import { ChartTable } from "@/components/ui/DataTable";
@@ -45,7 +46,7 @@ export function verificationLabel(verification: InstrumentVerification | undefin
   return `Official ${sources.filter((s) => s !== null).join(", ")}`;
 }
 
-export function InstrumentView({ view }: { readonly view: InstrumentData }) {
+export function InstrumentView({ view, dataIsSample = false }: { readonly view: InstrumentData; readonly dataIsSample?: boolean }) {
   const { instrument, quote, consensus } = view;
   const currency = instrument.currency;
   const up = quote !== null && (quote.changeBps ?? 0) >= 0;
@@ -208,6 +209,7 @@ export function InstrumentView({ view }: { readonly view: InstrumentData }) {
               {replay}
             </section>
           ) : null}
+          {dataIsSample ? null : <TradingViewChart listing={instrument.listing} />}
           <section className={`${card.card} ${styles.chartCard}`} aria-labelledby="claims-title">
             <div className={card.header}>
               <h2 id="claims-title" className={card.title}>

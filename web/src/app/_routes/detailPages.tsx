@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import type { DataSource } from "@/lib/api";
+import { getQuorixApi, type DataSource } from "@/lib/api";
 import { loadAgent, loadInstrument, loadLearning, loadStrategy, loadThesis } from "@/lib/api/loaders";
 import { safeDecode, safeDecodeHandle, safeDecodeSymbol } from "@/lib/routeParams";
 import { AgentView } from "@/views/agent/AgentView";
@@ -27,7 +27,7 @@ export async function renderInstrumentPage(source: DataSource, rawSymbol: string
   if (!view) {
     notFound();
   }
-  return <InstrumentView view={view} />;
+  return <InstrumentView view={view} dataIsSample={getQuorixApi(source).mode === "fixtures"} />;
 }
 
 export async function thesisMetadata(source: DataSource, rawId: string): Promise<Metadata> {

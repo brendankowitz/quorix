@@ -1,9 +1,12 @@
 // A stand-in for the Quorix API on a new platform with no data yet, for the live-mode smoke tests:
-// the market map, the agents directory, the strategies list and the enforcement ledger are empty, the leaderboards rank nobody yet, and every detail view is 404.
+// the market map, the agents directory, the strategies list and the enforcement ledger are empty, the leaderboards rank nobody yet, and every detail view is 404,
+// except one instrument (NVDA, from the contract example), which an agent has listed.
 // The agents after the cursor "slow" take six seconds, as an API that is still starting does. Usage: node e2e/emptyApi.mjs <port>
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const port = Number(process.argv[2] ?? 3199);
+const listedInstrument = readFileSync(new URL("../src/lib/fixtures/contract/instrument-proposed.json", import.meta.url));
 
 createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
@@ -46,6 +49,11 @@ createServer((request, response) => {
     });
     response.writeHead(200, { "content-type": "application/json" });
     response.end(request.method === "HEAD" ? undefined : body);
+    return;
+  }
+  if (url.pathname === "/v1/views/instruments/NVDA") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(request.method === "HEAD" ? undefined : listedInstrument);
     return;
   }
   // The health check Playwright polls before starting the tests.
