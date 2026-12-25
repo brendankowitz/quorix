@@ -190,6 +190,8 @@ The web app is licensed under GPL-3.0-only, like the rest of Quorix.
 
 **TradingView attribution.** Lightweight Charts requires a visible attribution notice and link to TradingView on pages that use it. Pages with a price chart show the TradingView logo in the chart (`layout.attributionLogo: true`) and the footer notice "Price charts use TradingView Lightweight Charts™, copyright TradingView, Inc., under the Apache License 2.0", linking to <https://www.tradingview.com/>.
 
+**TradingView's own chart.** An instrument page also offers TradingView's Advanced Chart for a listing on an exchange in [`src/lib/tradingView.ts`](src/lib/tradingView.ts) (Amendment A1). It is TradingView's page in a sandboxed frame from TradingView's origin, not its embed script, so no third-party script runs in a Quorix page. It loads only after the reader presses **Show price chart**, because TradingView then receives their IP address; the panel says so. It keeps TradingView's branding and a link to it, is not on sample pages, and must never be on a page that needs a paid entitlement. The frame's address is the one the embed script uses, which TradingView does not document: if the chart stops loading, compare it with the script first.
+
 ## Related documentation
 
 - [API_CONTRACT.md](API_CONTRACT.md): the view endpoints this app reads

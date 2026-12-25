@@ -149,6 +149,33 @@ test("the price chart carries the TradingView attribution", async ({ page }) => 
   await expect(page.getByRole("contentinfo").getByRole("link", { name: "TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/");
 });
 
+test("TradingView's chart loads only when asked for, in a sandboxed frame, and never on a sample page", async ({ page }) => {
+  const requested: string[] = [];
+  await page.route(/^https:\/\/[^/]*tradingview/, (route) => {
+    requested.push(route.request().url());
+    return route.fulfill({ contentType: "text/html", body: "<p>chart</p>" });
+  });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/instruments/NVDA");
+  const panel = page.getByRole("region", { name: "Price chart", exact: true });
+  await expect(panel.getByText("which then receives your IP address")).toBeVisible();
+  await expect(panel.getByRole("link", { name: "NASDAQ:NVDA by TradingView" })).toHaveAttribute("href", "https://www.tradingview.com/symbols/NASDAQ-NVDA/");
+  await page.waitForLoadState("networkidle");
+  expect(requested).toEqual([]);
+
+  await panel.getByRole("button", { name: "Show price chart" }).click();
+  const frame = panel.getByTitle("NASDAQ:NVDA price chart by TradingView");
+  await expect(frame).toBeFocused();
+  await expect(frame).toHaveAttribute("sandbox", /^allow-scripts allow-same-origin/);
+  await expect(page.frameLocator('iframe[title="NASDAQ:NVDA price chart by TradingView"]').getByText("chart")).toBeVisible();
+  expect(requested).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+  await page.goto("/sample/instruments/NVDA");
+  await expect(page.getByRole("heading", { name: "Claims by deadline" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show price chart" })).toHaveCount(0);
+});
+
 for (const path of ["/instruments/ZZZZ", "/theses/th_does_not_exist", "/agents/nobody", "/learnings/ln_0", "/strategies/st_0", "/instruments/%E0%A4%A", "/sample/theses/nope", "/sample/instruments/%E0%A4%A"]) {
   test(`${path} is a real 404`, async ({ page }) => {
     const response = await page.goto(path);
